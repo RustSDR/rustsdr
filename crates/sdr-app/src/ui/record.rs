@@ -33,6 +33,11 @@ const MAX_BYTES: (u64, &str) = (500_000_000, "500 MB the browser keeps for a rec
 /// Below this peak (−50 dBFS) a block of sound counts as silence.
 const SILENCE: f32 = 0.003_16;
 
+/// Squelch-gated IQ keeps this much before the squelch opens (s) and goes on this long after it
+/// closes (s), so the start and tail of a transmission are not clipped (the decoders' pre-roll/hang).
+const PREROLL_S: f64 = 0.5;
+const HANG_S: f64 = 1.5;
+
 /// The file being written, in memory (browser); a clone reads it back once finished.
 #[cfg(target_arch = "wasm32")]
 #[derive(Clone, Default)]
@@ -107,6 +112,9 @@ pub(crate) struct RecPrefs {
     /// Sound: record 6 dB lower, so loud passages do not clip.
     pub headroom: bool,
     pub schedule: Option<RecSchedule>,
+    /// Roll a long recording over to a fresh file once a day at this hour (0–23, local) instead of
+    /// at midnight; `None` = one file until the size limit.
+    pub rollover_hour: Option<u8>,
 }
 
 /// What every writer of one recording shares with the screen.
@@ -119,6 +127,8 @@ struct Shared {
     halted: Mutex<Option<String>>,
     /// A receiver's recording: its frequency and rate, once the first block came.
     at: Mutex<Option<(f64, f64)>>,
+    /// The selected receiver's squelch is open (the app writes it each frame): the IQ squelch gate.
+    sq_open: AtomicBool,
 }
 
 enum Sink {
@@ -144,6 +154,8 @@ pub(crate) struct Recording {
     shared: Arc<Shared>,
     /// Started by the schedule (which also stops it).
     scheduled: bool,
+    /// The rollover segment it was opened in (`roll_segment`); a change means a new file is due.
+    seg: i64,
     /// Browser: a SigMF metadata file to download with the samples.
     #[cfg(target_arch = "wasm32")]
     meta: Option<(String, Vec<u8>)>,
@@ -177,6 +189,36 @@ impl Recorder {
 
     pub(crate) fn is_recording(&self) -> bool {
         self.now.is_some()
+    }
+}
+
+/// Which daily segment a local time falls in for a recording that rolls over at `hour` (0–23,
+/// local) each day instead of at midnight. It steps up by one at each rollover instant, so a roll
+/// is due whenever it differs from the segment a file was opened in. Shifting the clock back by
+/// `hour` turns "rolls at `hour`" into "rolls at the shifted midnight", i.e. the calendar day.
+fn roll_segment(local: chrono::DateTime<chrono::FixedOffset>, hour: u8) -> i64 {
+    use chrono::Datelike;
+    (local - chrono::Duration::hours(hour.min(23) as i64)).date_naive().num_days_from_ce() as i64
+}
+
+/// The IQ squelch gate's running state: samples still to write after the squelch closed (the hang).
+struct Gate {
+    hang: usize,
+}
+
+impl Gate {
+    /// One block: given the squelch state, this block's length and the rate, keep the hang timer and
+    /// say whether to write the block now (open, or still within the hang) or buffer it as pre-roll.
+    fn step(&mut self, open: bool, len: usize, rate: f64) -> bool {
+        if open {
+            self.hang = (HANG_S * rate) as usize;
+        }
+        if self.hang > 0 {
+            self.hang = self.hang.saturating_sub(len);
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -394,22 +436,59 @@ impl App {
         }
         let files = Arc::new(Mutex::new(files));
         let shared = Arc::new(Shared::default());
+        // Record from the start until the app's first frame reports the squelch (never clip the open).
+        shared.sq_open.store(true, Ordering::Relaxed);
         let (fs, sh) = (files.clone(), shared.clone());
         let gain = if rp.headroom { 0.5 } else { 1.0 };
         match kind {
-            Kind::Iq => self.rig.engine.set_iq_tap("record", Some(Box::new(move |f, r, block: &[Complex32]| {
-                let mut g = fs.lock().unwrap();
-                // Empty once stopped: the engine may call this once more before it drops it.
-                let Some(f0) = g.first_mut() else { return };
-                let Some(sink) = f0.sink.as_mut() else { return };
-                if (f, r) != (freq, rate) {
-                    // One file holds one frequency and rate: its name and header say which.
-                    *sh.halted.lock().unwrap() = Some("the radio was retuned (a recording keeps one frequency)".into());
-                } else if write(sink, (0..2 * block.len()).map(|k| if k % 2 == 0 { block[k / 2].re } else { block[k / 2].im }), &sh) {
-                    return;
-                }
-                f0.sink = None; // dropping the writer finishes the file
-            }))),
+            Kind::Iq => {
+                // `Skip::Squelched` records the raw radio only while the selected receiver's squelch
+                // is open, with a pre-roll ring buffer and a hang so a transmission is not clipped.
+                let gate = rp.skip == Skip::Squelched;
+                let mut state = Gate { hang: 0 };
+                let mut preroll: std::collections::VecDeque<Vec<Complex32>> = std::collections::VecDeque::new();
+                let mut pre_samples = 0usize;
+                self.rig.engine.set_iq_tap("record", Some(Box::new(move |f, r, block: &[Complex32]| {
+                    let mut g = fs.lock().unwrap();
+                    // Empty once stopped: the engine may call this once more before it drops it.
+                    let Some(f0) = g.first_mut() else { return };
+                    let Some(sink) = f0.sink.as_mut() else { return };
+                    if (f, r) != (freq, rate) {
+                        // One file holds one frequency and rate: its name and header say which.
+                        *sh.halted.lock().unwrap() = Some("the radio was retuned (a recording keeps one frequency)".into());
+                        f0.sink = None; // dropping the writer finishes the file
+                        return;
+                    }
+                    let wr = |sink: &mut Sink, b: &[Complex32]| write(sink, (0..2 * b.len()).map(|k| if k % 2 == 0 { b[k / 2].re } else { b[k / 2].im }), &sh);
+                    if !gate {
+                        if !wr(sink, block) {
+                            f0.sink = None;
+                        }
+                    } else if state.step(sh.sq_open.load(Ordering::Relaxed), block.len(), r) {
+                        // Open (or still in the hang): flush the buffered pre-roll, then this block.
+                        while let Some(b) = preroll.pop_front() {
+                            pre_samples -= b.len();
+                            if !wr(sink, &b) {
+                                f0.sink = None;
+                                return;
+                            }
+                        }
+                        if !wr(sink, block) {
+                            f0.sink = None;
+                        }
+                    } else {
+                        // Squelch closed and the hang is over: keep the last PREROLL_S seconds ready.
+                        pre_samples += block.len();
+                        preroll.push_back(block.to_vec());
+                        let cap = (PREROLL_S * r) as usize;
+                        while pre_samples > cap {
+                            if let Some(b) = preroll.pop_front() {
+                                pre_samples -= b.len();
+                            }
+                        }
+                    }
+                })))
+            }
             Kind::Sound if rp.per_receiver => self.rig.engine.set_channels_recorder(Some(Box::new(move |chs: &[sdr_session::ChannelAudio]| {
                 let mut g = fs.lock().unwrap();
                 for ch in chs {
@@ -442,6 +521,7 @@ impl App {
             files,
             shared,
             scheduled: false,
+            seg: self.prefs.rec.rollover_hour.map_or(0, |h| roll_segment(crate::platform::local(unix_f), h)),
             #[cfg(target_arch = "wasm32")]
             meta: meta.map(|(p, m)| (p.display().to_string(), m)),
         });
@@ -509,6 +589,7 @@ impl App {
             files,
             shared,
             scheduled: false,
+            seg: 0, // a receiver's recording ends on retune, so it never rolls over.
             #[cfg(target_arch = "wasm32")]
             meta: None,
         });
@@ -582,10 +663,23 @@ impl App {
             }
         }
         let Some(r) = &self.rig.rec.now else { return };
+        let (kind, seg, scheduled) = (r.kind, r.seg, r.scheduled);
+        // Feed the IQ squelch gate the selected receiver's squelch state (open when no squelch is set).
+        r.shared.sq_open.store(self.selected_channel().is_none_or(|c| c.squelch_open), Ordering::Relaxed);
         let why = r.shared.halted.lock().unwrap().take();
-        if why.is_some() || self.rig.device.is_none() {
+        // Roll over to a fresh file at the configured hour of day.
+        if let Some(h) = self.prefs.rec.rollover_hour
+            && matches!(kind, Kind::Iq | Kind::Sound)
+            && seg != roll_segment(crate::platform::local(crate::ui::decoders::unix_now()), h)
+        {
+            self.stop_recording(Some(format!("it rolled over to a new file at {h:02}:00")));
+            self.start_recording(kind);
+            if let Some(r) = &mut self.rig.rec.now {
+                r.scheduled = scheduled;
+            }
+        } else if why.is_some() || self.rig.device.is_none() {
             self.stop_recording(why.or(Some("the radio was closed".into())));
-        } else if let Kind::Channel(id) = r.kind
+        } else if let Kind::Channel(id) = kind
             && !self.rig.channels.iter().any(|c| c.id == id)
         {
             self.stop_recording(Some("the receiver was closed".into()));
@@ -744,9 +838,18 @@ impl App {
                 let s = &mut self.prefs.rec.skip;
                 ui.selectable_value(s, Skip::Never, "nothing").on_hover_text("Record everything, also the quiet stretches.");
                 ui.selectable_value(s, Skip::Silence, "silence").on_hover_text("Leave out stretches quieter than −50 dB: a long recording keeps only what was heard.");
-                ui.selectable_value(s, Skip::Squelched, "squelched").on_hover_text("Record only while the squelch is open (set a squelch in the Listen tab).");
+                ui.selectable_value(s, Skip::Squelched, "squelched").on_hover_text("Record only while the squelch is open (set a squelch in the Listen tab). Raw-radio (IQ) recordings keep a 0.5 s pre-roll before the squelch opens and 1.5 s after it closes, so a transmission is not clipped.");
             });
             ui.checkbox(&mut self.prefs.rec.headroom, "Sound: record 6 dB lower (headroom)").on_hover_text("Leaves room above loud passages so they do not clip in the file.");
+            ui.horizontal(|ui| {
+                let mut on = self.prefs.rec.rollover_hour.is_some();
+                if ui.checkbox(&mut on, "Start a new file each day at").on_hover_text("A long raw-radio or sound recording rolls over to a fresh file once a day at this hour (local) instead of at midnight.").changed() {
+                    self.prefs.rec.rollover_hour = on.then_some(0);
+                }
+                if let Some(h) = &mut self.prefs.rec.rollover_hour {
+                    ui.add(egui::DragValue::new(h).range(0..=23).custom_formatter(|v, _| format!("{:02}:00", v as u8)));
+                }
+            });
         });
     }
 }
@@ -768,6 +871,31 @@ mod tests {
         assert!(skipped(&[0.0; 8], Skip::Squelched) && skipped(&[0.001; 8], Skip::Silence));
         assert!(!skipped(&[0.001; 8], Skip::Squelched) && !skipped(&[0.1, 0.0], Skip::Silence));
         assert!(!skipped(&[0.0; 8], Skip::Never));
+    }
+
+    #[test]
+    fn rollover_rolls_at_the_set_hour_not_midnight() {
+        use chrono::TimeZone;
+        let utc = chrono::FixedOffset::east_opt(0).unwrap();
+        let at = |d, h, mi| roll_segment(utc.with_ymd_and_hms(2026, 1, d, h, mi, 0).single().unwrap(), 6);
+        // Rolls at 06:00: just before is the previous segment, 06:00 is the next.
+        assert_eq!(at(2, 6, 0), at(2, 5, 59) + 1, "a roll is due exactly at the configured hour");
+        // Not midnight: crossing 00:00 with a 06:00 rollover stays in the same file.
+        assert_eq!(at(2, 23, 30), at(3, 1, 0), "midnight is not a boundary when rolling at 06:00");
+        // Hour 0 is the classic midnight roll.
+        let mid = |d, h, mi| roll_segment(utc.with_ymd_and_hms(2026, 1, d, h, mi, 0).single().unwrap(), 0);
+        assert_eq!(mid(3, 0, 0), mid(2, 23, 59) + 1);
+    }
+
+    #[test]
+    fn squelch_gate_covers_the_hang_then_buffers_pre_roll() {
+        let (len, rate) = (100usize, 1000.0); // 0.1 s blocks, hang 1.5 s = 1500 samples
+        let mut g = Gate { hang: 0 };
+        assert!(!g.step(false, len, rate), "closed with no hang: buffer, do not write");
+        assert!(g.step(true, len, rate), "open: write");
+        // After the opening block, writing continues through the rest of the 1.5 s hang.
+        let wrote = (0..30).filter(|_| g.step(false, len, rate)).count();
+        assert_eq!(wrote, 14, "14 more blocks plus the opening one cover the 1.5 s hang, then it stops");
     }
 
     #[test]
