@@ -36,6 +36,10 @@ What changed for users, newest first. The git history has the detail.
   there is nothing to stop.
 
 ### Analysis
+- "What is this signal?" now adds a one-line data-or-speech hint for an SSB signal, read from the
+  close-up spectrum: a flat-topped, steep-edged block is a data modem; one tone at a time is
+  FSK/MFSK; several tones at once are multicarrier (with the spacing when it is regular); a lone
+  tone in the SSTV/fax band is a picture; anything ragged reads as speech or unknown.
 - Antenna analyser: **Analyse antenna** measures everything a NanoVNA covers in one click and says
   in plain words what the antenna is tuned for, how well, which common bands that covers, what kind
   of antenna it looks like and how long one for that band would be; cable loss at the top is named
