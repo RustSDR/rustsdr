@@ -195,6 +195,9 @@ What changed for users, newest first. The git history has the detail.
   receiver to that channel's exact frequency slot.
 - Space weather also shows the F10.7 solar flux, the solar wind speed and Bz, the Kp forecast,
   D-RAP HF absorption and the aurora chance and oval edge at your location.
+- Tropo forecast for VHF/UHF: on request RustSDR reads Open-Meteo's pressure-level weather for your
+  location (keyless, CC BY 4.0; only your coordinates are sent) and flags, per hour, whether
+  tropospheric ducting is likely, possible or no, from the refractivity gradient in the lowest 2 km.
 - ADS-B: RustSDR feeds Virtual Radar Server, tar1090, PlanePlotter and the FlightAware or ADS-B
   Exchange feeders as dump1090 does: Beast on port 30005 and BaseStation (SBS) on port 30003, under
   Settings › Network › Other programs or with `--beast` / `--sbs` on `rustsdr listen`, `rustsdr serve`
