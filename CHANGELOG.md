@@ -55,6 +55,9 @@ What changed for users, newest first. The git history has the detail.
 - A Field strength tool reads the electric field at the antenna in dBµV/m from the receiver's level,
   the antenna factor (one value or a frequency table) and cable loss you enter, shows it live and
   logs it to CSV; it says plainly when the receiver is uncalibrated and the figure is only relative.
+- A running decoder shows a red "overloaded" badge, with the peak clipped-sample share, when the
+  input clipped in a tenth or more of its seconds, explaining striped pictures and lost frames so
+  you know to lower the gain.
 
 ### New decoders
 - Flex decoder for ISM devices: add your own 433/868 MHz OOK/FSK device by describing it in an
