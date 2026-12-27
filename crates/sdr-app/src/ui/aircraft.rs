@@ -234,6 +234,17 @@ pub(super) fn ago(s: f64) -> String {
     }
 }
 
+/// A tracked object's state from the age of its last reception, with the colour its marker takes:
+/// live while it is still being heard, coasting once reception lapses but the last position still
+/// stands, then ended before it drops off the map.
+pub(super) fn track_state(age: f64) -> (&'static str, Color32) {
+    match age {
+        a if a < 15.0 => ("live", Color32::from_rgb(255, 196, 61)),
+        a if a < 60.0 => ("coasting", Color32::from_rgb(230, 168, 92)),
+        _ => ("ended", Color32::from_gray(150)),
+    }
+}
+
 /// What the Map shows: one kind of thing at a time, picked in its tabs.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) enum MapKind {
@@ -1384,18 +1395,14 @@ impl App {
                             ]
                             .map(rot)
                             .to_vec();
-                            let fresh = now - p.seen < 15.0;
-                            let fill = if fresh {
-                                Color32::from_rgb(255, 196, 61)
-                            } else {
-                                Color32::from_gray(150)
-                            };
+                            let age = now - p.seen;
+                            let (state, fill) = track_state(age);
                             painter.add(egui::Shape::convex_polygon(
                                 shape,
                                 fill,
                                 Stroke::new(1.0, Color32::BLACK),
                             ));
-                            let label = format!(
+                            let mut label = format!(
                                 "{}\n{}",
                                 p.a.callsign
                                     .clone()
@@ -1405,6 +1412,10 @@ impl App {
                                     .map(|a| format!("{a} ft"))
                                     .unwrap_or_default()
                             );
+                            // Once it is no longer live, say so and how long ago it was heard.
+                            if state != "live" {
+                                label += &format!("\n{state}, {}", ago(age));
+                            }
                             let galley = painter.layout_no_wrap(
                                 label,
                                 egui::FontId::proportional(11.5),
@@ -1739,6 +1750,15 @@ mod tests {
         assert_eq!(ago(59.9), "59 s ago");
         assert_eq!(ago(150.0), "2 min ago");
         assert_eq!(ago(7300.0), "2 h ago");
+    }
+
+    #[test]
+    fn track_state_from_age() {
+        assert_eq!(track_state(0.0).0, "live");
+        assert_eq!(track_state(14.9).0, "live");
+        assert_eq!(track_state(15.0).0, "coasting");
+        assert_eq!(track_state(59.9).0, "coasting");
+        assert_eq!(track_state(60.0).0, "ended");
     }
 
     #[test]
