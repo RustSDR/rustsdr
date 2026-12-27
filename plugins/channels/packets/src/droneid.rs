@@ -26,7 +26,6 @@ use sdr_core::{Complex32, PluginEvent, Result};
 use sdr_plugin_api::{ChannelOutput, RxChannel};
 use sdr_remoteid::dji;
 use serde_json::{Value, json};
-use std::f64::consts::PI;
 use std::sync::Arc;
 
 /// LTE's 10 MHz sample rate: 1024 samples per symbol at 15 kHz spacing.
@@ -67,13 +66,9 @@ fn bin(i: usize, shift: i32) -> usize {
 
 /// The ZC sequence of `root`, 601 long, its middle element dropped (the DC carrier).
 fn zc(root: u32) -> Vec<Complex32> {
-    (0..601u64)
-        .filter(|&n| n != 300)
-        .map(|n| {
-            let ph = -PI * root as f64 * (n * (n + 1)) as f64 / 601.0;
-            Complex32::new(ph.cos() as f32, ph.sin() as f32)
-        })
-        .collect()
+    let mut s = sdr_dsp::zadoff_chu(root, 601);
+    s.remove(300);
+    s
 }
 
 /// The LTE Gold sequence (TS 36.211 § 7.2) of `len` bits for `c_init`.

@@ -91,6 +91,17 @@ pub fn cis(x: f64) -> Complex32 {
     Complex32::new(x.cos() as f32, x.sin() as f32)
 }
 
+/// A Zadoff-Chu sequence of length `len` and root `root`: element k is the phasor
+/// `exp(-jπ·root·k·(k+1)/len)`, so every element has magnitude 1. LTE's PSS (len 63) and
+/// DroneID's reference symbols (len 601) are this sequence with their centre (DC) element
+/// dropped by the caller; the correlation/timing that each does with it stays per-decoder,
+/// since one works in the frequency domain and the other against a time replica.
+pub fn zadoff_chu(root: u32, len: usize) -> Vec<Complex32> {
+    (0..len as u64)
+        .map(|k| cis(-std::f64::consts::PI * root as f64 * (k * (k + 1)) as f64 / len as f64))
+        .collect()
+}
+
 /// Root-raised-cosine taps, `sps` samples per symbol, `span` symbols each side, unit DC gain.
 pub fn rrc_taps(sps: f32, alpha: f32, span: f32) -> Vec<f32> {
     let half = (span * sps).ceil() as i32;
@@ -287,6 +298,23 @@ impl NoiseBlanker2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zadoff_chu_magnitude_and_autocorrelation() {
+        // Constant magnitude, and the known case root 1, len 3: 1, e^(-j2π/3), 1.
+        let s = zadoff_chu(1, 3);
+        assert_eq!(s.len(), 3);
+        assert!(s.iter().all(|c| (c.norm() - 1.0).abs() < 1e-5));
+        assert!((s[0] - Complex32::new(1.0, 0.0)).norm() < 1e-5);
+        assert!((s[2] - Complex32::new(1.0, 0.0)).norm() < 1e-5);
+        // A prime-length root coprime to the length has a delta circular autocorrelation:
+        // every non-zero cyclic shift sums to ~0.
+        let z = zadoff_chu(25, 63);
+        for shift in 1..63 {
+            let c: Complex32 = (0..63).map(|k| z[k] * z[(k + shift) % 63].conj()).sum();
+            assert!(c.norm() < 1e-3, "shift {shift}: {}", c.norm());
+        }
+    }
 
     #[test]
     fn nb2_fills_impulses_with_the_signal() {

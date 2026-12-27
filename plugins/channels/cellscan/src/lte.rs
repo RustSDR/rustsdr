@@ -8,7 +8,7 @@
 
 use num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::TAU;
 use std::sync::Arc;
 
 pub const RATE: f64 = 1.92e6;
@@ -25,14 +25,10 @@ pub fn bin(n: usize) -> usize {
     k.rem_euclid(NFFT as isize) as usize
 }
 
-/// Zadoff-Chu PSS for N_ID2 (§6.11.1.1).
+/// Zadoff-Chu PSS for N_ID2 (§6.11.1.1): the 63-point root sequence with its DC (centre) element dropped.
 pub fn pss(nid2: u16) -> [Complex32; 62] {
-    let u = ROOTS[nid2 as usize] as f64;
-    std::array::from_fn(|n| {
-        let m = n as f64;
-        let e = if n < 31 { u * m * (m + 1.0) } else { u * (m + 1.0) * (m + 2.0) };
-        Complex32::from_polar(1.0, (-PI * e / 63.0) as f32)
-    })
+    let z = sdr_dsp::zadoff_chu(ROOTS[nid2 as usize], 63);
+    std::array::from_fn(|n| z[if n < 31 { n } else { n + 1 }])
 }
 
 /// ±1 m-sequence with x(0..5) = 0,0,0,0,1 and x(i+5) = XOR of x(i+t) over `taps`.
