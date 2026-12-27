@@ -6641,6 +6641,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdr-tropo"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "serde_json",
+]
+
+[[package]]
 name = "sdr-txmodes"
 version = "0.1.0"
 dependencies = [
