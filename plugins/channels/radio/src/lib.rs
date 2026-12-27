@@ -289,7 +289,7 @@ impl Default for Settings {
             notch_hz: None,
             am_sync: false,
             am_stereo: false,
-            am_deemphasis_us: 75.0,
+            am_deemphasis_us: 0.0,
             sam_sideband: Sideband::Both,
             cw_sideband: Sideband::Upper,
             nfm_deviation_hz: 5_000.0,
