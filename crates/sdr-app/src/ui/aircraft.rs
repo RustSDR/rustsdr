@@ -465,6 +465,20 @@ impl App {
         self.show_aircraft = false;
     }
 
+    /// Forget the detected markers of one map kind: the "Clear" at the top of the map.
+    /// Live decoding simply fills them in again as it hears each anew.
+    pub(crate) fn clear_map(&mut self, kind: MapKind) {
+        match kind {
+            MapKind::Aircraft => self.rig.aircraft.clear(),
+            MapKind::Drones => self.drones.list.clear(),
+            MapKind::Balloons => self.rig.dec.sonde.bursts.clear(),
+            MapKind::Stations => self.prefs.where_heard.clear(),
+            MapKind::Ships | MapKind::Satellites => {}
+        }
+        // Ships, APRS, mesh, WSPR, TETRA and HFDL all live mixed by symbol in the decoder's list.
+        self.rig.dec.stations.retain(|_, s| MapKind::of_symbol(&s.symbol) != Some(kind));
+    }
+
     pub(crate) fn on_aircraft(&mut self, payload: &serde_json::Value) {
         let Ok(a) = serde_json::from_value::<Aircraft>(payload.clone()) else {
             return;
@@ -680,6 +694,7 @@ impl App {
         };
         let heard_n = self.prefs.where_heard.len();
         let mut clear_heard = false;
+        let mut clear_now = false;
         let mut space_action = None;
         let tuned_hz = self
             .selected_channel()
@@ -787,7 +802,8 @@ impl App {
             _ => String::new(),
         };
         // Nothing to say and nothing to set: no row.
-        if !what.is_empty() || has_layers || (my_loc.is_some() && !map.placing) {
+        let clearable = if kind == MapKind::Aircraft { !planes.is_empty() } else { !listed.is_empty() };
+        if !what.is_empty() || has_layers || clearable || (my_loc.is_some() && !map.placing) {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(what).small().color(theme::TEXT_DIM));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -822,6 +838,9 @@ impl App {
                             })
                             .0
                             .on_hover_text(if kind == MapKind::Aircraft { "Airports, aircraft types, airport weather, OpenSky and coverage on the map" } else { "Where fixed stations were heard strongest" });
+                    }
+                    if clearable && ui.small_button("Clear").on_hover_text("Forget the detected markers on this map (they come back as they are heard again)").clicked() {
+                        clear_now = true;
                     }
                     if let Some((la, lo)) = my_loc.filter(|_| !map.placing) {
                         if ui.small_button("Centre").on_hover_text("Show your location on the map").clicked() {
@@ -1428,6 +1447,9 @@ impl App {
             });
         if clear_heard {
             self.prefs.where_heard.clear();
+        }
+        if clear_now {
+            self.clear_map(kind);
         }
         if let Some(k) = switch {
             ui.data_mut(|d| d.insert_persisted(egui::Id::unique("map_kind"), k));

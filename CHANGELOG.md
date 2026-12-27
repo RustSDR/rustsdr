@@ -192,6 +192,9 @@ What changed for users, newest first. The git history has the detail.
   the radio tunes.
 - Keyboard (TEMPEST) tab now offers the same one-click tune targets as the Screen tab: the 12 MHz USB
   clock and the harmonics of it the radio can reach, instead of only naming the 10–18 MHz band.
+- Map now has a "Clear" button at the top (beside Centre and Layers) that forgets the detected markers
+  of the kind you are viewing — aircraft, ships, stations, balloons or drones — leaving your location
+  and the other kinds alone; live decoding fills them in again as it hears each anew.
 - Raw-radio (IQ) recording set to "leave out squelched" now writes only while the squelch is open,
   with a pre-roll before and a hang after so nothing is clipped; a long recording can also roll over
   to a fresh file once a day at an hour you choose instead of at midnight.
