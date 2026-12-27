@@ -7,6 +7,7 @@
 //! two-bit repair among the least confident bits for DF17/18.
 
 pub mod feed;
+pub mod gdl90;
 pub mod fisb;
 pub mod modes;
 pub mod synth;

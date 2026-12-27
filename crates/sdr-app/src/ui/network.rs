@@ -33,6 +33,9 @@ pub(crate) struct NetPrefs {
     pub sbs_port: u16,
     /// Let other computers connect to those two ports (else this computer only).
     pub adsb_lan: bool,
+    /// GDL90 traffic over UDP for flight apps (ForeFlight, Garmin Pilot, SkyDemon), and where it goes.
+    pub gdl90: bool,
+    pub gdl90_target: String,
 }
 
 impl Default for NetPrefs {
@@ -51,6 +54,8 @@ impl Default for NetPrefs {
             sbs: false,
             sbs_port: 30003,
             adsb_lan: false,
+            gdl90: false,
+            gdl90_target: "255.255.255.255:4000".into(),
         }
     }
 }
@@ -124,6 +129,14 @@ impl App {
         if let Err(e) = Feed::serve(&mut self.adsb_feed.sbs, at(want.sbs, want.sbs_port)) {
             self.prefs.net.sbs = false;
             self.error(format!("SBS output port {}: {e}", want.sbs_port));
+        }
+        let gdl90 = match want.gdl90.then(|| want.gdl90_target.trim().parse::<std::net::SocketAddr>()).transpose() {
+            Ok(at) => Feed::serve_gdl90(&mut self.adsb_feed.gdl90, at, None).map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        if let Err(e) = gdl90 {
+            self.prefs.net.gdl90 = false;
+            self.error(format!("GDL90 output to {}: {e}", want.gdl90_target));
         }
         let mut udp = UDP.lock().unwrap();
         if want.udp && udp.is_none() {
@@ -303,6 +316,27 @@ impl App {
             let status = match running.is_empty() {
                 true => ("Off".into(), theme::TEXT_DIM),
                 false => (format!("Listening on {}. Start the aircraft decoder for data.", running.join(" and ")), theme::GOOD),
+            };
+            ui.label(RichText::new(status.0).small().color(status.1));
+        }
+
+        if theme::fold(ui, "Flight apps (GDL90)", "Sends the aircraft the decoder tracks as GDL90 traffic over UDP, the format ForeFlight, Garmin Pilot and SkyDemon read on port 4000, so an electronic flight bag on your tablet shows the traffic you receive.") {
+            let net = &mut self.prefs.net;
+            ui.horizontal(|ui| {
+                changed |= ui
+                    .checkbox(&mut net.gdl90, "Send GDL90 traffic to")
+                    .on_hover_text("Broadcasts a GDL90 heartbeat once a second and one traffic report per aircraft over UDP, for flight apps on your network. They listen on UDP port 4000.")
+                    .changed();
+                ui.add_enabled(
+                    !net.gdl90,
+                    egui::TextEdit::singleline(&mut net.gdl90_target).hint_text("255.255.255.255:4000").desired_width(170.0),
+                )
+                .on_hover_text("Address and UDP port the GDL90 goes to. The default 255.255.255.255:4000 reaches every device on your network; or give one tablet's address, e.g. 192.168.1.50:4000.")
+                .on_disabled_hover_text("Turn it off to change the address");
+            });
+            let status = match self.adsb_feed.gdl90.is_some() {
+                true => (format!("Sending to {}. Start the aircraft decoder for traffic.", self.prefs.net.gdl90_target), theme::GOOD),
+                false => ("Off".into(), theme::TEXT_DIM),
             };
             ui.label(RichText::new(status.0).small().color(status.1));
         }

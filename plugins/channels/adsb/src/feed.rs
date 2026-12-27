@@ -168,11 +168,12 @@ mod net {
         }
     }
 
-    /// The Beast and SBS servers, each off (none) or listening.
+    /// The Beast and SBS servers, each off (none) or listening, and the GDL90 UDP sender for flight apps.
     #[derive(Default)]
     pub struct Feed {
         pub beast: Option<Broadcast>,
         pub sbs: Option<Broadcast>,
+        pub gdl90: Option<crate::gdl90::Gdl90>,
     }
 
     impl Feed {
@@ -199,8 +200,29 @@ mod net {
             Ok(())
         }
 
-        /// Sends a [`FRAME_KIND`] event to the clients; other events are ignored.
+        /// Starts, moves or stops the GDL90 sender so it sends to `at` (with the receiver position, if
+        /// known, for the ownship report).
+        pub fn serve_gdl90(slot: &mut Option<crate::gdl90::Gdl90>, at: Option<SocketAddr>, ownship: Option<(f64, f64)>) -> io::Result<()> {
+            if slot.as_ref().map(|g| (g.target(), g.ownship())) != at.map(|a| (a, ownship)) {
+                *slot = None;
+                if let Some(a) = at {
+                    *slot = Some(crate::gdl90::Gdl90::new(a, ownship)?);
+                }
+            }
+            Ok(())
+        }
+
+        /// Sends an event to the outputs: GDL90 gets the once-a-second heartbeat and a traffic report per
+        /// `aircraft` event; Beast and SBS get each [`FRAME_KIND`] frame.
         pub fn send(&self, kind: &str, p: &Value) {
+            if let Some(g) = &self.gdl90 {
+                g.tick(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
+                if kind == "aircraft"
+                    && let Ok(a) = serde_json::from_value::<crate::Aircraft>(p.clone())
+                {
+                    g.traffic(&a);
+                }
+            }
             if kind != FRAME_KIND {
                 return;
             }
