@@ -107,6 +107,8 @@ What changed for users, newest first. The git history has the detail.
   is on and the kill countdown once it runs.
 - Radiosondes go to Home Assistant over MQTT as map trackers (with height, climb and weather) when *Also send
   aircraft, drones and balloons* is ticked.
+- SAME/EAS weather and emergency alerts pop up a notice (event name, areas and valid time) and, when Home
+  Assistant is on, go to the broker on `<prefix>/same/alert`.
 - Radiosondes: balloon bursts are noticed (a message, a Burst row, and a 💥 marker on the Balloons map at the top
   of the flight, and one MQTT message per balloon on `<prefix>/sonde/burst` when Home Assistant is on). The Meteo-Radiy decoder is the MRZ-H1 (MP3-H1), checked on frames of a real flight, with the
   serial as SondeHub shows it, each second reported once, and the latitude/longitude frame variant. The RS41's

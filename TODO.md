@@ -339,7 +339,6 @@ Read: github.com/ferrellsl/OpenDial (README and release notes) and github.com/ca
 - [ ] HD Radio (NRSC-5, FM and AM hybrid): nrsc5 (GPL-3.0) as an optional library found at run time, not bundled, like faad2 for DAB: HD1–HD8 programs, station name, song, logo and album art, and a blend with the analog signal (time and level aligned after about 10 s, the HD audio decoded 2.5 s ahead so a dropout is known before it is heard, the dongle's clock drift measured against the station's and corrected); after 30 s without HD look again only 3 s in every 30. L.
 - [ ] FM RadioText Plus (RT+) artist and title tags, and the optional cover-art lookup (off by default) for RT+ as for DAB DL Plus; after 15 s on analog show the RDS song instead of the last digital one. S.
 - [ ] Album-art and slide blocking: right-click a picture to block it (stations send ads as art), and a list to clear. S.
-- [ ] SAME/EAS alerts to MQTT and as pop-up notices (the decode — header, event codes, areas, times, ZCZC…NNNN three times — is done; this is the output wiring). S.
 - [ ] Audio casting to network speakers (Sonos, AirPlay) and a web player with media-session keys (Airwaves); off by default. M.
 
 ### From pi-radar (HLK-LD2450 24 GHz radar sensor, MIT)
