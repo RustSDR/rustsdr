@@ -122,6 +122,19 @@ pub(crate) fn primary(text: &str) -> egui::Button<'static> {
     egui::Button::new(RichText::new(text).strong()).fill(theme::ACCENT.linear_multiply(0.5))
 }
 
+/// A one-line "data or speech?" hint from the close-up spectrum, for an SSB signal.
+fn datasig_hint(v: sdr_dsp::datasig::Verdict) -> String {
+    use sdr_dsp::datasig::Verdict;
+    match v {
+        Verdict::Speech => "Shape: speech or unknown".into(),
+        Verdict::Data => "Shape: data — a flat-topped block".into(),
+        Verdict::Fsk => "Shape: data — one tone at a time (FSK/MFSK)".into(),
+        Verdict::Multicarrier { spacing_hz: Some(s) } => format!("Shape: data — multicarrier, tones ~{} apart", fmt_hz(s as f64)),
+        Verdict::Multicarrier { spacing_hz: None } => "Shape: data — multicarrier (several tones)".into(),
+        Verdict::Picture => "Shape: a picture — SSTV or fax".into(),
+    }
+}
+
 /// The AI model's answer: modulation, how sure, the explanation, candidates and next steps. With
 /// `actionable`, a button to switch to the suggested decoder; returns it when clicked.
 pub(crate) fn show_answer(ui: &mut egui::Ui, r: &sdr_ai::Analysis, actionable: bool) -> Option<(String, Option<f64>)> {
@@ -728,6 +741,15 @@ impl App {
                         egui::FontId::proportional(10.0),
                         *theme::TEXT_DIM,
                     );
+                }
+                // Live "data or speech?" hint from the same close-up spectrum (datasig).
+                if let (Some(bins), Some(span)) = (m["spectrum_db"].as_array(), num("spectrum_span_hz")) {
+                    let db: Vec<f32> = bins.iter().map(|v| v.as_f64().unwrap_or(-60.0) as f32).collect();
+                    if db.len() >= 4 && span > 0.0 {
+                        let hint = datasig_hint(sdr_dsp::datasig::classify(&db, span / (db.len() - 1) as f64, -span / 2.0));
+                        ui.label(RichText::new(hint).small().color(theme::TEXT_DIM))
+                            .on_hover_text("A quick guess from the spectrum shape alone: in SSB, does this look like data (a modem, a picture) or speech?");
+                    }
                 }
                 ui.horizontal(|ui| {
                     let mut auto_now = a.auto;

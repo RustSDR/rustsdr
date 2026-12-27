@@ -9,6 +9,7 @@ pub mod cquam;
 pub mod crc;
 pub mod cyclo;
 pub mod cw;
+pub mod datasig;
 pub mod design;
 pub mod dtmf;
 pub mod ffsk;
