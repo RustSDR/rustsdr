@@ -439,4 +439,41 @@ mod tests {
         assert!(decode(&slot(&[], 77)).is_empty());
         assert!(decode(&[]).is_empty());
     }
+
+    /// Real recording (`WSPR_WAV=… cargo test --release -p wspr golden -- --ignored --nocapture`):
+    /// a 2-minute slot of 12 kHz 16-bit mono audio is decoded and printed. `WSPR_EXPECT`, a
+    /// comma-separated list of callsigns, names decodes that must all be found (an independent
+    /// reference, not our own output). Skips cleanly when `WSPR_WAV` is unset, so a checkout with no
+    /// download stays green; `testdata/golden.sh` fetches the recording and runs this.
+    #[test]
+    #[ignore]
+    fn golden() {
+        let Ok(path) = std::env::var("WSPR_WAV") else {
+            return;
+        };
+        let bytes = std::fs::read(&path).unwrap();
+        let audio: Vec<f32> = bytes[44..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b) as f32)
+            .collect();
+        let out = decode(&audio);
+        println!("{} ({} decodes)", path, out.len());
+        for d in &out {
+            let m = &d.message;
+            println!(
+                "{:5.1} dB {:5.1} s {:7.1} Hz  {} {} {}",
+                d.snr_db, d.dt_s, d.freq_hz, m.call, m.grid, m.dbm
+            );
+        }
+        if let Ok(expect) = std::env::var("WSPR_EXPECT") {
+            for want in expect.split(',').filter(|s| !s.is_empty()) {
+                assert!(
+                    out.iter().any(|d| d.message.call == want),
+                    "{want} not among the decodes"
+                );
+            }
+        }
+    }
 }

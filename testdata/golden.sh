@@ -39,6 +39,9 @@ if [ ! -s ft8/.done ]; then
     touch ft8/.done
 fi
 
+# WSPR: the WSJT-X project's published WSPR sample (GPL-3.0), a 2-minute slot of 12 kHz 16-bit audio.
+get https://downloads.sourceforge.net/project/wsjt/samples/WSPR/150426_0918.wav wspr/150426_0918.wav
+
 # Cubesats: daniestevez/satellite-recordings (Unlicense), FM-demodulated WAVs; name and frames found.
 # U482C (gomx_1, au03), AX100 Reed-Solomon mode (ca03_9k6, tw_1c), CCSDS Reed-Solomon (astrocast_9k6);
 # SMOG-P's AO-40 short and long frames and a signalling frame (smog_p, smog_p_long; smog_p_5k at
@@ -90,6 +93,9 @@ get "$aprs/aprs_random.wav" aprs/aprs_random.wav
 cd ..
 RUSTSDR_MODES1_BIN="$here/adsb/modes1.bin" cargo test --release -q -p sdr-ch-adsb real_modes1_recording -- --ignored
 FT8_WAV_DIR="$here/ft8" cargo test --release -q -p ft8 wav -- --ignored
+# WSPR: three strong signals every correct decoder must recover; each is an FEC-checked Type 1
+# message whose grid matches the licensed station, so WSPR's own coding is the reference.
+WSPR_WAV="$here/wspr/150426_0918.wav" WSPR_EXPECT=WD4LHT,ND6P,W3HH cargo test --release -q -p wspr golden -- --ignored
 for s in $sats; do
     RUSTSDR_CUBESAT_WAV="$here/cubesat/${s%:*}.wav" RUSTSDR_CUBESAT_MIN="${s#*:}" cargo test --release -q -p sdr-ch-cubesat real_recording -- --ignored
 done

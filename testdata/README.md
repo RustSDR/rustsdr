@@ -9,6 +9,7 @@ never committed (`.gitignore`); the first run downloads about 80 MB.
 |---|---|---|---|
 | ADS-B | `adsb/modes1.bin`, 8-bit IQ at 2 MS/s | antirez/dump1090 `testfiles/` (BSD-3-Clause) | at least 319 messages; one aircraft, 4D2023 AMC421, at its position |
 | FT8 | `ft8/*.wav`, 62 periods at 12 kHz with WSJT-X's decodes in `*.txt` | kgoba/ft8_lib `test/wav/` (MIT) | at least 85% of WSJT-X's decodes (90% when added) |
+| WSPR | `wspr/150426_0918.wav`, one 2-minute slot of 12 kHz 16-bit audio | WSJT-X project's WSPR sample (GPL-3.0) | the three strong decodes WD4LHT EL89, ND6P DM04 and W3HH EL89 (our decoder also reads W5BIT, KI7CI and W3BI down to -30 dB). No published decode list; each is an FEC-checked Type 1 message whose grid matches the licensed station, so WSPR's own coding is the reference |
 | HFDL | `hfdl/hfdl_21931khz.wav`, 8 s of IQ at 24 kHz | airframesio/xng `crates/xng-mode-hfdl/tests/data/` (Apache-2.0), cut from a sigidwiki recording (CC BY-SA) | the squitter dumphfdl reads: ground station 4, frame 2397 |
 | HFDL | `hfdl/hfdl_21931khz_full.wav`, the whole 127 s recording, float IQ at 20.25 kHz | sigidwiki HFDL page, from skip.land (CC BY-SA) | at least 45 events (38 PDUs; dumphfdl reads 36 here, 37 resampled to 24 kHz), with THY8DE's performance report |
 | Inmarsat aero | `aero/aero_600.wav`, 12 s of 600 bit/s P-channel audio | airframesio/xng `crates/xng-mode-aero/tests/data/`, from JAERO's sample (MIT) | the ACARS messages from B-16333 and HL8217 |
