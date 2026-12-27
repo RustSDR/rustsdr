@@ -21,6 +21,11 @@ pub(crate) const AIRCRAFT_URL: &str = "https://s3.opensky-network.org/data-sampl
 /// Zone outlines from HB9HIL's hamradio-zones-geojson (MIT), downloaded on request, never bundled.
 pub(crate) const CQ_ZONES_URL: &str = "https://raw.githubusercontent.com/HB9HIL/hamradio-zones-geojson/main/cqzones.geojson";
 pub(crate) const ITU_ZONES_URL: &str = "https://raw.githubusercontent.com/HB9HIL/hamradio-zones-geojson/main/ituzones.geojson";
+/// Current activation spots from the programmes' public APIs, fetched only when the user asks and
+/// kept in memory for the session (never written to disk). Each spot carries the reference's position.
+pub(crate) const POTA_SPOTS_URL: &str = "https://api.pota.app/spot/activator";
+pub(crate) const SOTA_SPOTS_URL: &str = "https://api-db2.sota.org.uk/api/spots/-1/all/all";
+pub(crate) const WWFF_SPOTS_URL: &str = "https://spots.wwff.co/static/spots.json";
 /// Longest text kept from any field.
 const FIELD_MAX: usize = 60;
 /// A download larger than this is refused (the aircraft database is about 95 MB).
@@ -70,8 +75,78 @@ pub(crate) struct Traffic {
     pub track_deg: f64,
 }
 
+/// One POTA, SOTA or WWFF activation spot: who is on, where, and the reference being activated.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ActivationSpot {
+    /// "POTA", "SOTA" or "WWFF".
+    pub program: &'static str,
+    pub call: String,
+    pub freq_mhz: f64,
+    pub mode: String,
+    /// Park or summit code, e.g. "US-3654" or "W6/CC-062".
+    pub reference: String,
+    pub name: String,
+    pub lat: f64,
+    pub lon: f64,
+}
+
 fn cap(s: &str) -> String {
     s.trim().chars().take(FIELD_MAX).collect()
+}
+
+/// A number from JSON whether it came as a number or a string (frequencies arrive as both).
+fn num(v: &serde_json::Value) -> Option<f64> {
+    v.as_f64().or_else(|| v.as_str()?.trim().parse().ok())
+}
+
+/// Activation spots from POTA's `/spot/activator`: frequency in kHz as a string, position from the
+/// park. Spots flagged invalid, or without a callsign, a positive frequency or a position, are skipped.
+pub(crate) fn parse_pota(json: &str) -> Vec<ActivationSpot> {
+    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| {
+            if s["invalid"].as_str().is_some_and(|x| !x.is_empty()) {
+                return None;
+            }
+            let (lat, lon) = (s["latitude"].as_f64()?, s["longitude"].as_f64()?);
+            let call = Some(cap(s["activator"].as_str()?)).filter(|c| !c.is_empty())?;
+            let freq_mhz = num(&s["frequency"]).filter(|f| *f > 0.0)? / 1000.0;
+            Some(ActivationSpot { program: "POTA", call, freq_mhz, mode: cap(s["mode"].as_str().unwrap_or_default()), reference: cap(s["reference"].as_str().unwrap_or_default()), name: cap(s["name"].as_str().unwrap_or_default()), lat, lon })
+        })
+        .collect()
+}
+
+/// Activation spots from SOTA's `/api/spots/-1/all/all`: frequency in MHz, position from the summit
+/// (the deprecated placeholder rows carry no position and so are skipped).
+pub(crate) fn parse_sota(json: &str) -> Vec<ActivationSpot> {
+    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| {
+            let (lat, lon) = (s["latitude"].as_f64()?, s["longitude"].as_f64()?);
+            let call = Some(cap(s["activatorCallsign"].as_str()?)).filter(|c| !c.is_empty())?;
+            let freq_mhz = num(&s["frequency"]).filter(|f| *f > 0.0)?;
+            Some(ActivationSpot { program: "SOTA", call, freq_mhz, mode: cap(s["mode"].as_str().unwrap_or_default()), reference: cap(s["summitCode"].as_str().unwrap_or_default()), name: cap(s["summitName"].as_str().unwrap_or_default()), lat, lon })
+        })
+        .collect()
+}
+
+/// Activation spots from WWFF's `spots.json`: frequency in kHz as a number, position from the reference.
+pub(crate) fn parse_wwff(json: &str) -> Vec<ActivationSpot> {
+    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| {
+            let (lat, lon) = (s["latitude"].as_f64()?, s["longitude"].as_f64()?);
+            let call = Some(cap(s["activator"].as_str()?)).filter(|c| !c.is_empty())?;
+            let freq_mhz = num(&s["frequency_khz"]).filter(|f| *f > 0.0)? / 1000.0;
+            Some(ActivationSpot { program: "WWFF", call, freq_mhz, mode: cap(s["mode"].as_str().unwrap_or_default()), reference: cap(s["reference"].as_str().unwrap_or_default()), name: cap(s["reference_name"].as_str().unwrap_or_default()), lat, lon })
+        })
+        .collect()
 }
 
 /// The fields of one CSV line: commas split, double quotes group, `""` is a quote.
@@ -245,6 +320,9 @@ enum Job {
     OpenSky,
     CqZones,
     ItuZones,
+    Pota,
+    Sota,
+    Wwff,
 }
 
 /// The airports, aircraft database and zone outlines read from disk.
@@ -262,10 +340,13 @@ pub(crate) struct MapData {
     pub(crate) traffic: Vec<Traffic>,
     pub(crate) cq_zones: Vec<Zone>,
     pub(crate) itu_zones: Vec<Zone>,
+    /// POTA, SOTA and WWFF activation spots, fetched on request and kept only for the session.
+    pub(crate) spots: Vec<ActivationSpot>,
     pub(crate) show_airports: bool,
     pub(crate) show_metars: bool,
     pub(crate) show_cq_zones: bool,
     pub(crate) show_itu_zones: bool,
+    pub(crate) show_spots: bool,
     /// OpenSky as a second aircraft source; off until the user switches it on.
     pub(crate) opensky: bool,
     /// The map's view as (south, west, north, east), set each frame the map draws.
@@ -440,7 +521,19 @@ impl MapData {
                     keep("ituzones.geojson");
                 }
             }
+            // Spots are never written to disk: they are stale within minutes.
+            Job::Pota => self.merge_spots("POTA", parse_pota(&text)),
+            Job::Sota => self.merge_spots("SOTA", parse_sota(&text)),
+            Job::Wwff => self.merge_spots("WWFF", parse_wwff(&text)),
         }
+    }
+
+    /// Replaces one programme's spots with a fresh fetch, keeping the others.
+    fn merge_spots(&mut self, program: &str, spots: Vec<ActivationSpot>) {
+        self.spots.retain(|s| s.program != program);
+        self.spots.extend(spots);
+        self.show_spots = true;
+        self.status = Some(format!("{} activations", self.spots.len()));
     }
 
     /// What the aircraft database says about an ICAO address.
@@ -506,7 +599,19 @@ impl MapData {
         for (job, url) in pending {
             self.start(&ctx, job, url);
         }
-        if self.jobs.iter().any(|j| matches!(j.0, Job::Airports | Job::AirportFreqs | Job::Aircraft | Job::CqZones | Job::ItuZones)) {
+        ui.horizontal_wrapped(|ui| {
+            let busy = self.busy(Job::Pota) || self.busy(Job::Sota) || self.busy(Job::Wwff);
+            let label = if self.spots.is_empty() { "Download POTA/SOTA/WWFF spots" } else { "Refresh spots" };
+            if ui.add_enabled(!busy, egui::Button::new(label)).on_hover_text("Current POTA (parks), SOTA (summits) and WWFF (flora/fauna) activations, fetched from their public spot APIs only when you click. Kept in memory for this session, never saved.").clicked() {
+                self.start(&ctx, Job::Pota, POTA_SPOTS_URL);
+                self.start(&ctx, Job::Sota, SOTA_SPOTS_URL);
+                self.start(&ctx, Job::Wwff, WWFF_SPOTS_URL);
+            }
+            if !self.spots.is_empty() {
+                ui.checkbox(&mut self.show_spots, format!("Activations ({})", self.spots.len())).on_hover_text("POTA, SOTA and WWFF activations on the map. Point at one for the callsign, frequency, mode and reference.");
+            }
+        });
+        if self.jobs.iter().any(|j| matches!(j.0, Job::Airports | Job::AirportFreqs | Job::Aircraft | Job::CqZones | Job::ItuZones | Job::Pota | Job::Sota | Job::Wwff)) {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(dim("Downloading…"));
@@ -612,6 +717,41 @@ mod tests {
         assert_eq!(z[0].rings[0][0], (85.0, -109.0));
         assert_eq!((z[1].number, z[1].loc, z[1].rings.len()), (3, (0.0, 0.0), 1));
         assert!(parse_zones("", "cq_zone_number", "cq_zone_name_loc").is_empty());
+    }
+
+    #[test]
+    fn pota_spots_with_the_parks_position() {
+        let json = r#"[
+            {"activator":"W4LOO","frequency":"14052.5","mode":"CW","reference":"US-3654","name":"Savannas Preserve State Park","latitude":27.328,"longitude":-80.279,"invalid":null},
+            {"activator":"BAD","frequency":"","mode":"SSB","reference":"X-1","name":"no freq","latitude":1.0,"longitude":2.0,"invalid":null},
+            {"activator":"OLD","frequency":"7000","mode":"CW","reference":"X-2","name":"flagged","latitude":1.0,"longitude":2.0,"invalid":"Duplicate"},
+            {"activator":"NOPOS","frequency":"7000","mode":"CW","reference":"X-3","name":"no position"}
+        ]"#;
+        let s = parse_pota(json);
+        assert_eq!(s.len(), 1, "{s:?}");
+        assert_eq!(s[0], ActivationSpot { program: "POTA", call: "W4LOO".into(), freq_mhz: 14.0525, mode: "CW".into(), reference: "US-3654".into(), name: "Savannas Preserve State Park".into(), lat: 27.328, lon: -80.279 });
+        assert!(parse_pota("<html>busy</html>").is_empty());
+    }
+
+    #[test]
+    fn sota_spots_from_the_live_endpoint() {
+        let json = r#"[
+            {"activatorCallsign":"KC8YEK","callsign":"KC8YEK","frequency":146.52,"mode":"FM","summitCode":"W6/CC-062","summitName":"Santa Rosalia Mountain","latitude":37.0724,"longitude":-121.8559},
+            {"id":null,"activatorCallsign":"DEPRECATED","summitCode":"DEPRECATED","frequency":"","mode":""}
+        ]"#;
+        let s = parse_sota(json);
+        assert_eq!(s.len(), 1, "the deprecated placeholder row has no position: {s:?}");
+        assert_eq!((s[0].program, s[0].call.as_str(), s[0].freq_mhz, s[0].reference.as_str()), ("SOTA", "KC8YEK", 146.52, "W6/CC-062"));
+        assert!(parse_sota("").is_empty());
+    }
+
+    #[test]
+    fn wwff_spots_khz_frequency() {
+        let json = r#"[{"activator":"WB0FFE","frequency_khz":14328,"mode":"SSB","reference":"KFF-0662","reference_name":"Chattahoochee River","latitude":34.00477,"longitude":-84.33216}]"#;
+        let s = parse_wwff(json);
+        assert_eq!(s.len(), 1);
+        assert_eq!((s[0].program, s[0].freq_mhz, s[0].name.as_str()), ("WWFF", 14.328, "Chattahoochee River"));
+        assert!(parse_wwff("{}").is_empty());
     }
 
     #[test]

@@ -195,6 +195,36 @@ fn paint_layers(painter: &egui::Painter, pt: &dyn Fn(f64, f64) -> egui::Pos2, md
     }
 }
 
+/// POTA, SOTA and WWFF activation spots (downloaded on request), drawn on every map kind as small
+/// dots; the nearest to the pointer shows its callsign, frequency, mode and reference.
+fn paint_spots(painter: &egui::Painter, pt: &dyn Fn(f64, f64) -> egui::Pos2, spots: &[crate::ui::mapdata::ActivationSpot], hover: Option<egui::Pos2>) {
+    let font = egui::FontId::proportional(10.5);
+    let mut near: Option<(&crate::ui::mapdata::ActivationSpot, f32)> = None;
+    for sp in spots {
+        let p = pt(sp.lat, sp.lon);
+        if !painter.clip_rect().contains(p) {
+            continue;
+        }
+        let col = match sp.program {
+            "POTA" => Color32::from_rgb(40, 160, 90),
+            "SOTA" => Color32::from_rgb(210, 130, 40),
+            _ => Color32::from_rgb(40, 150, 190),
+        };
+        painter.circle(p, 4.0, col, Stroke::new(1.0, Color32::BLACK));
+        let d = hover.map_or(f32::MAX, |h| h.distance(p));
+        if d < 10.0 && near.is_none_or(|n| d < n.1) {
+            near = Some((sp, d));
+        }
+    }
+    if let (Some((sp, _)), Some(h)) = (near, hover) {
+        let text = format!("{} · {:.3} MHz {}\n{} — {} ({})", sp.call, sp.freq_mhz, sp.mode, sp.reference, sp.name, sp.program);
+        let g = painter.layout(text, font, Color32::BLACK, 320.0);
+        let at = h + Vec2::new(12.0, 8.0);
+        painter.rect_filled(egui::Rect::from_min_size(at, g.size()).expand(3.0), 0.0, Color32::from_white_alpha(230));
+        painter.galley(at, g, Color32::BLACK);
+    }
+}
+
 /// How long ago, in words: "12 s ago", "4 min ago", "2 h ago".
 pub(super) fn ago(s: f64) -> String {
     match s.max(0.0) {
@@ -1153,6 +1183,9 @@ impl App {
                                     painter.text(p, egui::Align2::CENTER_CENTER, z.number.to_string(), egui::FontId::proportional(13.0), col);
                                 }
                             }
+                        }
+                        if md.show_spots {
+                            paint_spots(painter, &pt, &md.spots, resp.hover_pos());
                         }
                         if map.wx
                             && let Some(((cols, half, times), s)) = wx
