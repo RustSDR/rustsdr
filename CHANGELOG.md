@@ -82,6 +82,9 @@ What changed for users, newest first. The git history has the detail.
 
 ### Decoders improved- AM broadcast: C-QUAM AM stereo decoding (automatic, on the 25 Hz pilot, mono otherwise) beside
   the synchronous detector, and selectable AM de-emphasis (75 or 50 µs, off by default so airband and shortwave AM are unchanged).
+- Time signals: JJY (Japan, 40 and 60 kHz) joins the longwave clock decoder beside DCF77, MSF, TDF
+  and WWVB; it reads JJY's reversed keying (carrier full at the start of each second) and reports
+  Japan Standard Time.
 - LoRa: Meshtastic traceroutes, neighbour lists, waypoints, map reports, acknowledgements and
   routing errors, power and air-quality telemetry; LoRaWAN frame headers with devices as labels.
 - FT8 and FT4 decode weaker signals: ordered-statistics decoding after belief propagation (about
