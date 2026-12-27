@@ -182,6 +182,9 @@ What changed for users, newest first. The git history has the detail.
   WAV's auxi chunk or from kHz or MHz in an HDSDR file name.
 
 ### App
+- Raw-radio (IQ) recording set to "leave out squelched" now writes only while the squelch is open,
+  with a pre-roll before and a hang after so nothing is clipped; a long recording can also roll over
+  to a fresh file once a day at an hour you choose instead of at midnight.
 - Each receiver in the Receivers list shows its decode rate over the last 10 s and how far its
   signal sits above its own noise floor, so a weak or mistuned receiver stands out at a glance.
 - A Meteors tool: which annual meteor showers are active now, their expected rate from the peak ZHR,

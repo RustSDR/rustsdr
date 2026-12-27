@@ -287,7 +287,7 @@ Read: github.com/arthurtumanyan/digital-radio-monitor (GPL-3.0, Python; README);
 ### From JR-D Receiver (closed, paid; features only)
 Read: jrd.enactive-systems.com (home and docs pages; no source or open licence stated, licence keys sold): a decoder for Japanese train radio. The protocol itself is not planned (no open specification, and Japanese law forbids disclosing intercepted content).
 - [x] Per channel, the decode rate and signal level over the last 10 s against the noise, in one table, so a weak or mistuned channel shows at once. S.
-- [ ] IQ recording only while a receiver's squelch is open (with the same pre-roll), and logs that roll over at a set hour of the day rather than at midnight. S.
+- [x] IQ recording only while a receiver's squelch is open (with the same pre-roll), and logs that roll over at a set hour of the day rather than at midnight. S.
 
 ### Radio astronomy: hydrogen line and narrowband drift search (from Aquila and Cold Case)
 Read: github.com/ayushman-t/aquila-radio-astronomy (GPL-3.0-or-later, Python: README, `hline.py`, `survey.py`, `curate.py`, `spur.py`, `inject.py`, `lsr.py` headers) and github.com/luizpersechini/cold-case-seti (MIT, Python) with coldcaseseti.org; code from both may be ported and listed in THIRD_PARTY.md when it is. RustSDR has no radio-astronomy tab yet (the SDRangel "Map and space" item names a hydrogen-line spectrometer: this is it).
