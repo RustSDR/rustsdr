@@ -212,6 +212,37 @@ fn wwvb_second(f: &mut Vec<u8>, sym: &Symbol) -> Option<code::Time> {
     t
 }
 
+/// JJY keys the carrier low at the end of each second, so this reads the inverted signal: a full
+/// start of 200 ms is a marker, 500 ms a 1, 800 ms a 0 (WWVB's widths with 0 and marker swapped);
+/// two markers start a minute.
+fn jjy_second(f: &mut Vec<u8>, sym: &Symbol) -> Option<code::Time> {
+    let s = sym.slots;
+    if sym.gap != Gap::One {
+        f.clear();
+    }
+    let v = match () {
+        _ if !s[0] => None,
+        _ if s[1] && !s[2] => Some(MARK),
+        _ if s[4] && !s[5] => Some(code::ONE),
+        _ if s[7] && !s[8] => Some(code::ZERO),
+        _ => None,
+    };
+    let Some(v) = v else {
+        f.clear();
+        return None;
+    };
+    let mut t = None;
+    if v == MARK && f.last() == Some(&MARK) {
+        t = code::jjy(f);
+        f.clear();
+    }
+    if f.len() > 60 {
+        f.clear();
+    }
+    f.push(v);
+    t
+}
+
 struct TimeSig {
     rate: f64,
     dec: Decimator,
@@ -230,11 +261,15 @@ struct TimeSig {
     pm_active: bool,
     am: Slicer,
     pm: Slicer,
+    /// JJY is full-at-second-start, so it slices the inverted AM signal into its own stream.
+    jjy_sl: Slicer,
     am_syms: Vec<Symbol>,
     pm_syms: Vec<Symbol>,
+    jjy_syms: Vec<Symbol>,
     dcf: Vec<bool>,
     msf: Vec<(bool, bool)>,
     wwvb: Vec<u8>,
+    jjy: Vec<u8>,
     tdf: Vec<bool>,
 }
 
@@ -258,11 +293,14 @@ impl TimeSig {
             pm_active: false,
             am: Slicer::new(rate),
             pm: Slicer::new(rate),
+            jjy_sl: Slicer::new(rate),
             am_syms: Vec::new(),
             pm_syms: Vec::new(),
+            jjy_syms: Vec::new(),
             dcf: Vec::new(),
             msf: Vec::new(),
             wwvb: Vec::new(),
+            jjy: Vec::new(),
             tdf: Vec::new(),
         }
     }
@@ -294,6 +332,9 @@ impl TimeSig {
                 e < mid - h
             };
         self.am.push(self.am_active, &mut self.am_syms);
+        // JJY's carrier is full at the second start, so its boundaries are where the inverted
+        // signal rises.
+        self.jjy_sl.push(!self.am_active, &mut self.jjy_syms);
 
         let d = (z * self.prev.conj()).arg();
         self.prev = z;
@@ -333,6 +374,9 @@ impl RxChannel for TimeSig {
             found.extend(dcf_second(&mut self.dcf, &s, Station::Dcf77));
             found.extend(msf_second(&mut self.msf, &s));
             found.extend(wwvb_second(&mut self.wwvb, &s));
+        }
+        for s in std::mem::take(&mut self.jjy_syms) {
+            found.extend(jjy_second(&mut self.jjy, &s));
         }
         for s in std::mem::take(&mut self.pm_syms) {
             found.extend(dcf_second(&mut self.tdf, &s, Station::Tdf));
@@ -377,6 +421,7 @@ pub mod synth {
             Station::Dcf77 => 0.15,
             Station::Msf => 0.0,
             Station::Wwvb => 0.14,
+            Station::Jjy => 0.1,
             Station::Tdf => {
                 // ±1 rad triangles: +40 rad/s for 25 ms, -40 for 50 ms, +40 for 25 ms per 100 ms slot.
                 let dev = (40.0 / std::f64::consts::TAU) as f32;
@@ -435,9 +480,17 @@ mod tests {
             .collect()
     }
 
-    /// A second of plain carrier, then the frames.
+    /// A second of plain carrier, then the frames. JJY idles with the carrier full; its lead is a
+    /// full second (to set the levels; the inverted signal's unavoidable start-up pulse reads as
+    /// full carrier and is dropped) then a lowered half-second, like P0's tail, so the first frame
+    /// gets a clean rising edge at second 0 as on the air. TDF keys the phase, so its lead is 0.
     fn modulation(station: Station, first: i64, minutes: usize) -> (Vec<f32>, Vec<f32>) {
-        let lead = vec![if station == Station::Tdf { 0.0 } else { 1.0 }; IN_RATE as usize];
+        let n = IN_RATE as usize;
+        let lead: Vec<f32> = match station {
+            Station::Tdf => vec![0.0; n],
+            Station::Jjy => [vec![1.0; n], vec![0.1; n / 2]].concat(),
+            _ => vec![1.0; n],
+        };
         let (amp, freq) = synth::modulation(station, first, minutes, false, IN_RATE);
         let pad = |v: Vec<f32>| {
             if v.is_empty() {
@@ -475,6 +528,7 @@ mod tests {
             (Station::Msf, "MSF   Thu 2030-02-28 23:59 GMT"),
             (Station::Wwvb, "WWVB  Thu 2030-02-28 23:59 UTC"),
             (Station::Tdf, "TDF   Thu 2030-02-28 23:59 CET"),
+            (Station::Jjy, "JJY   Thu 2030-02-28 23:59 JST"),
         ] {
             let ev = decode(&iq(st, first, 3, -310.0, 0.6));
             let texts: Vec<&str> = ev.iter().filter_map(|p| p["text"].as_str()).collect();

@@ -178,8 +178,8 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     },
     DecoderDef {
         id: "timesig",
-        title: "Time signals (DCF77, MSF, TDF, WWVB)",
-        what: "The longwave stations that set radio-controlled clocks: DCF77 (Germany, 77.5 kHz), MSF (UK, 60 kHz), TDF (France, 162 kHz) and WWVB (USA, 60 kHz). Each minute shows the date, time and time zone the station sends, and notes such as a coming change to summer time. The station is found from the signal by itself. Tune exactly to the carrier. Needs longwave reception: an RTL-SDR in direct-sampling mode or with an upconverter, and a long wire or a loop; best at night.",
+        title: "Time signals (DCF77, MSF, TDF, WWVB, JJY)",
+        what: "The longwave stations that set radio-controlled clocks: DCF77 (Germany, 77.5 kHz), MSF (UK, 60 kHz), TDF (France, 162 kHz), WWVB (USA, 60 kHz) and JJY (Japan, 40 and 60 kHz, in Japan Standard Time). Each minute shows the date, time and time zone the station sends, and notes such as a coming change to summer time. The station is found from the signal by itself. Tune exactly to the carrier. Needs longwave reception: an RTL-SDR in direct-sampling mode or with an upconverter, and a long wire or a loop; best at night.",
         mode: Mode::Am,
         bandwidth_hz: 1_000.0,
     },

@@ -1,6 +1,8 @@
-//! The four time codes, written from their published descriptions (PTB for DCF77, NPL for MSF,
-//! the French TDF/Allouis notes and NIST for WWVB). Each second is ten 100 ms slots, `true` where
-//! the carrier is lowered (DCF77, MSF, WWVB) or the phase is modulated (TDF).
+//! The five time codes, written from their published descriptions (PTB for DCF77, NPL for MSF,
+//! the French TDF/Allouis notes, NIST for WWVB and NICT for JJY). Each second is ten 100 ms slots,
+//! `true` where the carrier is lowered (DCF77, MSF, WWVB) or the phase is modulated (TDF). JJY is
+//! the reverse: the carrier is full at the start of each second, so its decoder reads the inverted
+//! signal and a lowered slot there means full carrier.
 
 use serde_json::{Value, json};
 
@@ -10,6 +12,7 @@ pub enum Station {
     Msf,
     Tdf,
     Wwvb,
+    Jjy,
 }
 
 impl Station {
@@ -19,6 +22,7 @@ impl Station {
             Station::Msf => "MSF",
             Station::Tdf => "TDF",
             Station::Wwvb => "WWVB",
+            Station::Jjy => "JJY",
         }
     }
 }
@@ -374,6 +378,82 @@ pub fn wwvb_bits(minute: i64) -> [u8; 60] {
     })
 }
 
+// JJY (Japan, JST = UTC+9). It was modelled on WWVB and shares its minute, hour and day-of-year
+// positions, so those reuse the WWVB_* constants; its year (41-48), day of week (50-52), parity
+// (36, 37) and leap-second bits (53, 54) are its own.
+const JJY_MARKS: [usize; 7] = [0, 9, 19, 29, 39, 49, 59];
+const JJY_ZEROS: [usize; 9] = [4, 10, 11, 14, 20, 21, 24, 34, 35];
+const JJY_YEAR: ([usize; 4], [usize; 4]) = ([48, 47, 46, 45], [44, 43, 42, 41]);
+const JJY_HOUR_BITS: [usize; 6] = [12, 13, 15, 16, 17, 18];
+const JJY_MIN_BITS: [usize; 7] = [1, 2, 3, 5, 6, 7, 8];
+/// Day of week at seconds 50-52 (weight 4, 2, 1); Sunday = 0 … Saturday = 6.
+const JJY_DOW: [usize; 3] = [52, 51, 50];
+
+/// A JJY minute from seconds 0-59. Reports the minute that has just begun (one later than the
+/// frame), in JST.
+pub fn jjy(s: &[u8]) -> Option<Time> {
+    if s.len() != 60
+        || (0..60).any(|i| (s[i] == MARK) != JJY_MARKS.contains(&i))
+        || JJY_ZEROS.iter().any(|&i| s[i] != ZERO)
+    {
+        return None;
+    }
+    let b = |i: usize| s[i] == ONE;
+    // PA1 and PA2 are even parity over the hour and minute bits.
+    let parity = |bits: &[usize]| bits.iter().filter(|&&i| b(i)).count() % 2 == 1;
+    if b(36) != parity(&JJY_HOUR_BITS) || b(37) != parity(&JJY_MIN_BITS) {
+        return None;
+    }
+    let minute = bcd(b, &WWVB_MIN.0, &WWVB_MIN.1).filter(|&m| m < 60)?;
+    let hour = bcd(b, &WWVB_HOUR.0, &WWVB_HOUR.1).filter(|&h| h < 24)?;
+    let doy = bcd(b, &[23, 22], &[])? * 100 + bcd(b, &WWVB_DOY.0, &WWVB_DOY.1)?;
+    let year = 2000 + bcd(b, &JJY_YEAR.0, &JJY_YEAR.1)? as i64;
+    if !(1..=365 + u32::from(leap(year))).contains(&doy) {
+        return None;
+    }
+    let days = days_from_civil(year, 1, 1) + doy as i64 - 1;
+    // The frame also carries the day of week; reject if it disagrees with the date.
+    if bcd(b, &JJY_DOW, &[])? != weekday(days) % 7 {
+        return None;
+    }
+    let mut notes = Vec::new();
+    match (b(53), b(54)) {
+        (true, true) => notes.push("leap second to be inserted".into()),
+        (true, false) => notes.push("leap second to be deleted".into()),
+        _ => {}
+    }
+    Some(Time {
+        station: Station::Jjy,
+        minute: days * 1440 + hour as i64 * 60 + minute as i64 + 1,
+        utc_offset: 9 * 60,
+        zone: "JST",
+        notes,
+    })
+}
+
+/// JJY seconds 0-59 of the JST minute `minute`.
+pub fn jjy_bits(minute: i64) -> [u8; 60] {
+    let mut b = [false; 60];
+    let days = minute.div_euclid(1440);
+    let (y, _, _) = civil_from_days(days);
+    let doy = (days - days_from_civil(y, 1, 1) + 1) as u32;
+    put(&mut b, &WWVB_MIN.0, &WWVB_MIN.1, minute.rem_euclid(60) as u32);
+    put(&mut b, &WWVB_HOUR.0, &WWVB_HOUR.1, (minute.rem_euclid(1440) / 60) as u32);
+    put(&mut b, &[23, 22], &[], doy / 100);
+    put(&mut b, &WWVB_DOY.0, &WWVB_DOY.1, doy % 100);
+    put(&mut b, &JJY_YEAR.0, &JJY_YEAR.1, (y % 100) as u32);
+    put(&mut b, &JJY_DOW, &[], weekday(days) % 7);
+    b[36] = JJY_HOUR_BITS.iter().filter(|&&i| b[i]).count() % 2 == 1;
+    b[37] = JJY_MIN_BITS.iter().filter(|&&i| b[i]).count() % 2 == 1;
+    std::array::from_fn(|i| {
+        if JJY_MARKS.contains(&i) {
+            MARK
+        } else {
+            u8::from(b[i])
+        }
+    })
+}
+
 /// The ten 100 ms slots of each second of the minute frames whose decodes report `first`,
 /// `first + 1`, … (`minutes` of them; each needs the start of the next frame to end it).
 pub fn slots(station: Station, first: i64, minutes: usize, summer: bool) -> Vec<[bool; 10]> {
@@ -395,6 +475,11 @@ pub fn slots(station: Station, first: i64, minutes: usize, summer: bool) -> Vec<
                 }))
             }
             Station::Wwvb => out.extend(wwvb_bits(m - 1).map(|v| pulse([2, 5, 8][v as usize]))),
+            // JJY keys the carrier low at the *end*: full for the first 8/5/2 slots (0/1/marker),
+            // so the lowered slots run from there to the second's end.
+            Station::Jjy => out.extend(
+                jjy_bits(m - 1).map(|v| std::array::from_fn(|k| k >= [8, 5, 2][v as usize])),
+            ),
         }
     }
     out
@@ -427,6 +512,11 @@ mod tests {
         let t = wwvb(&wwvb_bits(w)).unwrap();
         assert_eq!(t.payload()["date"], "2033-01-01");
         assert_eq!(t.payload()["time"], "00:00");
+        // JJY (JST): a 23:59 frame reads as the 00:00 minute that has just begun, one day on.
+        let t = jjy(&jjy_bits(m)).unwrap();
+        assert_eq!((t.minute, t.zone), (m + 1, "JST"));
+        assert_eq!(t.payload()["text"], "JJY   Tue 2031-07-15 00:00 JST");
+        assert_eq!(t.payload()["unix"], (m + 1 - 9 * 60) * 60);
 
         let mut b = dcf_bits(m, true);
         b[30] ^= true;
@@ -437,5 +527,9 @@ mod tests {
         let mut s = wwvb_bits(w);
         s[4] = ONE;
         assert_eq!(wwvb(&s), None);
+        // A flipped minute bit breaks JJY's PA2 parity.
+        let mut j = jjy_bits(m);
+        j[8] ^= 1;
+        assert_eq!(jjy(&j), None);
     }
 }
