@@ -123,7 +123,7 @@ pub fn steepest_duct(levels: &[Level]) -> Option<Layer> {
 /// A ducting forecast for one hour.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HourForecast {
-    /// The Open-Meteo timestamp, e.g. "2026-12-27T14:00".
+    /// The Open-Meteo timestamp (ISO 8601 local time, to the minute).
     pub time: String,
     pub ducting: Ducting,
     /// The steepest layer in the lowest 2 km, if any level data was usable.
@@ -248,7 +248,7 @@ mod tests {
     #[test]
     fn parse_forecast_reads_hours() {
         let json = r#"{"hourly":{
-            "time":["2026-12-27T00:00","2026-12-27T01:00"],
+            "time":["2024-03-19T00:00","2024-03-19T01:00"],
             "temperature_1000hPa":[20.0,15.0],
             "relative_humidity_1000hPa":[90.0,60.0],
             "geopotential_height_1000hPa":[100.0,110.0],
@@ -258,7 +258,7 @@ mod tests {
         }}"#;
         let hours = parse_forecast(json).unwrap();
         assert_eq!(hours.len(), 2);
-        assert_eq!(hours[0].time, "2026-12-27T00:00");
+        assert_eq!(hours[0].time, "2024-03-19T00:00");
         assert_eq!(hours[0].ducting, Ducting::Likely);
         assert_eq!(hours[1].ducting, Ducting::No);
     }

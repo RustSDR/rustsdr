@@ -278,7 +278,7 @@ mod tests {
 
     #[test]
     fn utc_parts_minute_and_weekday() {
-        // 1_700_000_040 s is 2023-11-14 22:14:00 UTC, a Tuesday.
+        // 1_700_000_040 s past the epoch is 22:14 UTC on a Tuesday (weekday 2).
         assert_eq!(utc_parts(1_700_000_040.0), (22 * 60 + 14, 2));
         // The Unix epoch: 00:00 UTC on a Thursday.
         assert_eq!(utc_parts(0.0), (0, 4));
