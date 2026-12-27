@@ -72,7 +72,7 @@ fn is_job(key: &str) -> bool {
 
 /// The views that show the live spectrum strip above them: those you use while the radio receives.
 pub(crate) fn wants_strip(key: &str) -> bool {
-    matches!(key, "decode" | "decoded" | crate::ui::catalogue::PAGE | "identify" | "sweep" | "fox" | "sid" | "flow" | "transcript" | "calibrate" | "channels" | "radar" | "qrss")
+    matches!(key, "decode" | "decoded" | crate::ui::catalogue::PAGE | "identify" | "sweep" | "fox" | "sid" | "fieldstrength" | "flow" | "transcript" | "calibrate" | "channels" | "radar" | "qrss")
 }
 
 /// Views used now and then, listed under Tools in the rail; a tab only while open
@@ -89,6 +89,7 @@ pub(crate) const TOOLS: &[(&str, &str, &str, &str)] = &[
     ("vna", "📉 Antenna analyser", "Antenna analyser: SWR, impedance, Smith chart and cable length with a NanoVNA, or your radio with a noise source and bridge", "MEASURE"),
     ("antenna", "📐 Antenna", "Antenna calculator: lengths for dipoles, verticals and more", "MEASURE"),
     ("position", "🎯 Position", "Position: where this receiver is, from VOR bearings, DAB network delays, cell timing and signal strengths", "MEASURE"),
+    ("fieldstrength", "📡 Field strength", "Field strength: the field at the antenna in dBµV/m from your antenna factor and cable loss, logged to CSV", "MEASURE"),
     ("spectro3d", "🗻 3D spectrogram", "3D spectrogram: the waterfall as a surface, frequency across, time going back and level up; drag to turn it", "LOOK CLOSER"),
     ("qrss", "📈 QRSS", "QRSS slow waterfall: integrates each row over seconds so very slow CW (QRSS), DFCW and slow Hell beacons on the grabber frequencies draw out", "LOOK CLOSER"),
     ("sid", "📈 SID chart", "SID chart: a VLF transmitter's level over the day, to see solar flares", "LOOK CLOSER"),
@@ -242,6 +243,7 @@ impl App {
             "sky" => self.sky.open = true,
             "meteors" => self.meteors.open = true,
             "sid" => self.sid.open = true,
+            "fieldstrength" => self.fieldstrength.open = true,
             "position" => self.position.open = true,
             "spectro3d" => self.spectro3d.open = true,
             "qrss" => self.qrss.open = true,

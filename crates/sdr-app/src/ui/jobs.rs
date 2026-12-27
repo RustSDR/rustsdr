@@ -46,6 +46,7 @@ impl App {
         let running = |app: &App, key: &str| match key {
             "fox" => app.fox.hunt.is_some(),
             "sid" => app.sid.recording,
+            "fieldstrength" => app.fieldstrength.recording,
             "schedule" => app.schedule.active.is_some(),
             "vna" => app.vna.continuous,
             "flow" => app.rig.dec.running == Some("flow"),

@@ -453,6 +453,7 @@ pub struct App {
     pub(crate) sky: crate::ui::sky::Sky,
     pub(crate) meteors: crate::ui::meteors::Meteors,
     pub(crate) sid: crate::ui::sid::Sid,
+    pub(crate) fieldstrength: crate::ui::fieldstrength::FieldStrength,
     pub(crate) position: crate::ui::position::Position,
     pub(crate) spectro3d: crate::ui::spectro3d::Spectro3d,
     pub(crate) qrss: crate::ui::qrss::Qrss,
@@ -695,6 +696,7 @@ impl App {
             sky: Default::default(),
             meteors: Default::default(),
             sid: Default::default(),
+            fieldstrength: Default::default(),
             position: Default::default(),
             spectro3d: Default::default(),
             qrss: Default::default(),
@@ -4695,6 +4697,7 @@ impl eframe::App for App {
         self.sky_frame(&ctx);
         self.meteors_frame(&ctx);
         self.sid_frame(&ctx);
+        self.fieldstrength_frame(&ctx);
         self.position_frame(&ctx);
         self.spectro3d_frame(&ctx);
         self.qrss_frame(&ctx);

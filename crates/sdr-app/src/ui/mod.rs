@@ -31,6 +31,7 @@ pub mod heard;
 pub mod igate;
 pub mod analyse;
 pub mod iqview;
+pub mod fieldstrength;
 pub mod fox;
 pub mod fpv;
 pub mod freq;
