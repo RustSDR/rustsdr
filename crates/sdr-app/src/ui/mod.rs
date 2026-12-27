@@ -16,6 +16,7 @@ pub mod channel_lists;
 pub mod chanscan;
 pub mod dab;
 pub mod decoders;
+pub mod decode_rate;
 pub mod dect;
 pub mod diagnose;
 pub mod drones;

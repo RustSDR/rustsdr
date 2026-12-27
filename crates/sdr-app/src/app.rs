@@ -51,6 +51,8 @@ pub(crate) struct ChannelView {
     /// Text from the channel's decoder (Morse in CW mode) and its speed estimate.
     pub decoded: String,
     pub wpm: f32,
+    /// Timestamps of this receiver's recent decodes, for the 10 s decode-rate column.
+    pub decode_rate: crate::ui::decode_rate::DecodeRate,
     /// Stereo pilot, RDS and sub-audible tones the receiver reports.
     pub heard: crate::ui::sound::Heard,
     /// Offsets sent to the engine and not yet echoed back, oldest first.
@@ -1195,6 +1197,12 @@ impl App {
                 }
                 None => _ = self.rig.dec.kinds.insert(p.kind.clone(), (1, p.payload.clone())),
             }
+            if crate::ui::decode_rate::counts_as_decode(&p.kind) {
+                let now = self.now;
+                if let Some(c) = self.rig.channels.iter_mut().find(|c| c.id == p.source) {
+                    c.decode_rate.record(now);
+                }
+            }
             self.presence_observe(&p.kind, &p.payload);
             self.position_observe(p.source, &p.kind, &p.payload);
             if p.kind == "digital" {
@@ -1385,6 +1393,7 @@ impl App {
                         color,
                         decoded: String::new(),
                         wpm: 0.0,
+                        decode_rate: Default::default(),
                         heard: Default::default(),
                         sent_offsets: Vec::new(),
                     });
@@ -2585,6 +2594,25 @@ impl App {
                                     .small()
                                     .color(theme::TEXT_DIM),
                             );
+                            // Decode health: signal above the noise floor, and decodes in the
+                            // last 10 s, so a weak or mistuned receiver reads low on both.
+                            if let Some(floor) = c.floor_db {
+                                let above = c.level_db - floor;
+                                let col = if above >= 10.0 {
+                                    theme::GOOD
+                                } else if above >= 3.0 {
+                                    theme::WARN
+                                } else {
+                                    theme::BAD
+                                };
+                                ui.label(RichText::new(format!("{above:+.0} dB")).small().color(col))
+                                    .on_hover_text("How far this receiver's signal sits above its own noise floor. Low or negative means weak or mistuned.");
+                            }
+                            let decodes = c.decode_rate.count(self.now);
+                            if decodes > 0 {
+                                ui.label(RichText::new(format!("{decodes}/10s")).small().color(theme::GOOD))
+                                    .on_hover_text("Messages decoded from this receiver in the last 10 seconds.");
+                            }
                             let mut on = !c.settings.off;
                             if ui.checkbox(&mut on, "").on_hover_text("Switch this receiver on or off. Off, it is silent and uses no processing; its settings stay.").changed() {
                                 switch = Some((c.id, RadioSettings { off: !on, ..c.settings.clone() }));
@@ -4831,6 +4859,7 @@ mod tests {
             color: Color32::WHITE,
             decoded: String::new(),
             wpm: 0.0,
+            decode_rate: Default::default(),
             heard: Default::default(),
             sent_offsets: vec![100.0, 200.0, 300.0],
         };
