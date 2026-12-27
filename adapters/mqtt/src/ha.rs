@@ -454,6 +454,16 @@ pub fn acars_alert(prefix: &str, p: &Value, keyword: &str) -> Msg {
     Msg { topic: format!("{prefix}/acars/alert"), payload: m.to_string(), retain: false }
 }
 
+/// A decode that matched a user's watch rule, as an event on `<prefix>/watch/hit` (not retained).
+/// Carries the rule that fired, the decoded line and, when known, the frequency in Hz.
+pub fn watch_hit(prefix: &str, rule: &str, line: &str, freq_hz: Option<f64>) -> Msg {
+    let mut m = json!({ "kind": "watch_hit", "rule": rule, "line": line });
+    if let Some(hz) = freq_hz {
+        m["freq_hz"] = json!(hz.round());
+    }
+    Msg { topic: format!("{prefix}/watch/hit"), payload: m.to_string(), retain: false }
+}
+
 /// A band that reopened: FT8/FT4 stations heard again after a quiet spell, as an event on
 /// `<prefix>/band/open` (not retained). Carries the band, the mode, how many stations were heard,
 /// the hours of quiet, and the farthest station's call and distance when one alone triggered it.

@@ -1619,6 +1619,8 @@ impl App {
             let notice = format!("⚠  {who} mentions \"{}\": {}", word.to_uppercase(), text.replace(['\r', '\n'], " "));
             self.toast(notice, false);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.decodewatch_check(kind, &p);
         let now = self.now;
         let st = &mut self.rig.dec;
         match kind {

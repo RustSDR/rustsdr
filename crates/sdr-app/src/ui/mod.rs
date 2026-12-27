@@ -6,6 +6,7 @@ pub mod assistants;
 pub mod aircraft;
 pub mod analysis;
 pub mod bandopen;
+pub mod decodewatch;
 pub mod antenna;
 pub mod antenna_calc;
 pub mod location;

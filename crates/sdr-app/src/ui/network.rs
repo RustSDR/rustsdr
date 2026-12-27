@@ -230,6 +230,7 @@ impl App {
         match self.win.net_tab {
             NetTab::Home => {
                 self.mqtt_settings(ui);
+                self.decodewatch_settings(ui);
                 self.position_settings(ui);
             }
             NetTab::Programs => self.program_links(ui),

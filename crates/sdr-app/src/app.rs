@@ -428,6 +428,8 @@ pub struct App {
     /// Per-band FT8/FT4 tracking behind the band-opening alert.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) bandopen: crate::ui::bandopen::BandOpen,
+    /// Watch-list debounce times and the add-rule draft (`ui::decodewatch`).
+    pub(crate) decodewatch: crate::ui::decodewatch::DecodeWatch,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) nmea: crate::ui::nmea::NmeaOut,
     #[cfg(not(target_arch = "wasm32"))]
@@ -680,6 +682,7 @@ impl App {
             heardlog: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             bandopen: Default::default(),
+            decodewatch: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             nmea: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -4338,6 +4341,8 @@ pub(crate) struct Prefs {
     pub(crate) sounds: crate::ui::settings::Sounds,
     /// ACARS/VDL2/HFDL alert keywords: a message whose text holds one raises a notice and an MQTT alert.
     pub(crate) acars_alerts: AcarsAlerts,
+    /// Watch rules over decodes (`ui::decodewatch`): a match raises a notice, MQTT and an opt-in push.
+    pub(crate) decode_watch: crate::ui::decodewatch::DecodeWatchPrefs,
 }
 
 /// Whole-word keywords whose appearance in an ACARS/VDL2/HFDL message raises an alert, and whether
