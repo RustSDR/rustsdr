@@ -201,6 +201,9 @@ What changed for users, newest first. The git history has the detail.
 - Clicking an airport on the map now opens its tower, ground, ATIS and other frequencies as buttons:
   click one to tune the radio there in AM, instead of reading the numbers off the hover and dialling
   them in by hand.
+- Aircraft on the map now show their track state by colour — live while being heard, coasting once
+  reception lapses, then ended — and once a plane is no longer live its label says so and how long
+  ago it was last heard.
 - Wireless M-Bus "listening" hint now notes that some heat-cost allocators (Metrona, Brunata) send
   only a few times a day and a few need a button press, so you are not left waiting on a meter that
   will not speak for hours.

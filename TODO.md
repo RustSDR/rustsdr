@@ -317,7 +317,7 @@ Read: github.com/upv/Pavel-s_SDR (MIT; README, `Code_TT/zc_part2.py`, `nr_pusch_
 
 ### From Layer400 (community drone network; closed, read only)
 Read: layer400.com (home, features, developers and hardware pages) and rtl-sdr.com's article on its r/RTLSDR post (the post itself could not be fetched). Free service, receiver software for ARM64 Linux with no licence or source stated; ideas only.
-- [ ] Track state on every Map object (live, coasting, ended) with the age of the last reception, and "heard by N stations" when the user's nodes hear the same drone, aircraft or ship. S.
+- [ ] Track state on every Map object (live, coasting, ended) with the age of the last reception, and "heard by N stations" when the user's nodes hear the same drone, aircraft or ship. S. (Aircraft markers done: live/coasting/ended colour and the age on the label. Still open: the shared station/drone/sonde markers, which group several objects per pin and carry no per-object last-seen, and "heard by N stations", which needs more than one node.)
 - [ ] Remote ID test broadcasts kept apart from real flights; emergency status from Remote ID shown in red with the path. S.
 - [ ] Short-term path prediction (up to 30 s ahead) for drones and aircraft, swarm detection (several drones moving together for a while), and drone–aircraft separation, observed and projected; review aids only, never a collision warning. M.
 - [ ] Watch areas on the Map (circle, polygon, corridor) with notices, MQTT and a webhook when a drone or low aircraft enters. S.
