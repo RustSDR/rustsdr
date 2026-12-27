@@ -177,6 +177,8 @@ What changed for users, newest first. The git history has the detail.
   Exchange feeders as dump1090 does: Beast on port 30005 and BaseStation (SBS) on port 30003, under
   Settings › Network › Other programs or with `--beast` / `--sbs` on `rustsdr listen`, `rustsdr serve`
   and `rustsdr-node`. Off by default, and this computer only unless you allow others.
+- ADS-B: GDL90 output over UDP for flight apps (ForeFlight, Garmin Pilot, SkyDemon and other EFBs):
+  tracked aircraft go out as GDL90 traffic on UDP port 4000, under Settings › Network › Other programs.
 - ADS-B: messages with two weak bits wrong are repaired (one wrong bit already was), and noise is
   less often taken for the start of a message, so a little more traffic gets through.
 - AIS: AIS-SART, man-overboard and EPIRB-AIS devices are recognised by their MMSI and tagged in
