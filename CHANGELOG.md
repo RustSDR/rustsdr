@@ -185,6 +185,9 @@ What changed for users, newest first. The git history has the detail.
 - Raw-radio (IQ) recording set to "leave out squelched" now writes only while the squelch is open,
   with a pre-roll before and a hang after so nothing is clipped; a long recording can also roll over
   to a fresh file once a day at an hour you choose instead of at midnight.
+- Broadcast schedule (EiBi shortwave): download a season's schedule on request, and the Listen
+  Sound panel shows which station is scheduled on the tuned frequency and what is on air now; a
+  Tools scan logs, per broadcast band, which scheduled broadcasts your receivers actually heard.
 - Each receiver in the Receivers list shows its decode rate over the last 10 s and how far its
   signal sits above its own noise floor, so a weak or mistuned receiver stands out at a glance.
 - A Meteors tool: which annual meteor showers are active now, their expected rate from the peak ZHR,
