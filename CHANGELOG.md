@@ -52,6 +52,9 @@ What changed for users, newest first. The git history has the detail.
 - A QRSS slow waterfall (Tools) integrates each row over a chosen dwell (3–60 s) across a narrow
   span around the tuned frequency, so very slow CW (QRSS), DFCW and slow Hellschreiber beacons on
   the grabber frequencies draw out; average or highest, with preset buttons for the common dials.
+- A Field strength tool reads the electric field at the antenna in dBµV/m from the receiver's level,
+  the antenna factor (one value or a frequency table) and cable loss you enter, shows it live and
+  logs it to CSV; it says plainly when the receiver is uncalibrated and the figure is only relative.
 
 ### New decoders
 - Flex decoder for ISM devices: add your own 433/868 MHz OOK/FSK device by describing it in an
