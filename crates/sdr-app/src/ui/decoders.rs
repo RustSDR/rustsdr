@@ -3532,7 +3532,7 @@ impl App {
                 if !st.devices.values().any(|d| d.kind == id) {
                     let hint = match id {
                         "zwave" => "Listening… Z-Wave devices send when used or when they report (sensors every few minutes; switch a light to test).",
-                        "wmbus" => "Listening… meters send every 10 s to 15 min.",
+                        "wmbus" => "Listening… most meters send every 10 s to 15 min, but some heat-cost allocators (Metrona, Brunata) send only a few times a day and a few need a button press, so give those time.",
                         "wisun" => "Listening… a Wi-SUN network hops over many channels, so one channel hears each device now and then.",
                         "ble_adv" | "zigbee" | "ant" => "Listening… needs a radio running at 4 MS/s or more on 2.4 GHz (HackRF).",
                         "nrf24" => "Listening… nRF24 links send when used or when a sensor reports. Try the other channels and rates in the card; each device found shows its channel.",

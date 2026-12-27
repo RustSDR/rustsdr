@@ -768,6 +768,24 @@ mod tests {
         );
     }
 
+    /// Golden: a real on-air T1 link-layer frame from the wmbusmeters project's reference
+    /// telegrams (GPLv3, simulations/simulation_izars.txt — a Diehl/IZAR water meter). Our parse
+    /// of the meter's identity must match wmbusmeters'. Diehl wraps the reading in its own
+    /// scrambled payload (CI 0xA2), which we leave to the owner as maker's-own data rather than
+    /// implement, so only the standard link-layer fields are the golden here.
+    #[test]
+    fn golden_wmbusmeters_izar() {
+        let telegram = [
+            0x19, 0x44, 0x30, 0x4C, 0x72, 0x24, 0x24, 0x21, 0xD4, 0x01, 0xA2, 0x01, 0x3D, 0x40,
+            0x13, 0xDD, 0x8B, 0x46, 0xA4, 0x99, 0x9C, 0x12, 0x93, 0xE5, 0x82, 0xCC,
+        ];
+        let p = decode(&telegram, "T1", &Keys::new());
+        assert_eq!(
+            (p["manufacturer"].as_str(), p["meter_id"].as_str(), p["app_ci"].as_u64()),
+            (Some("SAP"), Some("21242472"), Some(0xA2)),
+        );
+    }
+
     /// T1, C1 (A and B) and S1 (both Manchester conventions, inverted FSK) with noise and offset.
     #[test]
     fn round_trip_all_modes() {
