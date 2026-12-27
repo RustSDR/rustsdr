@@ -145,12 +145,27 @@ fn paint_layers(painter: &egui::Painter, pt: &dyn Fn(f64, f64) -> egui::Pos2, md
     if md.show_airports {
         // Large airports always, medium from zoom 7, small from zoom 10.
         let min = if zoom >= 10.0 { 1 } else if zoom >= 7.0 { 2 } else { 3 };
+        let mut near: Option<(&crate::ui::mapdata::Airport, f32)> = None;
         for a in md.airports.iter().filter(|a| a.size >= min && inside(a.lat, a.lon)).take(3000) {
             let p = pt(a.lat, a.lon);
             painter.rect_filled(egui::Rect::from_center_size(p, Vec2::splat(2.0 + 2.0 * a.size as f32)), 0.0, Color32::from_gray(70));
             if zoom >= 8.0 {
                 painter.text(p + Vec2::new(6.0, 0.0), egui::Align2::LEFT_CENTER, &a.ident, font.clone(), Color32::from_gray(50));
             }
+            let d = hover.map_or(f32::MAX, |h| h.distance(p));
+            if d < 10.0 && near.is_none_or(|n| d < n.1) {
+                near = Some((a, d));
+            }
+        }
+        if let (Some((a, _)), Some(h)) = (near, hover) {
+            let mut text = format!("{} ({})", a.name, a.ident);
+            for (ty, mhz) in md.airport_freqs.get(&a.ident).into_iter().flatten() {
+                text.push_str(&format!("\n{ty} {mhz:.3}"));
+            }
+            let g = painter.layout(text, font.clone(), Color32::BLACK, 320.0);
+            let at = h + Vec2::new(12.0, 8.0);
+            painter.rect_filled(egui::Rect::from_min_size(at, g.size()).expand(3.0), 0.0, Color32::from_white_alpha(230));
+            painter.galley(at, g, Color32::BLACK);
         }
     }
     if md.show_metars {

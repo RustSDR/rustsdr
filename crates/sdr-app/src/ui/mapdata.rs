@@ -16,6 +16,7 @@ use eframe::egui::{self, Color32, RichText};
 use std::collections::HashMap;
 
 pub(crate) const AIRPORTS_URL: &str = "https://davidmegginson.github.io/ourairports-data/airports.csv";
+pub(crate) const AIRPORT_FREQS_URL: &str = "https://davidmegginson.github.io/ourairports-data/airport-frequencies.csv";
 pub(crate) const AIRCRAFT_URL: &str = "https://s3.opensky-network.org/data-samples/metadata/aircraftDatabase.csv";
 /// Zone outlines from HB9HIL's hamradio-zones-geojson (MIT), downloaded on request, never bundled.
 pub(crate) const CQ_ZONES_URL: &str = "https://raw.githubusercontent.com/HB9HIL/hamradio-zones-geojson/main/cqzones.geojson";
@@ -119,6 +120,26 @@ pub(crate) fn parse_airports(text: &str) -> Vec<Airport> {
     .collect()
 }
 
+/// Communication frequencies from OurAirports' `airport-frequencies.csv`, grouped by the airport's
+/// `ident` (which matches [`Airport::ident`]): each is (type such as "TWR"/"ATIS"/"APP", MHz). Rows
+/// without an ident or a positive frequency are skipped; at most a few dozen are kept per airport.
+pub(crate) fn parse_airport_freqs(text: &str) -> HashMap<String, Vec<(String, f64)>> {
+    let (col, rows) = csv_rows(text);
+    let (Some(&id), Some(&ty), Some(&mhz)) = (col.get("airport_ident"), col.get("type"), col.get("frequency_mhz")) else {
+        return HashMap::new();
+    };
+    let mut out: HashMap<String, Vec<(String, f64)>> = HashMap::new();
+    for r in rows {
+        let Some(freq) = r.get(mhz).and_then(|s| s.parse::<f64>().ok()).filter(|f| (0.0..100_000.0).contains(f)) else { continue };
+        let Some(ident) = r.get(id).map(|s| cap(s)).filter(|s| !s.is_empty()) else { continue };
+        let list = out.entry(ident).or_default();
+        if list.len() < 40 {
+            list.push((cap(r.get(ty).map_or("", |s| s)), freq));
+        }
+    }
+    out
+}
+
 /// ICAO address (lower-case hex) → "registration · type code · maker model · operator", from the
 /// OpenSky aircraft database. Rows without an address or anything to say are skipped.
 pub(crate) fn parse_aircraft_db(text: &str) -> HashMap<String, String> {
@@ -218,6 +239,7 @@ pub(crate) fn category_colour(cat: &str) -> Color32 {
 #[derive(Clone, Copy, PartialEq)]
 enum Job {
     Airports,
+    AirportFreqs,
     Aircraft,
     Metars,
     OpenSky,
@@ -227,12 +249,14 @@ enum Job {
 
 /// The airports, aircraft database and zone outlines read from disk.
 #[cfg(not(target_arch = "wasm32"))]
-type Kept = (Vec<Airport>, HashMap<String, String>, Vec<Zone>, Vec<Zone>);
+type Kept = (Vec<Airport>, HashMap<String, Vec<(String, f64)>>, HashMap<String, String>, Vec<Zone>, Vec<Zone>);
 
 /// The layers, what is on, and downloads under way.
 #[derive(Default)]
 pub(crate) struct MapData {
     pub(crate) airports: Vec<Airport>,
+    /// Airport `ident` → its communication frequencies (type, MHz); shown on hover over a marker.
+    pub(crate) airport_freqs: HashMap<String, Vec<(String, f64)>>,
     pub(crate) aircraft: HashMap<String, String>,
     pub(crate) metars: Vec<Metar>,
     pub(crate) traffic: Vec<Traffic>,
@@ -279,20 +303,24 @@ impl MapData {
                 std::thread::spawn(move || {
                     let read = |n: &str| kept(n).and_then(|p| std::fs::read(p).ok()).map(|b| String::from_utf8_lossy(&b).into_owned());
                     let airports = read("airports.csv").map(|t| parse_airports(&t)).unwrap_or_default();
+                    let freqs = read("airport-frequencies.csv").map(|t| parse_airport_freqs(&t)).unwrap_or_default();
                     let aircraft = read("aircraftDatabase.csv").map(|t| parse_aircraft_db(&t)).unwrap_or_default();
                     let cq = read("cqzones.geojson").map(|t| parse_zones(&t, "cq_zone_number", "cq_zone_name_loc")).unwrap_or_default();
                     let itu = read("ituzones.geojson").map(|t| parse_zones(&t, "itu_zone_number", "itu_zone_name_loc")).unwrap_or_default();
-                    _ = tx.send((airports, aircraft, cq, itu));
+                    _ = tx.send((airports, freqs, aircraft, cq, itu));
                     ctx.request_repaint();
                 });
                 self.kept = Some(rx);
             }
-            if let Some(Ok((airports, aircraft, cq, itu))) = self.kept.as_ref().map(|r| r.try_recv()) {
+            if let Some(Ok((airports, freqs, aircraft, cq, itu))) = self.kept.as_ref().map(|r| r.try_recv()) {
                 self.kept = None;
                 // A download that finished first wins.
                 if self.airports.is_empty() {
                     self.show_airports = !airports.is_empty();
                     self.airports = airports;
+                }
+                if self.airport_freqs.is_empty() {
+                    self.airport_freqs = freqs;
                 }
                 if self.aircraft.is_empty() {
                     self.aircraft = aircraft;
@@ -375,6 +403,14 @@ impl MapData {
                     keep("airports.csv");
                 }
             }
+            Job::AirportFreqs => {
+                self.airport_freqs = parse_airport_freqs(&text);
+                self.status = Some(format!("{} airports with frequencies", self.airport_freqs.len()));
+                #[cfg(not(target_arch = "wasm32"))]
+                if !self.airport_freqs.is_empty() {
+                    keep("airport-frequencies.csv");
+                }
+            }
             Job::Aircraft => {
                 self.aircraft = parse_aircraft_db(&text);
                 self.status = Some(format!("{} aircraft registrations", self.aircraft.len()));
@@ -426,7 +462,15 @@ impl MapData {
                     self.start(&ctx, Job::Airports, AIRPORTS_URL);
                 }
             } else {
-                ui.checkbox(&mut self.show_airports, format!("Airports ({})", self.airports.len())).on_hover_text("Data: OurAirports (public domain). Small airports show when zoomed in.");
+                ui.checkbox(&mut self.show_airports, format!("Airports ({})", self.airports.len())).on_hover_text("Data: OurAirports (public domain). Small airports show when zoomed in. Point at one for its frequencies.");
+                if self.airport_freqs.is_empty() {
+                    let r = ui.add_enabled(!self.busy(Job::AirportFreqs), egui::Button::new("Download frequencies"));
+                    if r.on_hover_text("OurAirports' airport-frequencies.csv (about 2 MB, public domain): tower, approach, ground and ATIS frequencies, shown when you point at an airport.").clicked() {
+                        self.start(&ctx, Job::AirportFreqs, AIRPORT_FREQS_URL);
+                    }
+                } else {
+                    ui.label(dim(&format!("Frequencies: {}", self.airport_freqs.len())));
+                }
             }
             if self.aircraft.is_empty() {
                 let r = ui.add_enabled(!self.busy(Job::Aircraft), egui::Button::new("Download aircraft types"));
@@ -462,7 +506,7 @@ impl MapData {
         for (job, url) in pending {
             self.start(&ctx, job, url);
         }
-        if self.jobs.iter().any(|j| matches!(j.0, Job::Airports | Job::Aircraft | Job::CqZones | Job::ItuZones)) {
+        if self.jobs.iter().any(|j| matches!(j.0, Job::Airports | Job::AirportFreqs | Job::Aircraft | Job::CqZones | Job::ItuZones)) {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(dim("Downloading…"));
@@ -492,6 +536,22 @@ mod tests {
         assert_eq!(a[1].name, "Roskilde \"Tune\", Airport");
         assert!(parse_airports("ident,name\nEKCH,x\n").is_empty(), "no position columns");
         assert!(parse_airports("").is_empty());
+    }
+
+    #[test]
+    fn airport_frequencies_grouped_by_ident() {
+        let csv = "\"id\",\"airport_ref\",\"airport_ident\",\"type\",\"description\",\"frequency_mhz\"\n\
+            1,2,\"EKCH\",\"TWR\",\"Kastrup Tower\",118.100\n\
+            2,2,\"EKCH\",\"ATIS\",\"ATIS\",122.400\n\
+            3,2,\"EKCH\",\"\",\"bad\",not-a-number\n\
+            4,2,\"\",\"GND\",\"no ident\",121.900\n\
+            5,2,\"EKRK\",\"APP\",\"Roskilde Approach\",120.900\n";
+        let f = parse_airport_freqs(csv);
+        assert_eq!(f.len(), 2, "{f:?}");
+        assert_eq!(f["EKCH"], vec![("TWR".to_string(), 118.1), ("ATIS".to_string(), 122.4)]);
+        assert_eq!(f["EKRK"], vec![("APP".to_string(), 120.9)]);
+        assert!(parse_airport_freqs("type,frequency_mhz\nTWR,118.1\n").is_empty(), "no airport_ident column");
+        assert!(parse_airport_freqs("").is_empty());
     }
 
     #[test]
