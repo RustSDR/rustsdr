@@ -1205,6 +1205,9 @@ impl App {
         match ev {
             Event::InputLevel { peak_dbfs, clipped } => {
                 self.rig.input = Some((peak_dbfs, clipped));
+                if self.rig.dec.running.is_some() {
+                    self.rig.dec.note_clip(clipped);
+                }
                 self.auto_gain_step(peak_dbfs, clipped);
             }
             Event::Devices(list) => self.devices = list,

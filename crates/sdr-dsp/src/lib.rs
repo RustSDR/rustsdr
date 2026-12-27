@@ -17,6 +17,7 @@ pub mod fsk;
 pub mod geo;
 pub mod ldpc;
 pub mod modulate;
+pub mod overload;
 pub mod packet;
 pub mod polar;
 pub mod psk;

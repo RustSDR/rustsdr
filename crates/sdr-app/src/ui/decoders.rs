@@ -901,6 +901,11 @@ pub(crate) struct DecoderState {
     /// Digital voice: follow trunked calls (`ui::trunk`).
     pub follow: bool,
     pub trunk: sdr_session::trunk::Follower,
+    /// Per-second clipped-sample shares while this decoder runs, newest last, to mark the run
+    /// "overloaded" (`sdr_dsp::overload`). A half-second `InputLevel` share waits in `clip_half`
+    /// for its pair.
+    pub clips: VecDeque<f32>,
+    pub clip_half: Option<f32>,
 }
 
 const LOG_MAX: usize = 500;
@@ -933,6 +938,29 @@ fn composite(w: usize, chans: [(u64, &[u8]); 3]) -> Option<(u64, Vec<u8>)> {
 }
 
 impl DecoderState {
+    /// Feeds a half-second clipped-sample share from `InputLevel`; two halves make one per-second
+    /// share kept for the overload check.
+    pub(crate) fn note_clip(&mut self, share: f32) {
+        match self.clip_half.take() {
+            None => self.clip_half = Some(share),
+            Some(first) => {
+                self.clips.push_back((first + share) / 2.0);
+                // shortcut: keep the last 1200 s (~20 min); drop the oldest beyond that. Lift the cap
+                // if a run's whole clip history is ever needed.
+                if self.clips.len() > 1200 {
+                    self.clips.pop_front();
+                }
+            }
+        }
+    }
+
+    /// Whether this run's input clipped enough to stripe pictures and lose frames, and the peak
+    /// clipped-sample share.
+    pub(crate) fn overload(&self) -> (bool, f32) {
+        let clips: Vec<f32> = self.clips.iter().copied().collect();
+        sdr_dsp::overload::overloaded(&clips)
+    }
+
     /// The channels behind what is shown: one, or a composite's three; each its first line and rows.
     fn wx_parts(&self) -> Option<(usize, Vec<WxPart<'_>>)> {
         let c = self.wx_show.as_deref()?;
@@ -1345,6 +1373,9 @@ impl App {
         st.running = Some(id);
         st.vfo = Some(vfo);
         st.channel = None;
+        // A fresh run starts its own clip history.
+        st.clips.clear();
+        st.clip_half = None;
         st.show = true;
         st.cal = Value::Null;
         st.lora = Value::Null;
@@ -4323,6 +4354,19 @@ mod tests {
         super::flip_rgb(&mut rgb);
         let want: Vec<u8> = (1..=4).rev().flat_map(|v| [v, 10 * v, 100 + v]).collect();
         assert_eq!(rgb, want);
+    }
+
+    #[test]
+    fn clip_halves_pair_into_per_second_shares() {
+        let mut st = super::DecoderState::default();
+        // One lone half-second report waits for its pair: nothing kept yet.
+        st.note_clip(0.01);
+        assert!(st.clips.is_empty());
+        // Its pair makes one per-second share: the mean of the two halves.
+        st.note_clip(0.03);
+        assert_eq!(st.clips.len(), 1);
+        assert!((st.clips[0] - 0.02).abs() < 1e-6);
+        assert_eq!(st.overload(), (true, 0.02)); // 1 of 1 second over 0.2 %
     }
 
     /// A composite laid on the map along a known pass: its middle column lands under the

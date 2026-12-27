@@ -357,6 +357,12 @@ impl App {
             ui.label(RichText::new(c.title()).size(20.0).strong().color(*theme::TEXT));
             if on {
                 ui.label(RichText::new(self.card_status(c)).color(theme::GOOD));
+                let (over, peak) = self.rig.dec.overload();
+                if over {
+                    ui.label(RichText::new(format!("overloaded, peak {:.1} %", peak * 100.0)).strong().color(theme::BAD)).on_hover_text(
+                        "The input clipped: the radio saw more signal than it can represent. Clipping stripes pictures and loses frames. Lower the gain.",
+                    );
+                }
             }
         });
         if !on {
