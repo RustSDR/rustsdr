@@ -175,7 +175,7 @@ Receive-only; test only on equipment you own. This is not legal advice.
 ## 8. Quality
 
 - [ ] Accessibility: try the app with a screen reader (VoiceOver, NVDA); the custom views are labelled.
-- [ ] Golden tests on real recordings (`testdata/golden.sh`): ADS-B, FT8, cubesats, HFDL, aero, STD-C, VDL2, SARSAT, ISM, APT and APRS so far. Still open: DSC and DAB, the known gaps in testdata/README.md (VDL2 bursts that fade over the sync, second-generation SARSAT, URH's two-participant FSK capture); no open AIS or RDS recording found yet.
+- [ ] Golden tests on real recordings (`testdata/golden.sh`): ADS-B, FT8, WSPR, cubesats, HFDL, aero, STD-C, VDL2, SARSAT, ISM, APT and APRS so far. Still open: DSC and DAB, the known gaps in testdata/README.md (VDL2 bursts that fade over the sync, second-generation SARSAT, URH's two-participant FSK capture); no open AIS or RDS recording found yet.
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
 
 ### Debt: `shortcut:` comments (223 in code)
@@ -206,7 +206,7 @@ Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 
 What the sources in KNOWLEDGE.md § Provenance have that RustSDR does not use yet, best value for effort first. Effort S/M/L. Check each source's file headers before porting code; GPL-2.0-only sources give ideas, not code.
 
-- [ ] Real recordings as golden tests, fetched by `testdata/golden.sh` and never committed: WSJT-X's WSPR sample (GPL-3.0); sdrmm's JJY, WWVB and DCF77, Meteor HRPT, GOES HRIT, GPS L1, UAT, Horus v1–v3 and end-of-train files (GPL-3.0). sdrmm's ISM and most wM-Bus files have no licence: local use only. S each.
+- [ ] Real recordings as golden tests, fetched by `testdata/golden.sh` and never committed: WSJT-X's WSPR sample wired (GPL-3.0). Still open: sdrmm's JJY, WWVB and DCF77, Meteor HRPT, GOES HRIT, GPS L1, UAT, Horus v1–v3 and end-of-train files (GPL-3.0). sdrmm's ISM and most wM-Bus files have no licence: local use only. S each.
 - [ ] TETRA speech: replace the simplified `plugins/channels/tetra/src/acelp.rs` with a decoder that matches the ETSI reference (OpenACELP, GPL-3.0, or mbelib-neo's TETRA decoder as the reference); codebook tables from the ETSI standard text. M.
 - [ ] SoapySDR bridge: per-stage gains, device settings (SDRplay notch and IF mode, bias tee), ppm and DC/IQ correction. S–M.
 - [ ] `rustsdr test`: count dropped USB bytes exactly with the RTL2832U test-mode counter. S.

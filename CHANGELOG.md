@@ -260,6 +260,9 @@ What changed for users, newest first. The git history has the detail.
 - Every merge to `main` (through a pull request) that passes CI is released for macOS, Windows, Linux and the browser
   at one new version.
 - Debug builds no longer stop on arithmetic overflow.
+- WSPR joins the golden tests: `testdata/golden.sh` fetches the WSJT-X project's WSPR sample and
+  checks the decoder recovers its strong signals. The recording is downloaded on request, never
+  committed, and the tests skip when it is absent.
 
 ## Earlier, after 0.1.0
 
