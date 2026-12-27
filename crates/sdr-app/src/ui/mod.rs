@@ -80,6 +80,8 @@ pub mod emissions;
 pub mod tempest;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod sigid;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod eibi;
 pub mod gnss;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod js8inbox;

@@ -83,6 +83,8 @@ pub(crate) const TOOLS: &[(&str, &str, &str, &str)] = &[
     ("transcript", "💬 Transcript", "Transcript: speech from the receivers as text", "RECORD AND FOLLOW"),
     ("schedule", "🕑 Schedule", "Schedule: recordings and decoders that start by themselves", "RECORD AND FOLLOW"),
     #[cfg(not(target_arch = "wasm32"))]
+    ("eibi", "🗞 Broadcast schedule", "Broadcast schedule (EiBi shortwave): the station on your frequency and what is on air now in Listen, and a scan that logs which scheduled broadcasts were heard per band", "RECORD AND FOLLOW"),
+    #[cfg(not(target_arch = "wasm32"))]
     ("packet_bbs", "📟 Packet BBS", "Packet BBS: packet radio callers reach a telnet BBS through your own rig; a KISS TNC", "RECORD AND FOLLOW"),
     ("keys", "🔑 Keys", "Decryption keys for your own meters and devices", "RECORD AND FOLLOW"),
     ("fox", "📊 Level meter", "Level meter and fox hunt: a large meter with peak hold and a tone, and a bug detector that steps through the GSM, LTE, ISM and 2.4 GHz bands", "MEASURE"),
@@ -248,6 +250,8 @@ impl App {
             "spectro3d" => self.spectro3d.open = true,
             "qrss" => self.qrss.open = true,
             "schedule" => self.schedule.open = true,
+            #[cfg(not(target_arch = "wasm32"))]
+            "eibi" => self.eibi.open = true,
             "flow" => self.flow.open = true,
             "workbench" => self.workbench.open = true,
             "sweep" => self.open_sweep(),

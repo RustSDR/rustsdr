@@ -472,6 +472,8 @@ pub struct App {
     pub(crate) workbench: crate::ui::workbench::Workbench,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) sigid: crate::ui::sigid::SigId,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) eibi: crate::ui::eibi::Eibi,
         pub(crate) space_weather: crate::ui::spaceweather::SpaceWeather,
 }
 
@@ -715,6 +717,8 @@ impl App {
             schedule: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             sigid: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            eibi: Default::default(),
                         space_weather: Default::default(),
             ai_keys: if opts.audio {
                 crate::ui::analysis::load_keys()
@@ -2283,6 +2287,12 @@ impl App {
             if let Some(hz) = af {
                 self.tune_to(hz);
             }
+        }
+        // Shortwave broadcast: the station scheduled on this frequency now (EiBi), in the Sound tab.
+        #[cfg(not(target_arch = "wasm32"))]
+        if !wfm && tab == SideTab::Sound {
+            let tuned = self.rig.center_hz + self.selected_channel().map_or(0.0, |c| c.offset_hz);
+            self.eibi_now_panel(ui, tuned);
         }
 
         if tab == SideTab::Tune && theme::fold(ui, "Mode", "How the sound is carried on the radio wave. Pick the one the station uses: FM for broadcast and walkie-talkies, AM for aircraft and shortwave broadcast, USB/LSB for hams and HF utility, CW for Morse.") {
@@ -4740,6 +4750,8 @@ impl eframe::App for App {
         self.spectro3d_frame(&ctx);
         self.qrss_frame(&ctx);
         self.schedule_frame(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.eibi_frame(&ctx);
         self.flow_frame(&ctx);
         self.workbench_frame(&ctx);
         self.decoder_page_window(&ctx);

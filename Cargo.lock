@@ -5470,6 +5470,7 @@ dependencies = [
  "sdr-dev-soapy",
  "sdr-diagnose",
  "sdr-dsp",
+ "sdr-eibi",
  "sdr-flyover",
  "sdr-freedv",
  "sdr-galileo",
