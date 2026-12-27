@@ -253,6 +253,23 @@ impl App {
                 ui.label(RichText::new(format!("One USB bit is {:.1} samples at {}", rate / 12e6, fmt_hz(rate))).small().color(theme::TEXT_DIM));
             }
         });
+        // Concrete tune targets, as on the Screen tab: the 12 MHz USB clock and the harmonics of it
+        // the radio can reach (the keystroke leak sits around the fundamental, 10–18 MHz).
+        let list = harmonics(12e6, self.rig.center_hz, &self.rig.frequency_ranges, 6);
+        if !list.is_empty() {
+            let mut tune = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.label("USB clock 12 MHz; harmonics near here this radio reaches:");
+                for hz in list {
+                    if ui.small_button(fmt_hz(hz)).on_hover_text("Tune here").clicked() {
+                        tune = Some(hz);
+                    }
+                }
+            });
+            if let Some(hz) = tune {
+                self.tune_centred(hz);
+            }
+        }
         let Some(shared) = self.rig.emissions.lab.keys.clone() else { return };
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
         let new = shared.lock().unwrap().as_mut().map(|(_, h)| std::mem::take(&mut h.new)).unwrap_or_default();

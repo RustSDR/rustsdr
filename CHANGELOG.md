@@ -190,6 +190,8 @@ What changed for users, newest first. The git history has the detail.
   to, e.g. "1920 × 1080 (2200 × 1125 total)", so picking a mode no longer looks like it jumped to an
   unrelated number: the total adds the blanking the monitor clocks out, and its pixel clock is what
   the radio tunes.
+- Keyboard (TEMPEST) tab now offers the same one-click tune targets as the Screen tab: the 12 MHz USB
+  clock and the harmonics of it the radio can reach, instead of only naming the 10–18 MHz band.
 - Raw-radio (IQ) recording set to "leave out squelched" now writes only while the squelch is open,
   with a pre-roll before and a hang after so nothing is clipped; a long recording can also roll over
   to a fresh file once a day at an hour you choose instead of at midnight.
