@@ -76,11 +76,7 @@ What changed for users, newest first. The git history has the detail.
   warning, read as who sent it, the event, the counties it covers, how long it is valid, when it was
   issued and the sending station, plus the end of message; the three copies of a burst show once.
 
-### Decoders improved
-- NCDXF/IARU beacons are named by their transmission pattern, not the clock alone: the heard
-  callsigns are matched against the 18-beacon round-robin schedule to recover the clock offset, so
-  a beacon is identified even when the receiver's clock is off.
-- AM broadcast: C-QUAM AM stereo decoding (automatic, on the 25 Hz pilot, mono otherwise) beside
+### Decoders improved- AM broadcast: C-QUAM AM stereo decoding (automatic, on the 25 Hz pilot, mono otherwise) beside
   the synchronous detector, and selectable AM de-emphasis (75 or 50 µs, off by default so airband and shortwave AM are unchanged).
 - LoRa: Meshtastic traceroutes, neighbour lists, waypoints, map reports, acknowledgements and
   routing errors, power and air-quality telemetry; LoRaWAN frame headers with devices as labels.
@@ -204,11 +200,7 @@ What changed for users, newest first. The git history has the detail.
 - Meshtastic: pick a region, preset and channel name in the decryption-keys panel to tune the
   receiver to that channel's exact frequency slot.
 - Space weather also shows the F10.7 solar flux, the solar wind speed and Bz, the Kp forecast,
-  D-RAP HF absorption and the aurora chance and oval edge at your location.
-- Tropo forecast for VHF/UHF: on request RustSDR reads Open-Meteo's pressure-level weather for your
-  location (keyless, CC BY 4.0; only your coordinates are sent) and flags, per hour, whether
-  tropospheric ducting is likely, possible or no, from the refractivity gradient in the lowest 2 km.
-- ADS-B: RustSDR feeds Virtual Radar Server, tar1090, PlanePlotter and the FlightAware or ADS-B
+  D-RAP HF absorption and the aurora chance and oval edge at your location.- ADS-B: RustSDR feeds Virtual Radar Server, tar1090, PlanePlotter and the FlightAware or ADS-B
   Exchange feeders as dump1090 does: Beast on port 30005 and BaseStation (SBS) on port 30003, under
   Settings › Network › Other programs or with `--beast` / `--sbs` on `rustsdr listen`, `rustsdr serve`
   and `rustsdr-node`. Off by default, and this computer only unless you allow others.
