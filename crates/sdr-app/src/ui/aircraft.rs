@@ -1120,6 +1120,25 @@ impl App {
                                 }
                             }
                         };
+                        // CQ and ITU zone outlines (downloaded on request), on every map kind.
+                        for (zones, on, col) in [
+                            (&md.cq_zones, md.show_cq_zones, Color32::from_rgb(210, 120, 40)),
+                            (&md.itu_zones, md.show_itu_zones, Color32::from_rgb(70, 140, 200)),
+                        ] {
+                            if !on {
+                                continue;
+                            }
+                            let stroke = Stroke::new(1.0, col);
+                            for z in zones {
+                                for ring in &z.rings {
+                                    polyline(ring, stroke);
+                                }
+                                let p = pt(z.loc.0, z.loc.1);
+                                if painter.clip_rect().contains(p) {
+                                    painter.text(p, egui::Align2::CENTER_CENTER, z.number.to_string(), egui::FontId::proportional(13.0), col);
+                                }
+                            }
+                        }
                         if map.wx
                             && let Some(((cols, half, times), s)) = wx
                         {

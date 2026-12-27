@@ -274,6 +274,10 @@ pub(crate) struct Country {
     pub name: String,
     pub prefix: String,
     pub continent: String,
+    /// The entity's default CQ and ITU zones (0 if cty.dat left them blank). Per-callsign zone
+    /// overrides in `()[]` are not read.
+    pub cq_zone: u16,
+    pub itu_zone: u16,
 }
 
 /// cty.dat: exact callsigns (`=` entries) and prefixes, each to an index into `countries`.
@@ -302,7 +306,7 @@ impl Cty {
             }
             let k = cty.countries.len();
             let prefix = head[7].trim_start_matches('*').to_string();
-            cty.countries.push(Country { name: head[0].to_string(), prefix: prefix.clone(), continent: head[3].to_string() });
+            cty.countries.push(Country { name: head[0].to_string(), prefix: prefix.clone(), continent: head[3].to_string(), cq_zone: head[1].parse().unwrap_or(0), itu_zone: head[2].parse().unwrap_or(0) });
             cty.prefixes.entry(prefix).or_insert(k);
             for item in list.split(',').map(str::trim).filter(|i| !i.is_empty()) {
                 let bare: String = item.chars().take_while(|c| !"([<{~".contains(*c)).collect();
@@ -512,7 +516,10 @@ impl App {
                 ui.add(egui::TextEdit::singleline(&mut f.comment).desired_width(160.0));
                 ui.end_row();
             });
-            let country = self.js8log.cty.as_ref().and_then(|c| c.lookup(&f.call)).map(|c| format!("{} ({}, {})", c.name, c.prefix, c.continent));
+            let country = self.js8log.cty.as_ref().and_then(|c| c.lookup(&f.call)).map(|c| {
+                let zone = |label: &str, n: u16| if n > 0 { format!(", {label} {n}") } else { String::new() };
+                format!("{} ({}, {}{}{})", c.name, c.prefix, c.continent, zone("CQ", c.cq_zone), zone("ITU", c.itu_zone))
+            });
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("{} · {}", fmt_hz(freq), band(freq).unwrap_or("out of band"))).small());
                 match (&country, &self.js8log.cty) {
@@ -692,8 +699,9 @@ mod tests {
     #[test]
     fn cty_lookup() {
         let text = "Denmark:                  14:  18:  EU:   56.00:   -10.00:    -1.0:  OZ:\n    5P,5Q,OU,OV,OZ,=OZ7TST/MM;\nUnited States:            05:  08:  NA:   37.53:    91.67:     5.0:  K:\n    AA,K,N,W,KH6ABC(31)[61];\nHawaii:                   31:  61:  OC:   21.12:   157.48:    10.0:  KH6:\n    AH6,KH6,KH7,WH6;\nAustralia: 30: 59: OC: -23.70: -132.33: -10.0: VK:\n    AX,VK;\n";
-        let cty = Cty::parse(text);
-        assert_eq!(cty.len(), 4);
+        let text = format!("{text}England:                  14:  27:  EU:   52.00:    -1.00:     0.0:  G:\n    G,M,2E;\n");
+        let cty = Cty::parse(&text);
+        assert_eq!(cty.len(), 5);
         let name = |c: &str| cty.lookup(c).map(|c| c.name.clone());
         assert_eq!(name("oz7xyz").as_deref(), Some("Denmark"));
         assert_eq!(name("KH6XX").as_deref(), Some("Hawaii"), "longest prefix wins");
@@ -702,6 +710,10 @@ mod tests {
         assert_eq!(name("VK2/K1ABC").as_deref(), Some("Australia"));
         assert_eq!(name("OZ7TST/MM").as_deref(), Some("Denmark"), "exact entry");
         assert_eq!(name("ZZ1ZZ"), None);
+        // DXCC entity with its CQ and ITU zones, for a US W-call and a UK G-call.
+        let zones = |c: &str| cty.lookup(c).map(|c| (c.name.as_str().to_owned(), c.cq_zone, c.itu_zone));
+        assert_eq!(zones("W9XYZ"), Some(("United States".into(), 5, 8)));
+        assert_eq!(zones("G3ABC"), Some(("England".into(), 14, 27)));
         assert!(Cty::parse("garbage without fields;").len() == 0);
     }
 }

@@ -17,6 +17,9 @@ use std::collections::HashMap;
 
 pub(crate) const AIRPORTS_URL: &str = "https://davidmegginson.github.io/ourairports-data/airports.csv";
 pub(crate) const AIRCRAFT_URL: &str = "https://s3.opensky-network.org/data-samples/metadata/aircraftDatabase.csv";
+/// Zone outlines from HB9HIL's hamradio-zones-geojson (MIT), downloaded on request, never bundled.
+pub(crate) const CQ_ZONES_URL: &str = "https://raw.githubusercontent.com/HB9HIL/hamradio-zones-geojson/main/cqzones.geojson";
+pub(crate) const ITU_ZONES_URL: &str = "https://raw.githubusercontent.com/HB9HIL/hamradio-zones-geojson/main/ituzones.geojson";
 /// Longest text kept from any field.
 const FIELD_MAX: usize = 60;
 /// A download larger than this is refused (the aircraft database is about 95 MB).
@@ -43,6 +46,15 @@ pub(crate) struct Metar {
     /// VFR, MVFR, IFR or LIFR (may be empty).
     pub category: String,
     pub raw: String,
+}
+
+/// A CQ or ITU zone: its number, where to put the number label (lat, lon, from the dataset) and the
+/// boundary rings (each a closed list of (lat, lon)).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Zone {
+    pub number: u32,
+    pub loc: (f64, f64),
+    pub rings: Vec<Vec<(f64, f64)>>,
 }
 
 /// An aircraft reported by OpenSky.
@@ -162,6 +174,35 @@ pub(crate) fn parse_opensky(json: &str) -> Vec<Traffic> {
         .collect()
 }
 
+/// Zone polygons from a hamradio-zones-geojson FeatureCollection. `num_key` and `loc_key` name the
+/// zone-number and label-position properties (`cq_zone_number`/`cq_zone_name_loc`, or the ITU pair).
+/// GeoJSON coordinates are [lon, lat]; the dataset's `_loc` is [lat, lon].
+pub(crate) fn parse_zones(json: &str, num_key: &str, loc_key: &str) -> Vec<Zone> {
+    fn ring_of(r: &serde_json::Value) -> Option<Vec<(f64, f64)>> {
+        let pts: Vec<(f64, f64)> = r.as_array()?.iter().filter_map(|p| Some((p[1].as_f64()?, p[0].as_f64()?))).collect();
+        (!pts.is_empty()).then_some(pts)
+    }
+    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    v["features"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| {
+            let number = f["properties"][num_key].as_u64()? as u32;
+            let loc = f["properties"][loc_key].as_array().filter(|a| a.len() == 2);
+            let loc = loc.map_or((0.0, 0.0), |a| (a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)));
+            let g = &f["geometry"];
+            // Polygon: [ring, …]; MultiPolygon: [[ring, …], …]; a ring is [[lon, lat], …].
+            let rings: Vec<Vec<(f64, f64)>> = match g["type"].as_str() {
+                Some("Polygon") => g["coordinates"].as_array().into_iter().flatten().filter_map(ring_of).collect(),
+                Some("MultiPolygon") => g["coordinates"].as_array().into_iter().flatten().flat_map(|poly| poly.as_array().into_iter().flatten()).filter_map(ring_of).collect(),
+                _ => Vec::new(),
+            };
+            (!rings.is_empty()).then_some(Zone { number, loc, rings })
+        })
+        .collect()
+}
+
 /// The colour of a METAR's flight category (the usual aviation colours).
 pub(crate) fn category_colour(cat: &str) -> Color32 {
     match cat {
@@ -180,11 +221,13 @@ enum Job {
     Aircraft,
     Metars,
     OpenSky,
+    CqZones,
+    ItuZones,
 }
 
-/// The airports and aircraft database read from disk.
+/// The airports, aircraft database and zone outlines read from disk.
 #[cfg(not(target_arch = "wasm32"))]
-type Kept = (Vec<Airport>, HashMap<String, String>);
+type Kept = (Vec<Airport>, HashMap<String, String>, Vec<Zone>, Vec<Zone>);
 
 /// The layers, what is on, and downloads under way.
 #[derive(Default)]
@@ -193,8 +236,12 @@ pub(crate) struct MapData {
     pub(crate) aircraft: HashMap<String, String>,
     pub(crate) metars: Vec<Metar>,
     pub(crate) traffic: Vec<Traffic>,
+    pub(crate) cq_zones: Vec<Zone>,
+    pub(crate) itu_zones: Vec<Zone>,
     pub(crate) show_airports: bool,
     pub(crate) show_metars: bool,
+    pub(crate) show_cq_zones: bool,
+    pub(crate) show_itu_zones: bool,
     /// OpenSky as a second aircraft source; off until the user switches it on.
     pub(crate) opensky: bool,
     /// The map's view as (south, west, north, east), set each frame the map draws.
@@ -233,12 +280,14 @@ impl MapData {
                     let read = |n: &str| kept(n).and_then(|p| std::fs::read(p).ok()).map(|b| String::from_utf8_lossy(&b).into_owned());
                     let airports = read("airports.csv").map(|t| parse_airports(&t)).unwrap_or_default();
                     let aircraft = read("aircraftDatabase.csv").map(|t| parse_aircraft_db(&t)).unwrap_or_default();
-                    _ = tx.send((airports, aircraft));
+                    let cq = read("cqzones.geojson").map(|t| parse_zones(&t, "cq_zone_number", "cq_zone_name_loc")).unwrap_or_default();
+                    let itu = read("ituzones.geojson").map(|t| parse_zones(&t, "itu_zone_number", "itu_zone_name_loc")).unwrap_or_default();
+                    _ = tx.send((airports, aircraft, cq, itu));
                     ctx.request_repaint();
                 });
                 self.kept = Some(rx);
             }
-            if let Some(Ok((airports, aircraft))) = self.kept.as_ref().map(|r| r.try_recv()) {
+            if let Some(Ok((airports, aircraft, cq, itu))) = self.kept.as_ref().map(|r| r.try_recv()) {
                 self.kept = None;
                 // A download that finished first wins.
                 if self.airports.is_empty() {
@@ -247,6 +296,13 @@ impl MapData {
                 }
                 if self.aircraft.is_empty() {
                     self.aircraft = aircraft;
+                }
+                // Kept zones stay off until the user switches them on (they are busy outlines).
+                if self.cq_zones.is_empty() {
+                    self.cq_zones = cq;
+                }
+                if self.itu_zones.is_empty() {
+                    self.itu_zones = itu;
                 }
             }
         }
@@ -330,6 +386,24 @@ impl MapData {
             Job::Metars => self.metars = parse_metars(&text),
             Job::OpenSky if self.opensky => self.traffic = parse_opensky(&text),
             Job::OpenSky => {}
+            Job::CqZones => {
+                self.cq_zones = parse_zones(&text, "cq_zone_number", "cq_zone_name_loc");
+                self.show_cq_zones = !self.cq_zones.is_empty();
+                self.status = Some(format!("{} CQ zones", self.cq_zones.len()));
+                #[cfg(not(target_arch = "wasm32"))]
+                if !self.cq_zones.is_empty() {
+                    keep("cqzones.geojson");
+                }
+            }
+            Job::ItuZones => {
+                self.itu_zones = parse_zones(&text, "itu_zone_number", "itu_zone_name_loc");
+                self.show_itu_zones = !self.itu_zones.is_empty();
+                self.status = Some(format!("{} ITU zones", self.itu_zones.len()));
+                #[cfg(not(target_arch = "wasm32"))]
+                if !self.itu_zones.is_empty() {
+                    keep("ituzones.geojson");
+                }
+            }
         }
     }
 
@@ -369,7 +443,26 @@ impl MapData {
             ui.checkbox(&mut self.opensky, "OpenSky aircraft")
                 .on_hover_text("Aircraft in view from the OpenSky Network, once a minute (anonymous use allows 400 requests a day), drawn blue. A second source next to your own ADS-B; off by default.");
         });
-        if self.jobs.iter().any(|j| matches!(j.0, Job::Airports | Job::Aircraft)) {
+        let mut pending: Vec<(Job, &str)> = Vec::new();
+        ui.horizontal_wrapped(|ui| {
+            for (zones, show, job, url, short) in [
+                (&self.cq_zones, &mut self.show_cq_zones, Job::CqZones, CQ_ZONES_URL, "CQ"),
+                (&self.itu_zones, &mut self.show_itu_zones, Job::ItuZones, ITU_ZONES_URL, "ITU"),
+            ] {
+                let busy = self.jobs.iter().any(|j| j.0 == job);
+                if zones.is_empty() {
+                    if ui.add_enabled(!busy, egui::Button::new(format!("Download {short} zones"))).on_hover_text(format!("{short} zone outlines from the hamradio-zones-geojson dataset by HB9HIL (MIT), downloaded only when you click; kept in the settings folder.")).clicked() {
+                        pending.push((job, url));
+                    }
+                } else {
+                    ui.checkbox(show, format!("{short} zones ({})", zones.len())).on_hover_text(format!("{short} zone boundaries on the map. Data: hamradio-zones-geojson (HB9HIL, MIT)."));
+                }
+            }
+        });
+        for (job, url) in pending {
+            self.start(&ctx, job, url);
+        }
+        if self.jobs.iter().any(|j| matches!(j.0, Job::Airports | Job::Aircraft | Job::CqZones | Job::ItuZones)) {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(dim("Downloading…"));
@@ -441,6 +534,24 @@ mod tests {
         assert!((t[0].altitude_ft.unwrap() - 20500.0).abs() < 1.0);
         assert!(parse_opensky(r#"{"time":1,"states":null}"#).is_empty());
         assert!(parse_opensky("").is_empty());
+    }
+
+    #[test]
+    fn zones_from_geojson() {
+        let json = r#"{"type":"FeatureCollection","features":[
+            {"type":"Feature","properties":{"cq_zone_number":1,"cq_zone_name_loc":[75,-140]},
+             "geometry":{"type":"Polygon","coordinates":[[[-109,85],[-109,77.5],[-102,68],[-109,85]]]}},
+            {"type":"Feature","properties":{"cq_zone_number":3},
+             "geometry":{"type":"MultiPolygon","coordinates":[[[[0,0],[1,0],[1,1],[0,0]]]]}},
+            {"type":"Feature","properties":{"cq_zone_name_loc":[0,0]},"geometry":{"type":"Point","coordinates":[0,0]}}
+        ]}"#;
+        let z = parse_zones(json, "cq_zone_number", "cq_zone_name_loc");
+        assert_eq!(z.len(), 2, "the point feature with no number is skipped: {z:?}");
+        assert_eq!((z[0].number, z[0].loc), (1, (75.0, -140.0)));
+        // GeoJSON is [lon, lat]; a ring point is kept as (lat, lon).
+        assert_eq!(z[0].rings[0][0], (85.0, -109.0));
+        assert_eq!((z[1].number, z[1].loc, z[1].rings.len()), (3, (0.0, 0.0), 1));
+        assert!(parse_zones("", "cq_zone_number", "cq_zone_name_loc").is_empty());
     }
 
     #[test]
