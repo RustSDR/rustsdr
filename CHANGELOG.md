@@ -62,6 +62,8 @@ What changed for users, newest first. The git history has the detail.
   issued and the sending station, plus the end of message; the three copies of a burst show once.
 
 ### Decoders improved
+- AM broadcast: C-QUAM AM stereo decoding (automatic, on the 25 Hz pilot, mono otherwise) beside
+  the synchronous detector, and selectable AM de-emphasis (75 µs by default, 50 µs).
 - LoRa: Meshtastic traceroutes, neighbour lists, waypoints, map reports, acknowledgements and
   routing errors, power and air-quality telemetry; LoRaWAN frame headers with devices as labels.
 - FT8 and FT4 decode weaker signals: ordered-statistics decoding after belief propagation (about

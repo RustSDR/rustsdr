@@ -339,7 +339,6 @@ Read: rtl-sdr.com's article and github.com/adswill/OnAir-SDR (README, ARCHITECTU
 ### From OpenDial (HD Radio and analog for RTL-SDR, GPL-3.0) and Airwaves (GPL-3.0)
 Read: github.com/ferrellsl/OpenDial (README and release notes) and github.com/cartertemm/airwaves (README and file list). Both play HD Radio through nrsc5.
 - [ ] HD Radio (NRSC-5, FM and AM hybrid): nrsc5 (GPL-3.0) as an optional library found at run time, not bundled, like faad2 for DAB: HD1–HD8 programs, station name, song, logo and album art, and a blend with the analog signal (time and level aligned after about 10 s, the HD audio decoded 2.5 s ahead so a dropout is known before it is heard, the dongle's clock drift measured against the station's and corrected); after 30 s without HD look again only 3 s in every 30. L.
-- [ ] AM stereo (C-QUAM) beside the synchronous AM detector, and the right de-emphasis per band plan (75 or 50 µs). S.
 - [ ] FM RadioText Plus (RT+) artist and title tags, and the optional cover-art lookup (off by default) for RT+ as for DAB DL Plus; after 15 s on analog show the RDS song instead of the last digital one. S.
 - [ ] Album-art and slide blocking: right-click a picture to block it (stations send ads as art), and a list to clear. S.
 - [ ] SAME/EAS alerts to MQTT and as pop-up notices (the decode — header, event codes, areas, times, ZCZC…NNNN three times — is done; this is the output wiring). S.
