@@ -3128,7 +3128,7 @@ impl App {
                     ui.end_row();
                 }
                 if let Some(mut on) = s["bias_tee"].as_bool() {
-                    let tip = "Sends DC power up the antenna cable for an active antenna or LNA. Leave off for passive antennas: it can damage equipment that is not designed for it.";
+                    let tip = "Sends about 4.5 V (up to 180 mA) up the antenna cable to power an active antenna or LNA. Leave off for passive antennas: only feed a device built for it — a cable short, held a long time, can damage the regulator.";
                     ui.label("Antenna power").on_hover_text(tip);
                     if ui.checkbox(&mut on, "Bias tee").on_hover_text(tip).changed() {
                         s["bias_tee"] = on.into();
