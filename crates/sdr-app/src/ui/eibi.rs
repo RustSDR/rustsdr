@@ -149,7 +149,7 @@ impl App {
             return;
         }
         let mut open = true;
-        self.managed_window(ctx, "eibi", "🗞  Broadcast schedule", &mut open, [640.0, 560.0], |app, ui| app.eibi_body(ui));
+        self.managed_window(ctx, "eibi", "📻  Broadcast schedule", &mut open, [640.0, 560.0], |app, ui| app.eibi_body(ui));
         if !open {
             self.eibi.open = false;
         }
@@ -219,7 +219,7 @@ impl App {
                 ui.label(RichText::new(format!("{} KB", done / 1000)).small().color(theme::TEXT_DIM));
                 cancel = ui.button("Cancel").clicked();
             } else {
-                download = ui.add(theme::primary("⤓  Download", false)).on_hover_text("Fetch this season's schedule from eibispace.de. Downloaded only when you press this.").clicked();
+                download = ui.add(theme::primary("Download", false)).on_hover_text("Fetch this season's schedule from eibispace.de. Downloaded only when you press this.").clicked();
                 load = ui.add_enabled(!self.eibi.season.trim().is_empty(), egui::Button::new("Load")).on_hover_text("Load a season already downloaded, without fetching it again.").clicked();
             }
         });

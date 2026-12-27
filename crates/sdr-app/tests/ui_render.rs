@@ -1790,7 +1790,8 @@ fn presence_counter_on_the_demo() {
 #[test]
 fn zwave_and_meters_on_the_demo() {
     use egui_kittest::kittest::Queryable;
-    let mut h = harness(Some("demo"));
+    // A tall, wide window so every Tools card (here "🔑 Keys") clears the fold and is clickable.
+    let mut h = harness_sized(Some("demo"), (2000.0, 1400.0));
     assert!(
         wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
         "demo did not open"

@@ -83,7 +83,7 @@ pub(crate) const TOOLS: &[(&str, &str, &str, &str)] = &[
     ("transcript", "💬 Transcript", "Transcript: speech from the receivers as text", "RECORD AND FOLLOW"),
     ("schedule", "🕑 Schedule", "Schedule: recordings and decoders that start by themselves", "RECORD AND FOLLOW"),
     #[cfg(not(target_arch = "wasm32"))]
-    ("eibi", "🗞 Broadcast schedule", "Broadcast schedule (EiBi shortwave): the station on your frequency and what is on air now in Listen, and a scan that logs which scheduled broadcasts were heard per band", "RECORD AND FOLLOW"),
+    ("eibi", "📻 Broadcast schedule", "Broadcast schedule (EiBi shortwave): the station on your frequency and what is on air now in Listen, and a scan that logs which scheduled broadcasts were heard per band", "RECORD AND FOLLOW"),
     #[cfg(not(target_arch = "wasm32"))]
     ("packet_bbs", "📟 Packet BBS", "Packet BBS: packet radio callers reach a telnet BBS through your own rig; a KISS TNC", "RECORD AND FOLLOW"),
     ("keys", "🔑 Keys", "Decryption keys for your own meters and devices", "RECORD AND FOLLOW"),
