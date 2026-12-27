@@ -17,6 +17,7 @@ pub mod carkeys;
 pub mod decoders;
 pub mod devices_e;
 pub mod energy;
+pub mod flex;
 pub mod frontend;
 pub mod fsk;
 pub mod gates;
@@ -66,6 +67,9 @@ pub struct Settings {
     pub force: String,
     /// Bursts weaker than this (dBFS) are ignored; none = all.
     pub min_rssi_db: Option<f32>,
+    /// Paths to rtl_433-style `conf/*.conf` files of user `decoder { … }` specs ([`flex`]); each
+    /// runs as a fallback after the built-in decoders. Files that cannot be read are skipped.
+    pub flex_conf: Vec<String>,
 }
 
 impl Default for Settings {
@@ -78,8 +82,18 @@ impl Default for Settings {
             protocols_disabled: Vec::new(),
             force: String::new(),
             min_rssi_db: None,
+            flex_conf: Vec::new(),
         }
     }
+}
+
+/// Parse every readable flex conf file; bad files and bad `decoder` blocks are dropped.
+fn load_flex(paths: &[String]) -> Vec<flex::FlexSpec> {
+    paths
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .flat_map(|text| flex::load_conf(&text).into_iter().flatten())
+        .collect()
 }
 
 /// `ism` event payload.
@@ -145,6 +159,8 @@ pub struct Ism {
     disabled: Vec<String>,
     /// The last Security+ packet waiting for its other half: its decode, burst, time (s). One only.
     half: Option<(decoders::Decoded, Burst, f64)>,
+    /// User-defined fallback decoders from `flex_conf` ([`flex`]).
+    flex: Vec<flex::FlexSpec>,
 }
 
 fn disabled(s: &Settings) -> Vec<String> {
@@ -159,6 +175,7 @@ impl Ism {
         let fe = FrontEnd::new(rate, settings.min_pulse_us, settings.max_gap_us);
         Self {
             disabled: disabled(&settings),
+            flex: load_flex(&settings.flex_conf),
             settings,
             rate,
             fe,
@@ -175,14 +192,19 @@ impl Ism {
             return;
         }
         let dis = &self.disabled;
-        let found = match decoders::route(&b.pulses, dis, &self.key) {
+        let short = b.pulses.len() < frontend::MIN_PULSES;
+        let mut found = match decoders::route(&b.pulses, dis, &self.key) {
             Some(d) => vec![d],
             // Shorter than usual: only for the rows that ask for it, never raw.
-            None if b.pulses.len() < frontend::MIN_PULSES => return,
+            None if short => Vec::new(),
             None => decoders::route_frames(&b.pulses, dis, &self.key),
         };
+        // User-defined flex decoders run as a fallback after the built-ins.
+        if found.is_empty() && !self.flex.is_empty() {
+            found = self.flex.iter().filter_map(|s| s.decode(&b.pulses)).collect();
+        }
         if found.is_empty() {
-            if self.settings.raw_events {
+            if self.settings.raw_events && !short {
                 let frame = if b.fsk { fsk::analyse(&b.pulses) } else { None };
                 if (b.fsk && frame.is_none()) || (!b.fsk && !fsk::regular(&b.pulses)) {
                     return; // noise
@@ -321,6 +343,9 @@ impl RxChannel for Ism {
         if (s.min_pulse_us, s.max_gap_us) != (self.settings.min_pulse_us, self.settings.max_gap_us)
         {
             self.fe = FrontEnd::new(self.rate, s.min_pulse_us, s.max_gap_us);
+        }
+        if s.flex_conf != self.settings.flex_conf {
+            self.flex = load_flex(&s.flex_conf);
         }
         self.disabled = disabled(&s);
         self.settings = s;
