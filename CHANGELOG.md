@@ -203,6 +203,9 @@ What changed for users, newest first. The git history has the detail.
   callsign in the JS8 log.
 - Map: airport tower, approach, ground and ATIS frequencies (OurAirports, public domain, downloaded
   on request next to the airport layer); point at an airport to see its name and frequencies.
+- Map: current POTA (parks), SOTA (summits) and WWFF (flora/fauna) activation spots, fetched on
+  request from each programme's public spot API and refreshed with the same button; point at a spot
+  for the activator's callsign, frequency, mode and reference. Kept in memory for the session only.
 - Meshtastic: pick a region, preset and channel name in the decryption-keys panel to tune the
   receiver to that channel's exact frequency slot.
 - Space weather also shows the F10.7 solar flux, the solar wind speed and Bz, the Kp forecast,
