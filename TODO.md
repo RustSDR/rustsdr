@@ -357,7 +357,7 @@ Read: arXiv 2608.05247 (control channels of TETRA, TETRAPOL and P25) and arXiv 2
 ### From airframes-mcp (MIT) and Airframes' ACARS decoder (MIT)
 Read: github.com/IanWesterGitHub/airframes-mcp (README, file list); its decoder is airframesio/acars-decoder-typescript (MIT). Code may be ported and listed in THIRD_PARTY.md when it is.
 - [ ] Positions from ACARS message text (today a shortcut in `plugins/channels/acars/src/lib.rs`): ARINC `POS`, `POSA1`, KLM-style `POS`, label 16, `FST01`, CPDLC/ADS-C logons, labels 83 and 1L, with temperature and wind where ARINC reports carry them; only layouts checked against real traffic; a flight track from them on the Map. M.
-- [ ] ACARS, VDL2 and HFDL housekeeping: copies of one message heard by several of the user's stations merged ("heard by"), link-level labels (`_d`, `Q0`, `SQ`) hidden unless asked, and whole-word alert keywords (emergency, medical, diversion, fire or smoke, security, severe weather) to notices and MQTT. S.
+- [ ] ACARS, VDL2 and HFDL housekeeping: copies of one message heard by several of the user's stations merged ("heard by"). S.
 - [ ] MCP tools over RustSDR's own decodes (`crates/sdr-mcp`): find an aircraft by registration or ICAO address, a flight by number in any form (old ACARS prefixes too), recent messages with label and text filters, a flight's track, flights near a point, a station summary (totals, unique aircraft, messages per hour, labels, farthest). Airframes.io itself only on request with the user's key. S–M.
 
 ### From the Inmarsat-C signal meter (sigint-systems.de; free, closed)

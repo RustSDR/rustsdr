@@ -85,6 +85,7 @@ What changed for users, newest first. The git history has the detail.
   shown as PNG; N2-3 and N2-4 pictures land in the right place on the map also from a recording.
 - Inmarsat aero reads the aircraft's own T-channel bursts and no longer loses the last frame.
 - HFDL finds weak bursts it missed and retries bursts whose messages fail their check.
+- ACARS, VDL2 and HFDL: a message whose text holds an alert keyword (emergency, mayday, pan-pan, medical, diversion, fire, smoke, security, severe weather and more, editable, whole words) raises a notice and an MQTT alert; the link-level housekeeping labels (`_d`, `Q0`, `SQ`) are hidden from the list unless you turn on "Show link-level messages".
 - DAB weighs each carrier by its own noise, so a station still plays next to a narrowband
   interferer.
 - DAB decodes Journaline text news: the root menu and the news and message pages a station
