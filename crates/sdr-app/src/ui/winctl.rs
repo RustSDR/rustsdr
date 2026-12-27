@@ -72,7 +72,7 @@ fn is_job(key: &str) -> bool {
 
 /// The views that show the live spectrum strip above them: those you use while the radio receives.
 pub(crate) fn wants_strip(key: &str) -> bool {
-    matches!(key, "decode" | "decoded" | crate::ui::catalogue::PAGE | "identify" | "sweep" | "fox" | "sid" | "flow" | "transcript" | "calibrate" | "channels" | "radar")
+    matches!(key, "decode" | "decoded" | crate::ui::catalogue::PAGE | "identify" | "sweep" | "fox" | "sid" | "flow" | "transcript" | "calibrate" | "channels" | "radar" | "qrss")
 }
 
 /// Views used now and then, listed under Tools in the rail; a tab only while open
@@ -90,6 +90,7 @@ pub(crate) const TOOLS: &[(&str, &str, &str, &str)] = &[
     ("antenna", "📐 Antenna", "Antenna calculator: lengths for dipoles, verticals and more", "MEASURE"),
     ("position", "🎯 Position", "Position: where this receiver is, from VOR bearings, DAB network delays, cell timing and signal strengths", "MEASURE"),
     ("spectro3d", "🗻 3D spectrogram", "3D spectrogram: the waterfall as a surface, frequency across, time going back and level up; drag to turn it", "LOOK CLOSER"),
+    ("qrss", "📈 QRSS", "QRSS slow waterfall: integrates each row over seconds so very slow CW (QRSS), DFCW and slow Hell beacons on the grabber frequencies draw out", "LOOK CLOSER"),
     ("sid", "📈 SID chart", "SID chart: a VLF transmitter's level over the day, to see solar flares", "LOOK CLOSER"),
     ("sky", "🔭 Sky", "Sky map, star tracker and antenna rotator: the Sun, Moon, stars, radio sources and satellites from your location", "LOOK CLOSER"),
     #[cfg(not(target_arch = "wasm32"))]
@@ -241,6 +242,7 @@ impl App {
             "sid" => self.sid.open = true,
             "position" => self.position.open = true,
             "spectro3d" => self.spectro3d.open = true,
+            "qrss" => self.qrss.open = true,
             "schedule" => self.schedule.open = true,
             "flow" => self.flow.open = true,
             "workbench" => self.workbench.open = true,

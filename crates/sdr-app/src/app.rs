@@ -454,6 +454,7 @@ pub struct App {
     pub(crate) sid: crate::ui::sid::Sid,
     pub(crate) position: crate::ui::position::Position,
     pub(crate) spectro3d: crate::ui::spectro3d::Spectro3d,
+    pub(crate) qrss: crate::ui::qrss::Qrss,
     pub(crate) mapdata: crate::ui::mapdata::MapData,
     /// Where aircraft positions came from this session, for the Map's coverage heat map.
     pub(crate) heat: crate::ui::aircraft::Heat,
@@ -694,6 +695,7 @@ impl App {
             sid: Default::default(),
             position: Default::default(),
             spectro3d: Default::default(),
+            qrss: Default::default(),
             mapdata: Default::default(),
             heat: Default::default(),
             fisb_map: Default::default(),
@@ -1457,6 +1459,7 @@ impl App {
                 if let Some(m) = &mut rig.mask {
                     m.feed((center_hz, sample_rate), &db);
                 }
+                self.qrss.feed((center_hz, sample_rate), &db, self.now, rig.db_range, sp.palette);
                 self.rig.spectrum = db;
                 self.af_follow_frame();
             }
@@ -4691,6 +4694,7 @@ impl eframe::App for App {
         self.sid_frame(&ctx);
         self.position_frame(&ctx);
         self.spectro3d_frame(&ctx);
+        self.qrss_frame(&ctx);
         self.schedule_frame(&ctx);
         self.flow_frame(&ctx);
         self.workbench_frame(&ctx);

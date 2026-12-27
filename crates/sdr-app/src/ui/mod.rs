@@ -109,6 +109,7 @@ pub mod overlays;
 pub mod spectrum;
 pub mod spectrum_opts;
 pub mod spectro3d;
+pub mod qrss;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod spots;
 pub mod sweep;
