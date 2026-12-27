@@ -179,6 +179,8 @@ What changed for users, newest first. The git history has the detail.
   WAV's auxi chunk or from kHz or MHz in an HDSDR file name.
 
 ### App
+- Each receiver in the Receivers list shows its decode rate over the last 10 s and how far its
+  signal sits above its own noise floor, so a weak or mistuned receiver stands out at a glance.
 - A Meteors tool: which annual meteor showers are active now, their expected rate from the peak ZHR,
   and each radiant's altitude through the coming night at the forward-scatter midpoint between your
   receiver and the transmitter (the GRAVES radar by default), sorted into rising, high and setting
