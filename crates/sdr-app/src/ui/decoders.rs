@@ -1565,6 +1565,13 @@ impl App {
         {
             self.toast(format!("🚨  {d} {} is transmitting: someone may need rescue", p["mmsi"]), false);
         }
+        // A decoded SAME/EAS alert (the three copies are already collapsed to one, and the
+        // end-of-message is not an alert): a notice with the event name, area and valid time.
+        if kind == "same"
+            && let Some(text) = same_notice(&p)
+        {
+            self.toast(text, false);
+        }
         let now = self.now;
         let st = &mut self.rig.dec;
         match kind {
@@ -4242,10 +4249,25 @@ fn payload_summary(p: &Value, secs: u64) -> Option<Value> {
     Some(msg)
 }
 
+/// The in-app notice for a decoded SAME/EAS payload: the alert's own one-line summary (event name,
+/// affected areas and valid time), or `None` for the end-of-message and anything not an alert.
+fn same_notice(p: &Value) -> Option<String> {
+    (p["type"] == "alert").then(|| p["summary"].as_str()).flatten().map(|s| format!("EAS alert: {s}"))
+}
+
 #[cfg(test)]
 mod tests {
     /// Three channels starting on different lines: the composite covers the lines all three have,
     /// each pixel from its own line.
+    /// A decoded SAME/EAS alert becomes a notice; the end-of-message does not.
+    #[test]
+    fn same_alert_makes_a_notice() {
+        let alert = serde_json::json!({ "type": "alert", "event": "TOR", "event_name": "Tornado Warning",
+            "summary": "Tornado Warning (WXR) · 2 areas · valid 0h30 · issued day 142 17:37Z · KCLE/NWS" });
+        assert_eq!(super::same_notice(&alert).unwrap(), "EAS alert: Tornado Warning (WXR) · 2 areas · valid 0h30 · issued day 142 17:37Z · KCLE/NWS");
+        assert!(super::same_notice(&serde_json::json!({ "type": "eom" })).is_none());
+    }
+
     #[test]
     fn composite_lines_channels_up() {
         let w = 4;

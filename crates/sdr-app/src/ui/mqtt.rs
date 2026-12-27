@@ -124,6 +124,12 @@ impl App {
         {
             link.send(vec![m]);
         }
+        // A SAME/EAS alert is a public broadcast, not a device: it goes straight to its own topic.
+        if p.kind == "same"
+            && let Some(m) = sdr_mqtt::ha::eas_alert(&pr.ha.prefix, &p.payload)
+        {
+            link.send(vec![m]);
+        }
         // Remote ID is not here: one message per advert, so drones go from the drone list (`mqtt_poll`).
         if !matches!(p.kind.as_str(), "ism" | "zwave" | "wmbus" | "ble_adv" | "ble_device" | "zigbee" | "ant" | "nrf24" | "badger_orion" | "homeauto") {
             return ev;

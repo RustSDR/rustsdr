@@ -432,6 +432,19 @@ pub fn raw_signal(prefix: &str, p: &Value, frequency_hz: f64) -> Option<Msg> {
     Some(Msg { topic: format!("{prefix}/rf/raw"), payload: m.to_string(), retain: false })
 }
 
+/// A decoded SAME/EAS alert header as an event on `<prefix>/same/alert`, not retained (an event,
+/// not a device, like a radiosonde burst); `None` for the end-of-message and anything that is not
+/// an alert. A SAME header is a public broadcast, so the whole decode goes out: event code and its
+/// human-readable name, the affected FIPS areas, the valid period, issue time and sending station.
+pub fn eas_alert(prefix: &str, p: &Value) -> Option<Msg> {
+    if p["type"] != "alert" {
+        return None;
+    }
+    let mut m = p.clone();
+    m["kind"] = json!("same_alert");
+    Some(Msg { topic: format!("{prefix}/same/alert"), payload: m.to_string(), retain: false })
+}
+
 /// The bridge: what is kept between runs (prefix, station, sent, denied, re-linked devices) and,
 /// skipped when saving, what this session has seen.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -950,6 +963,24 @@ mod tests {
         assert_eq!(d.position.as_ref().unwrap()["frequency_mhz"], 405.1);
         assert!(balloon(&json!({ "model": "RS41", "serial": "V1", "alt_m": 1.0 })).is_none());
         assert!(balloon(&json!({ "model": "RS41", "serial": "", "lat": 1.0, "lon": 1.0 })).is_none());
+    }
+
+    #[test]
+    fn eas_alert_event() {
+        let p = json!({ "type": "alert", "event": "TOR", "event_name": "Tornado Warning", "originator": "WXR",
+                        "areas": ["039173", "039051"], "valid_hours": 0, "valid_minutes": 30, "issued_utc": "17:37",
+                        "station": "KCLE/NWS", "summary": "Tornado Warning (WXR) ..." });
+        let m = eas_alert("rustsdr", &p).unwrap();
+        assert_eq!((m.topic.as_str(), m.retain), ("rustsdr/same/alert", false));
+        let v: Value = serde_json::from_str(&m.payload).unwrap();
+        assert_eq!(v["kind"], "same_alert");
+        assert_eq!(v["event"], "TOR");
+        assert_eq!(v["event_name"], "Tornado Warning");
+        assert_eq!(v["areas"], json!(["039173", "039051"]));
+        assert_eq!(v["valid_minutes"], 30);
+        assert_eq!(v["station"], "KCLE/NWS");
+        // The end-of-message and non-alerts are not published.
+        assert!(eas_alert("rustsdr", &json!({ "type": "eom" })).is_none());
     }
 
     #[test]
