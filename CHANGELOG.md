@@ -77,6 +77,9 @@ What changed for users, newest first. The git history has the detail.
   issued and the sending station, plus the end of message; the three copies of a burst show once.
 
 ### Decoders improved
+- NCDXF/IARU beacons are named by their transmission pattern, not the clock alone: the heard
+  callsigns are matched against the 18-beacon round-robin schedule to recover the clock offset, so
+  a beacon is identified even when the receiver's clock is off.
 - AM broadcast: C-QUAM AM stereo decoding (automatic, on the 25 Hz pilot, mono otherwise) beside
   the synchronous detector, and selectable AM de-emphasis (75 or 50 µs, off by default so airband and shortwave AM are unchanged).
 - LoRa: Meshtastic traceroutes, neighbour lists, waypoints, map reports, acknowledgements and
