@@ -90,6 +90,10 @@ What changed for users, newest first. The git history has the detail.
 - Band opening alert: one notice (and MQTT message) when FT8/FT4 stations are heard on a band again
   after one to six hours of quiet, for three or more stations or a single one beyond a set distance,
   and only when the band was genuinely being listened to through both halves of the quiet spell.
+- Watch list on decodes: your own rules over what the decoders hear — a callsign glob (W1*), a
+  distance (DX beyond N km), a frequency, or a decoder event — each raising one notice and one MQTT
+  message per rule per quiet time, and optionally a push to your phone through ntfy or Telegram
+  (opt-in; the token kept with the other secrets).
 - LoRa: soft decisions in the demodulation and error correction decode weak frames about 1.5 dB
   further down, and frames without a header decode with their length, coding rate and CRC flag set.
 - Cubesats: CAPE-3 FEC frames, Swiatowid image packets, many more BY70-1 frames, and no false
