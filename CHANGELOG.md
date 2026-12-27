@@ -170,6 +170,10 @@ What changed for users, newest first. The git history has the detail.
   WAV's auxi chunk or from kHz or MHz in an HDSDR file name.
 
 ### App
+- A Meteors tool: which annual meteor showers are active now, their expected rate from the peak ZHR,
+  and each radiant's altitude through the coming night at the forward-scatter midpoint between your
+  receiver and the transmitter (the GRAVES radar by default), sorted into rising, high and setting
+  windows for meteor-scatter listening.
 - Map: optional CQ-zone and ITU-zone outlines (hamradio-zones-geojson, MIT, downloaded on request),
   with a toggle for each; a decoded station's CQ zone, ITU zone and DXCC entity show beside its
   callsign in the JS8 log.
