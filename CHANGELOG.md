@@ -143,6 +143,8 @@ What changed for users, newest first. The git history has the detail.
   off until switched on in the Radiosondes panel.
 - Victron with your key: inverters, Smart Lithium batteries, Lynx Smart BMS, Multi RS, VE.Bus
   inverter/chargers and DC energy meters (ported from victron-ble, Unlicense).
+- Tyre sensors: Nissan, Schrader FSK (Hyundai i20) and generic solar valve-cap sensors now decode;
+  Jeep tyres already read on the Citroën sensor's alternate pressure (ported from rtl_433, GPL-2.0-or-later).
 
 ### Radios
 - ATS-Mini pocket receiver as a source: its headphone audio becomes IQ, RustSDR tunes it and sets

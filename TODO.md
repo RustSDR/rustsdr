@@ -212,7 +212,7 @@ What the sources in KNOWLEDGE.md § Provenance have that RustSDR does not use ye
 - [ ] `rustsdr test`: count dropped USB bytes exactly with the RTL2832U test-mode counter. S.
 - [ ] RDS: RDS2 (the extra subcarriers) and station logos. L.
 - [ ] DAB: SPI and slideshow carried in X-PAD (no received ensemble announces SPI/EPG, see § 1); Journaline in a standalone/secondary packet-mode component (X-PAD Journaline and the MOT tag checks are done). S.
-- [ ] New device types: Nissan, Schrader FSK, solar valve-cap and Jeep tyre sensors (rtl_433, GPL-2.0-or-later). S each.
+- [ ] New device types: the Jeep tyre sensor (rtl_433, GPL-2.0-or-later) is wire-identical to Citroën with no on-air marker, so it is already reported as the Citroën decoder's doubled `pressure_kpa_if_jeep` rather than a separate decoder. S.
 - [ ] rtl_433 flex decoder specs: an interpreter so users can add OOK/FSK devices and load `conf/*.conf` files. M.
 - [ ] Orbcomm on 137 MHz (from SatDump), its ephemeris feeding Satellite Doppler. M.
 - [ ] ATS-Mini: the TS-2000 CAT or FM-DX back end of firmware 2.47+, for absolute tuning and RDS from the radio. M.
