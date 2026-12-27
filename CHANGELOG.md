@@ -201,6 +201,8 @@ What changed for users, newest first. The git history has the detail.
 - Map: optional CQ-zone and ITU-zone outlines (hamradio-zones-geojson, MIT, downloaded on request),
   with a toggle for each; a decoded station's CQ zone, ITU zone and DXCC entity show beside its
   callsign in the JS8 log.
+- Map: airport tower, approach, ground and ATIS frequencies (OurAirports, public domain, downloaded
+  on request next to the airport layer); point at an airport to see its name and frequencies.
 - Meshtastic: pick a region, preset and channel name in the decryption-keys panel to tune the
   receiver to that channel's exact frequency slot.
 - Space weather also shows the F10.7 solar flux, the solar wind speed and Bz, the Kp forecast,
