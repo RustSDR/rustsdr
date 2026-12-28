@@ -46,8 +46,11 @@ What changed for users, newest first. The git history has the detail.
   how many places it was heard and its best level, under the LTE/UMTS/5G scan. Estimated towers show
   as blue triangles on the Stations map. Copy the list as CSV, or paste one in to merge another
   device's scans. Kept on your computer; shared only when you copy it. Needs your location set.
+- GNSS jamming warning on the GPS page: when the signal from the satellites drops sharply all at
+  once — every satellite's carrier-to-noise ratio falling together, the sign of a jammer — the page
+  shows a warning. Built from the receiver's own once-a-second satellite snapshot.
 - GNSS interference map: aircraft flying through a jammed or spoofed area report a degraded position
-  (a low navigation integrity category), so when several aircraft in one area report one at once the
+  (a low navigation integrity category or accuracy), so when several aircraft in one area report one at once the
   Map marks that area with a red ⚠ and the aircraft list header says how many such areas are live.
   Each area is an episode with a start and an end; ended ones fade. Built only from ADS-B you already
   decode, with the sensitivity (how low a position quality to flag) set in the Map's Layers menu.
