@@ -19,6 +19,9 @@ What changed for users, newest first. The git history has the detail.
   from files or downloaded from adsb.lol on request (ported from dopplertrack, MIT).
 - DAB reports each transmitter's arrival delay, VOR readings carry the radial, and GSM and LTE cells
   carry their frame time, as measurements for the position.
+- GSM tracker: start the web server with `--cells <export.csv>` (a cell export you downloaded) and a
+  small tracker you own can report its serving cell to `POST /api/ping`; the cell becomes a position
+  and builds a track you read back as GPX at `GET /api/track.gpx`. Both need the server token.
 
 ### Transmit
 - HackRF transmit for learning, behind one gate: conducted, licence-free SRD and amateur modes,
