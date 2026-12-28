@@ -4,9 +4,10 @@
 //! [`Screen`] rebuilds a picture from the radiated pixel stream of your own monitor, as TempestSDR
 //! does (Martin Marinov, github.com/martinmarinov/TempestSDR, GPL-3.0; its method is ported here,
 //! written anew): take the magnitude of the IQ near a harmonic of the pixel clock, find the exact
-//! frame period by autocorrelation around the period of the resolution and refresh you picked,
-//! fold the samples into rows and columns, average a few frames, and rotate the picture so the
-//! blanking interval sits at the edges.
+//! frame period by an FFT (Wiener–Khinchin) autocorrelation around the period of the resolution and
+//! refresh you picked, fold the samples into rows and columns, average a few frames, and rotate the
+//! picture so the blanking interval sits at the edges. The period is re-measured every averaging
+//! block, so a slowly drifting clock does not smear the picture vertically over time.
 //!
 //! [`Keys`] and [`Templates`] are the keyboard lab exercise of "Keystroke Detection by Exploiting
 //! Unintended RF Emission from Repaired USB Keyboards" (arXiv 2509.00043, CC BY 4.0): find a
@@ -16,6 +17,7 @@
 //! in the same session by pressing keys when asked, never a bundled or reference set.
 
 use num_complex::Complex32;
+use rustfft::FftPlanner;
 
 /// A display mode's total line length and line count (blanking included) and its refresh rate.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -194,6 +196,7 @@ impl Screen {
         self.lock = lock;
         self.frame = Some(f);
         self.search = Vec::new();
+        self.part = (0.0, 0);
         let line = f / self.timing.vtotal as f64;
         self.w = self.timing.htotal.min(line as usize).clamp(1, MAX_W);
         let n = self.w * self.timing.vtotal;
@@ -204,9 +207,17 @@ impl Screen {
         let (h, w) = (self.timing.vtotal, self.w);
         let line = frame / h as f64;
         for z in iq {
+            let e = z.norm();
+            // The same decimated envelope the search used, kept so finish() can re-measure the period.
+            self.part.0 += e;
+            self.part.1 += 1;
+            if self.part.1 == self.dec {
+                self.search.push(self.part.0 / self.dec as f32);
+                self.part = (0.0, 0);
+            }
             let row = ((self.t / line) as usize).min(h - 1);
             let col = (((self.t - row as f64 * line) / line * w as f64) as usize).min(w - 1);
-            self.acc[row * w + col] += z.norm();
+            self.acc[row * w + col] += e;
             self.cnt[row * w + col] += 1.0;
             self.t += 1.0;
             if self.t >= frame {
@@ -238,15 +249,33 @@ impl Screen {
         self.pictures += 1;
         self.folded = 0;
         self.acc.iter_mut().chain(self.cnt.iter_mut()).for_each(|v| *v = 0.0);
+        // Re-sync: re-measure the frame period from the envelope gathered while folding, so the
+        // next frames fold at the clock's current rate instead of the first measurement. The window
+        // is narrow (around the period in use), so it tracks drift but cannot jump to a wrong peak.
+        if let Some(frame) = self.frame {
+            let nominal = frame / self.dec as f64;
+            if self.search.len() as f64 > nominal * (1.0 + SEARCH_TOL) * 2.2 {
+                let (lag, lock) = frame_lag(&self.search, nominal * (1.0 - SEARCH_TOL), nominal * (1.0 + SEARCH_TOL));
+                self.frame = Some(lag * self.dec as f64);
+                self.lock = lock;
+            }
+        }
+        self.search = Vec::new();
+        self.part = (0.0, 0);
     }
 }
 
 /// The lag between `lo` and `hi` (samples) at which `x` is most like itself, with sub-sample
-/// precision, and the correlation there (0 … 1).
+/// precision, and the correlation there (0 … 1). The peak lag is found from one FFT autocorrelation
+/// over the whole series (so the search window can widen at no extra cost); the returned correlation
+/// and the sub-sample parabola use the exact normalised correlation at the peak and its neighbours.
 fn frame_lag(x: &[f32], lo: f64, hi: f64) -> (f64, f32) {
     let mean = x.iter().sum::<f32>() / x.len() as f32;
     let x: Vec<f32> = x.iter().map(|v| v - mean).collect();
     let (lo, hi) = (lo.floor().max(1.0) as usize, (hi.ceil() as usize).min(x.len() / 2));
+    if hi <= lo {
+        return (lo as f64, 0.0);
+    }
     let m = x.len() - hi - 1;
     let corr = |lag: usize| {
         let (mut xy, mut xx, mut yy) = (0f64, 0f64, 0f64);
@@ -258,13 +287,31 @@ fn frame_lag(x: &[f32], lo: f64, hi: f64) -> (f64, f32) {
         }
         (xy / (xx * yy).sqrt().max(1e-30)) as f32
     };
-    let c: Vec<f32> = (lo..=hi + 1).map(|l| if l >= 1 { corr(l) } else { 0.0 }).collect();
-    let best = (1..c.len() - 1).max_by(|&a, &b| c[a].total_cmp(&c[b])).unwrap_or(0);
-    // Parabola through the peak and its neighbours.
-    let (a, b, d) = (c[best.saturating_sub(1)], c[best], c[(best + 1).min(c.len() - 1)]);
+    let r = acf_fft(&x);
+    let best = (lo..=hi).max_by(|&a, &b| r[a].total_cmp(&r[b])).unwrap_or(lo);
+    // Parabola through the peak and its neighbours, using the exact normalised correlation.
+    let (a, b, d) = (corr(best - 1), corr(best), corr(best + 1));
     let den = a - 2.0 * b + d;
     let frac = if den < 0.0 { (0.5 * (a - d) / den).clamp(-0.5, 0.5) } else { 0.0 };
-    ((lo + best) as f64 + frac as f64, b.max(0.0))
+    (best as f64 + frac as f64, b.max(0.0))
+}
+
+/// Unbiased autocorrelation of the real series `x` by FFT (Wiener–Khinchin): the inverse transform
+/// of the power spectrum, zero-padded so lags do not wrap, each lag divided by how many products
+/// it had. Lag 0 first; its overall scale does not matter, only where the peak is.
+fn acf_fft(x: &[f32]) -> Vec<f32> {
+    let n = x.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let size = (2 * n).next_power_of_two();
+    let mut b: Vec<Complex32> = x.iter().map(|&v| Complex32::new(v, 0.0)).collect();
+    b.resize(size, Complex32::default());
+    let mut planner = FftPlanner::<f32>::new();
+    planner.plan_fft_forward(size).process(&mut b);
+    b.iter_mut().for_each(|v| *v = Complex32::new(v.norm_sqr(), 0.0));
+    planner.plan_fft_inverse(size).process(&mut b);
+    (0..n).map(|t| b[t].re * n as f32 / (n - t) as f32).collect()
 }
 
 /// Box-average each `w`-wide row of `img` over a window of `radius` either side (edges clamped), to
@@ -552,6 +599,65 @@ mod tests {
         let mut quiet = Screen::new(t, 1e6);
         quiet.feed(&noise(n, 0.1, 3));
         assert!(!quiet.found(), "noise lock {}", quiet.lock());
+    }
+
+    #[test]
+    fn frame_lag_finds_the_period_by_fft() {
+        // A smooth periodic envelope, period 500.4 samples, 24 periods.
+        let period = 500.4_f64;
+        let n = 12_000;
+        let x: Vec<f32> = (0..n)
+            .map(|i| {
+                let ph = std::f64::consts::TAU * i as f64 / period;
+                (ph.sin() + 0.5 * (2.0 * ph).sin()) as f32
+            })
+            .collect();
+        // A search window that brackets the period (as every caller passes) lands on it to
+        // sub-sample; the FFT makes a wider window free (multiple-period peaks are the auto-detect
+        // item's job, not this one).
+        let (lag, lock) = frame_lag(&x, 350.0, 800.0);
+        assert!((lag - period).abs() < 0.2, "lag {lag}");
+        assert!(lock > 0.9, "lock {lock}");
+        // Deterministic noise has no strong period.
+        let mut seed = 5u32;
+        let z: Vec<f32> = (0..n)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed as f32 / u32::MAX as f32 - 0.5
+            })
+            .collect();
+        assert!(frame_lag(&z, 350.0, 800.0).1 < 0.3, "noise lock");
+    }
+
+    #[test]
+    fn the_period_is_retracked_as_the_clock_drifts() {
+        let t = Timing { htotal: 80, vtotal: 50, refresh_hz: 50.0 };
+        let active = (64, 40);
+        let pic = test_picture(active.0, active.1);
+        let frame = screen_frame(&t, active, &pic, 5);
+        let n = 1_300_000usize;
+        // The monitor's clock drifts from 0.1 % slow to 0.1 % fast across the capture, so the frame
+        // rate rises from about 49.95 to 50.05 Hz.
+        let mut phase = 0f64;
+        let env: Vec<f32> = (0..n)
+            .map(|i| {
+                let v = frame[(phase as usize) % frame.len()];
+                phase += 0.999 + 0.002 * i as f64 / n as f64;
+                v
+            })
+            .collect();
+        let iq = on_air(&env, 120e3, 1e6, 0.1, 7);
+        let mut s = Screen::new(t, 1e6);
+        for b in iq.chunks(8192) {
+            s.feed(b);
+        }
+        assert!(s.found(), "lock {}", s.lock());
+        // The tracked rate followed the drift past the midpoint toward the late rate; without
+        // re-sync it would stay near the first measurement (~49.95 Hz).
+        let hz = s.refresh_hz().unwrap();
+        assert!(hz > 50.0 && (hz - 50.04).abs() < 0.05, "refresh did not track the drift: {hz}");
     }
 
     #[test]
