@@ -4327,6 +4327,9 @@ pub(crate) struct Prefs {
     pub(crate) ism_force: String,
     /// ISM bursts weaker than this (dBFS) are ignored.
     pub(crate) ism_min_rssi_db: Option<f32>,
+    /// Devices the user marked as their own (keyed "<kind> <protocol> <id>"): a 24-hour-of-day tally
+    /// of when each fixed ID is heard, so they see what a nearby receiver could log (`ui::decoders`).
+    pub(crate) own_devices: std::collections::BTreeMap<String, crate::ui::decoders::OwnDevice>,
     /// Workbench: demodulation, decoding chain, sync and fields per group of undecoded bursts.
     pub(crate) workbench: std::collections::BTreeMap<String, crate::ui::workbench::Setup>,
     /// Payload length of old ShockBurst links for the nRF24 decoder; 0 = Enhanced ShockBurst only.

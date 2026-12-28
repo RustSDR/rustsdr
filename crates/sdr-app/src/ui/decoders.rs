@@ -541,6 +541,54 @@ pub(crate) struct Device {
     pub sid: Option<String>,
 }
 
+/// How often a device the user marked as their own is heard, by local hour of day — so they can see
+/// what a nearby receiver could log about them. Its fixed ID is kept in the clear (the user's own
+/// device, like the own-keys rule); every other device stays counts-only and hashed (see
+/// `sdr_session::presence`). Persisted in `Prefs`.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct OwnDevice {
+    /// "<protocol> <id>", for the panel.
+    pub label: String,
+    /// Count heard in each local hour (0…23).
+    pub hours: [u32; 24],
+    /// Last heard, Unix seconds.
+    pub last: f64,
+}
+
+/// Device kinds whose ID is a fixed, cleartext address, so marking one "mine" is meaningful across
+/// sessions: 433/868 OOK devices (remotes, alarm sensors, tyre sensors) and wireless meters. Other
+/// kinds hash the address per session, so a mark could not be matched again.
+pub(crate) const OWN_KINDS: &[&str] = &["ism", "wmbus", "badger_orion"];
+
+/// Record that a marked device (`key` = "<kind> <protocol> <id>") was heard at Unix time `now`,
+/// bumping its local hour-of-day slot; an unmarked key is ignored, so nothing is tracked until the
+/// user stars the device.
+pub(crate) fn own_heard(own: &mut BTreeMap<String, OwnDevice>, key: &str, now: f64) {
+    if let Some(o) = own.get_mut(key) {
+        o.hours[chrono::Timelike::hour(&crate::platform::local(now)) as usize] += 1;
+        o.last = now;
+    }
+}
+
+/// A 24-cell heat strip of counts by hour of day, shaded against its own busiest hour (left 00:00,
+/// right 23:00). `tz` names the time zone in the hover ("UTC" or "local").
+fn hour_strip(ui: &mut egui::Ui, row: &[u32; 24], label: &str, tz: &str) {
+    let peak = *row.iter().max().unwrap_or(&0);
+    let strip = ui.available_width().clamp(96.0, 360.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(strip, 12.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, theme::PANEL);
+    let w = rect.width() / 24.0;
+    for (h, &n) in row.iter().enumerate() {
+        let a = if peak == 0 { 0 } else { (n as f32 / peak as f32 * 255.0) as u8 };
+        let cell = egui::Rect::from_min_size(egui::pos2(rect.left() + h as f32 * w, rect.top()), Vec2::new(w - 0.5, rect.height()));
+        painter.rect_filled(cell, 0.0, egui::Color32::from_rgba_unmultiplied(theme::ACCENT.r(), theme::ACCENT.g(), theme::ACCENT.b(), a));
+    }
+    let busiest = row.iter().enumerate().max_by_key(|(_, n)| **n).map(|(h, _)| h).unwrap_or(0);
+    resp.on_hover_text(format!("{label}: busiest around {busiest:02}:00 {tz}"));
+}
+
 /// A row's position: its own fields, or (APRS, mesh) where its sender's station was last heard.
 pub(crate) fn row_pos(p: &Value, stations: &BTreeMap<String, Station>) -> Option<(f64, f64)> {
     for o in [p, &p["position"], &p["gps"], &p["fix"]] {
@@ -2305,6 +2353,11 @@ impl App {
                 d.count += 1;
                 d.seen = now;
                 d.last = p;
+                // Own-device tally: a device the user marked records the local hour it was heard, so
+                // the "what your own devices give away" panel shows its pattern over time.
+                if OWN_KINDS.contains(&kind) {
+                    own_heard(&mut self.prefs.own_devices, &format!("{} {} {}", kind, d.protocol, d.id), now);
+                }
                 // A busy band overnight: keep the 2000 heard most recently.
                 if st.devices.len() > 2000
                     && let Some(old) = st.devices.iter().min_by(|a, b| a.1.seen.total_cmp(&b.1.seen)).map(|(k, _)| k.clone())
@@ -2799,23 +2852,11 @@ impl App {
                 egui::Grid::new("presence_hours").num_columns(2).spacing([8.0, 3.0]).show(ui, |ui| {
                     for k in Kind::ALL {
                         let row: [u32; 24] = std::array::from_fn(|h| profile[h][k as usize]);
-                        let peak = *row.iter().max().unwrap_or(&0);
-                        if peak == 0 {
+                        if row.iter().all(|&n| n == 0) {
                             continue;
                         }
                         ui.label(RichText::new(k.label()).small());
-                        let strip = ui.available_width().clamp(96.0, 360.0);
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(strip, 12.0), egui::Sense::hover());
-                        let painter = ui.painter_at(rect);
-                        painter.rect_filled(rect, 0.0, theme::PANEL);
-                        let w = rect.width() / 24.0;
-                        for (h, &n) in row.iter().enumerate() {
-                            let a = (n as f32 / peak as f32 * 255.0) as u8;
-                            let cell = egui::Rect::from_min_size(egui::pos2(rect.left() + h as f32 * w, rect.top()), Vec2::new(w - 0.5, rect.height()));
-                            painter.rect_filled(cell, 0.0, egui::Color32::from_rgba_unmultiplied(theme::ACCENT.r(), theme::ACCENT.g(), theme::ACCENT.b(), a));
-                        }
-                        let busiest = row.iter().enumerate().max_by_key(|(_, n)| **n).map(|(h, _)| h).unwrap_or(0);
-                        resp.on_hover_text(format!("{}: busiest around {busiest:02}:00 UTC", k.label()));
+                        hour_strip(ui, &row, k.label(), "UTC");
                         ui.end_row();
                     }
                 });
@@ -3486,6 +3527,7 @@ impl App {
         let mut picked: Option<Value> = None;
         let mut open_keys = false;
         let mut key_change = None;
+        let mut own_toggle: Option<String> = None;
         let mut sat_doppler = false;
         // Edited against local copies (the message list below holds `st`); written back after the list.
         let mut alert_on = self.prefs.acars_alerts.on;
@@ -3590,12 +3632,29 @@ impl App {
                     let h = ui.spacing().interact_size.y;
                     let keys = &mut self.keys;
                     let saved = &self.ai_keys;
+                    let own_now = &self.prefs.own_devices;
                     for d in devs {
                         if theme::off_screen(ui, h) {
                             ui.end_row();
                             continue;
                         }
-                        theme::copy_json(ui, &d.last);
+                        ui.horizontal(|ui| {
+                            theme::copy_json(ui, &d.last);
+                            // A "mine" star on fixed-ID devices: mark your own, then its heard-by-hour
+                            // pattern builds up in the panel below. Hashed-ID kinds get no star.
+                            if OWN_KINDS.contains(&id) {
+                                let okey = format!("{} {} {}", d.kind, d.protocol, d.id);
+                                let mine = own_now.contains_key(&okey);
+                                let r = ui.selectable_label(mine, if mine { "★" } else { "☆" }).on_hover_text(if mine {
+                                    "Your own device — RustSDR logs when its ID is heard, by hour of day (panel below). Click to unmark."
+                                } else {
+                                    "Mark as your own, to see what its fixed ID gives away: how often, and at which hours, a receiver nearby could log it."
+                                });
+                                if theme::named(r, &format!("Mine {okey}")).clicked() {
+                                    own_toggle = Some(okey);
+                                }
+                            }
+                        });
                         // ISM devices carry their burst, packet decoders their frame: open it like an undecoded pattern.
                         if d.last["pulses_us"].is_array() || d.last["frame_hex"].is_string() {
                             let key = format!("dev {} {}", d.protocol, d.id);
@@ -3647,6 +3706,29 @@ impl App {
                         }
                     }
                 });
+                // What your own devices give away: the hour-of-day pattern of each starred device.
+                let mine: Vec<&OwnDevice> = self
+                    .prefs
+                    .own_devices
+                    .iter()
+                    .filter(|(k, _)| k.starts_with(&format!("{id} ")))
+                    .map(|(_, o)| o)
+                    .collect();
+                if !mine.is_empty() {
+                    ui.add_space(8.0);
+                    egui::CollapsingHeader::new("What your own devices give away").show(ui, |ui| {
+                        ui.label(RichText::new("For the devices you starred: how often each fixed ID was heard, by hour of day (your local time). Kept on this computer only — a receiver nearby could log the same about you.").small().color(theme::TEXT_DIM));
+                        egui::Grid::new("own_devices").num_columns(3).spacing([10.0, 3.0]).show(ui, |ui| {
+                            for o in &mine {
+                                let total: u32 = o.hours.iter().sum();
+                                ui.label(RichText::new(&o.label).monospace().small());
+                                ui.label(RichText::new(format!("{total}×")).small()).on_hover_text("Times heard since you marked it");
+                                hour_strip(ui, &o.hours, &o.label, "local");
+                                ui.end_row();
+                            }
+                        });
+                    });
+                }
                 if !st.raw.is_empty() {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(format!("{} transmissions no decoder understood.", st.raw.len())).color(theme::TEXT_DIM));
@@ -3849,6 +3931,14 @@ impl App {
         }
         if let Some((name, key)) = key_change {
             self.set_key(name, key);
+        }
+        if let Some(k) = own_toggle {
+            // Toggle membership: starring creates the tally, unstarring deletes it (and its history).
+            if self.prefs.own_devices.remove(&k).is_none() {
+                let label = k.split_once(' ').map_or_else(|| k.clone(), |(_, r)| r.to_string());
+                self.prefs.own_devices.insert(k, OwnDevice { label, ..Default::default() });
+            }
+            self.save_prefs();
         }
     }
 
@@ -4364,6 +4454,22 @@ mod tests {
             "summary": "Tornado Warning (WXR) · 2 areas · valid 0h30 · issued day 142 17:37Z · KCLE/NWS" });
         assert_eq!(super::same_notice(&alert).unwrap(), "EAS alert: Tornado Warning (WXR) · 2 areas · valid 0h30 · issued day 142 17:37Z · KCLE/NWS");
         assert!(super::same_notice(&serde_json::json!({ "type": "eom" })).is_none());
+    }
+
+    /// `own_heard` tallies only a device the user marked, one hour-of-day slot per hearing; an
+    /// unmarked device is never added, so nothing is tracked until the user stars it.
+    #[test]
+    fn own_tally_counts_only_marked_devices() {
+        let mut own = std::collections::BTreeMap::new();
+        own.insert("ism ev1527 A5C3E".to_string(), super::OwnDevice { label: "ev1527 A5C3E".into(), ..Default::default() });
+        for t in [1_700_000_000.0, 1_700_003_600.0, 1_700_086_400.0] {
+            super::own_heard(&mut own, "ism ev1527 A5C3E", t);
+            super::own_heard(&mut own, "ism pt2262 00999", t); // not starred
+        }
+        let o = &own["ism ev1527 A5C3E"];
+        assert_eq!(o.hours.iter().sum::<u32>(), 3, "one slot bumped per hearing");
+        assert_eq!(o.last, 1_700_086_400.0);
+        assert!(!own.contains_key("ism pt2262 00999"), "an unmarked device is never tracked");
     }
 
     #[test]
