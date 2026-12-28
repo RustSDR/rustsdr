@@ -107,6 +107,17 @@ const FRAMES: usize = 16;
 const FOUND: f32 = 0.3;
 /// Widest picture made, columns.
 const MAX_W: usize = 1024;
+/// Common display refresh rates fall in this band (Hz); auto-detect searches the frame period here.
+const REFRESH_LO: f64 = 48.0;
+const REFRESH_HI: f64 = 92.0;
+
+/// What [`detect`] found: the display timing, and how strong the frame and line periods were (0…1).
+#[derive(Clone, Copy, Debug)]
+pub struct Detected {
+    pub timing: Timing,
+    pub frame_strength: f32,
+    pub line_strength: f32,
+}
 
 /// Width, height and 8-bit grey pixels, top row first.
 pub type Picture = (usize, usize, Vec<u8>);
@@ -132,12 +143,27 @@ pub struct Screen {
     pictures: u64,
     /// Radius (pixels) of the horizontal low-pass over each picture row; 0 is off.
     lowpass: usize,
+    /// If set, the mode is auto-detected from the first envelope (candidate `(htotal, vtotal)`s)
+    /// instead of taken from `timing`; cleared once a mode is found.
+    auto: Option<Vec<(usize, usize)>>,
+    detected: Option<Detected>,
 }
 
 impl Screen {
     pub fn new(timing: Timing, rate: f64) -> Self {
         let dec = ((rate / SEARCH_RATE).round() as usize).max(1);
-        Self { rate, timing, dec, search: Vec::new(), part: (0.0, 0), frame: None, lock: 0.0, w: 0, acc: Vec::new(), cnt: Vec::new(), t: 0.0, folded: 0, picture: None, pictures: 0, lowpass: 0 }
+        Self { rate, timing, dec, search: Vec::new(), part: (0.0, 0), frame: None, lock: 0.0, w: 0, acc: Vec::new(), cnt: Vec::new(), t: 0.0, folded: 0, picture: None, pictures: 0, lowpass: 0, auto: None, detected: None }
+    }
+
+    /// Detect the mode from the first envelope rather than using the one given to `new`, choosing
+    /// among the candidate `(htotal, vtotal)` pairs. Call before feeding.
+    pub fn arm_auto(&mut self, modes: Vec<(usize, usize)>) {
+        self.auto = Some(modes);
+    }
+
+    /// The mode auto-detect settled on, once it has (the timing it found is also in [`Screen::timing`]).
+    pub fn detected(&self) -> Option<Detected> {
+        self.detected
     }
 
     /// Low-pass each row of the picture horizontally by this radius (pixels), to lift weak video out
@@ -178,8 +204,6 @@ impl Screen {
     }
 
     fn collect(&mut self, iq: &[Complex32]) {
-        let nominal = self.rate / self.timing.refresh_hz / self.dec as f64;
-        let need = (nominal * (1.0 + SEARCH_TOL) * 2.2) as usize;
         for z in iq {
             self.part.0 += z.norm();
             self.part.1 += 1;
@@ -188,9 +212,28 @@ impl Screen {
                 self.part = (0.0, 0);
             }
         }
-        if self.search.len() < need.max(16) {
+        let rate_dec = self.rate / self.dec as f64;
+        // Auto-detect needs a few frames to resolve the line period; a picked mode needs only ~2.
+        let need = if self.auto.is_some() {
+            (rate_dec / REFRESH_LO * 4.0) as usize
+        } else {
+            (rate_dec / self.timing.refresh_hz * (1.0 + SEARCH_TOL) * 2.2) as usize
+        };
+        if self.search.len() < need.max(64) {
             return;
         }
+        if let Some(modes) = self.auto.take() {
+            match detect(&self.search, rate_dec, &modes) {
+                Some(d) => (self.timing, self.detected) = (d.timing, Some(d)),
+                // No mode matched yet: keep collecting and try again with more envelope.
+                None => {
+                    self.auto = Some(modes);
+                    (self.search, self.part) = (Vec::new(), (0.0, 0));
+                    return;
+                }
+            }
+        }
+        let nominal = rate_dec / self.timing.refresh_hz;
         let (lag, lock) = frame_lag(&self.search, nominal * (1.0 - SEARCH_TOL), nominal * (1.0 + SEARCH_TOL));
         let f = lag * self.dec as f64;
         self.lock = lock;
@@ -312,6 +355,60 @@ fn acf_fft(x: &[f32]) -> Vec<f32> {
     b.iter_mut().for_each(|v| *v = Complex32::new(v.norm_sqr(), 0.0));
     planner.plan_fft_inverse(size).process(&mut b);
     (0..n).map(|t| b[t].re * n as f32 / (n - t) as f32).collect()
+}
+
+/// How far the autocorrelation at `lag` rises above the trend through its shoulders `half` either
+/// side: a peak's prominence, so the slow decay of the autocorrelation does not favour short lags.
+fn prominence(r: &[f32], lag: usize, half: usize) -> f32 {
+    if lag < half + 1 || lag + half >= r.len() {
+        return f32::MIN;
+    }
+    r[lag] - 0.5 * (r[lag - half] + r[lag + half])
+}
+
+/// The most likely display timing behind the averaged envelope `env` (sample rate `rate`): the frame
+/// period is the most prominent autocorrelation peak for a refresh in [`REFRESH_LO`, `REFRESH_HI`],
+/// and the mode is whichever candidate `(htotal, vtotal)` has the most prominent line period
+/// (frame / vtotal). Lets the Screen lab lock on without the user pre-picking the exact mode.
+/// `None` if nothing in the band repeats or no candidate's line period shows.
+pub fn detect(env: &[f32], rate: f64, modes: &[(usize, usize)]) -> Option<Detected> {
+    if env.len() < 64 || rate <= 0.0 {
+        return None;
+    }
+    let mean = env.iter().sum::<f32>() / env.len() as f32;
+    let x: Vec<f32> = env.iter().map(|v| v - mean).collect();
+    let r = acf_fft(&x);
+    let r0 = r[0].max(1e-20);
+    let n = r.len();
+    let flo = (rate / REFRESH_HI) as usize;
+    let fhi = ((rate / REFRESH_LO) as usize).min(n - 1);
+    let half_f = (flo / 8).max(3);
+    if fhi <= flo.max(half_f + 1) || fhi + half_f >= n {
+        return None;
+    }
+    let pf = (flo.max(half_f + 1)..=fhi).max_by(|&a, &b| prominence(&r, a, half_f).total_cmp(&prominence(&r, b, half_f)))?;
+    if prominence(&r, pf, half_f) <= 0.0 {
+        return None;
+    }
+    let refresh = rate / pf as f64;
+    // The mode whose line period (frame / vtotal) is the clearest peak.
+    let (mut best, mut best_s) = (None, 0f32);
+    for &(h, v) in modes {
+        if v < 2 {
+            continue;
+        }
+        let l = (pf as f64 / v as f64).round() as usize;
+        let s = prominence(&r, l, (l / 4).max(3)) / r0;
+        if s > best_s {
+            (best, best_s) = (Some((h, v)), s);
+        }
+    }
+    let (h, v) = best?;
+    Some(Detected {
+        timing: Timing { htotal: h, vtotal: v, refresh_hz: refresh },
+        frame_strength: (r[pf] / r0).clamp(0.0, 1.0),
+        line_strength: best_s.clamp(0.0, 1.0),
+    })
 }
 
 /// Box-average each `w`-wide row of `img` over a window of `radius` either side (edges clamped), to
@@ -629,6 +726,45 @@ mod tests {
             })
             .collect();
         assert!(frame_lag(&z, 350.0, 800.0).1 < 0.3, "noise lock");
+    }
+
+    #[test]
+    fn detect_recovers_the_mode_from_the_envelope() {
+        let t = Timing { htotal: 80, vtotal: 50, refresh_hz: 50.0 };
+        let active = (64, 40);
+        let pic = test_picture(active.0, active.1);
+        let frame = screen_frame(&t, active, &pic, 5); // 80·50·5 = 20000 samples a frame
+        let env: Vec<f32> = (0..120_000).map(|i| frame[i % frame.len()]).collect();
+        // The true mode and two decoys with other line counts.
+        let modes = [(160, 100), (80, 50), (100, 75)];
+        let d = detect(&env, 1e6, &modes).expect("a detection");
+        assert!((d.timing.refresh_hz - 50.0).abs() < 0.3, "refresh {}", d.timing.refresh_hz);
+        assert_eq!((d.timing.htotal, d.timing.vtotal), (80, 50), "picked the wrong mode");
+        assert!(d.frame_strength > 0.3 && d.line_strength > 0.0, "{d:?}");
+        // A flat signal has no period.
+        assert!(detect(&vec![0.3f32; 120_000], 1e6, &modes).is_none());
+    }
+
+    #[test]
+    fn auto_detect_locks_the_screen_without_a_picked_mode() {
+        let t = Timing { htotal: 80, vtotal: 50, refresh_hz: 50.0 };
+        let active = (64, 40);
+        let pic = test_picture(active.0, active.1);
+        let frame = screen_frame(&t, active, &pic, 5);
+        let true_rate = 1e6 * 0.998;
+        let n = (1e6 * 0.8) as usize;
+        let env: Vec<f32> = (0..n).map(|i| frame[((i as f64 / 1e6 * true_rate) as usize) % frame.len()]).collect();
+        let iq = on_air(&env, 120e3, 1e6, 0.1, 7);
+        // Start from an unrelated mode; auto-detect must still find 80 × 50 at ~50 Hz.
+        let mut s = Screen::new(Timing { htotal: 1650, vtotal: 750, refresh_hz: 60.0 }, 1e6);
+        s.arm_auto([(1650, 750), (80, 50), (800, 525)].into());
+        for b in iq.chunks(8192) {
+            s.feed(b);
+        }
+        assert!(s.found(), "lock {}", s.lock());
+        let d = s.detected().expect("auto-detected");
+        assert_eq!(d.timing.vtotal, 50, "lines {d:?}");
+        assert!((s.refresh_hz().unwrap() - 50.0 * 0.998).abs() < 0.05, "{:?}", s.refresh_hz());
     }
 
     #[test]

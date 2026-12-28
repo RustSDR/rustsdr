@@ -96,10 +96,24 @@ impl App {
         self.keys_stop();
     }
 
-    fn screen_start(&mut self) {
+    fn screen_start(&mut self, auto: bool) {
         let shared: Shared<Screen> = Default::default();
         let timing = self.rig.emissions.lab.timing;
-        self.rig.engine.set_iq_tap(SCREEN_TAP, Some(tap(&shared, move |rate| Screen::new(timing, rate), |s, iq| s.feed(iq))));
+        let modes: Vec<(usize, usize)> = MODES.iter().map(|m| (m.1, m.2)).collect();
+        self.rig.engine.set_iq_tap(
+            SCREEN_TAP,
+            Some(tap(
+                &shared,
+                move |rate| {
+                    let mut s = Screen::new(timing, rate);
+                    if auto {
+                        s.arm_auto(modes.clone());
+                    }
+                    s
+                },
+                |s, iq| s.feed(iq),
+            )),
+        );
         let lab = &mut self.rig.emissions.lab;
         (lab.screen, lab.tex) = (Some(shared), None);
     }
@@ -173,7 +187,7 @@ impl App {
         });
         let t = *t;
         if running && t != before {
-            self.screen_start();
+            self.screen_start(false);
         }
         if demo_tune {
             self.tune_centred(300e6);
@@ -201,7 +215,10 @@ impl App {
         ui.horizontal(|ui| {
             if !running {
                 if ui.add_enabled(rate > 0.0, super::sweep::primary("▶  Start", false)).on_disabled_hover_text("Open a radio first").clicked() {
-                    self.screen_start();
+                    self.screen_start(false);
+                }
+                if ui.add_enabled(rate > 0.0, egui::Button::new("Auto-detect mode")).on_hover_text("Find the refresh rate and line count from the signal instead of picking a mode, and set the picker to what it finds. Tune to a harmonic first.").clicked() {
+                    self.screen_start(true);
                 }
                 return;
             }
@@ -209,7 +226,7 @@ impl App {
                 self.screen_stop();
             }
             if ui.button("Search again").on_hover_text("Finds the frame rate again and starts a new picture").clicked() {
-                self.screen_start();
+                self.screen_start(false);
             }
             ui.label("Low-pass");
             ui.add(egui::DragValue::new(&mut self.rig.emissions.lab.lowpass).range(0..=8).suffix(" px"))
@@ -224,13 +241,21 @@ impl App {
             return;
         };
         s.set_lowpass(lowpass);
+        let detected = s.detected();
         let (status, colour) = match s.refresh_hz() {
             None => ("Searching for the frame rate…".to_string(), theme::TEXT),
             Some(hz) if s.found() => (format!("Found: frames repeat at {hz:.3} Hz (alike {:.2})", s.lock()), theme::GOOD),
             Some(_) => (format!("No repeating picture here (alike {:.2}). Try another harmonic, a closer antenna, or check the mode and refresh rate.", s.lock()), theme::WARN),
         };
         ui.label(RichText::new(status).color(colour));
+        if let Some(d) = detected {
+            ui.label(RichText::new(format!("Auto-detected {} × {} total at {:.2} Hz (frame peak {:.2}, line peak {:.2}).", d.timing.htotal, d.timing.vtotal, d.timing.refresh_hz, d.frame_strength, d.line_strength)).small().color(theme::TEXT_DIM));
+        }
         let lab = &mut self.rig.emissions.lab;
+        // Reflect an auto-detected mode in the picker (it was started from whatever was picked before).
+        if let Some(d) = detected {
+            lab.timing = d.timing;
+        }
         if let Some(((w, h, grey), n)) = s.picture()
             && lab.tex.as_ref().is_none_or(|t| t.1 != n)
         {
