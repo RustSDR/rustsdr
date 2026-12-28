@@ -214,6 +214,10 @@ What changed for users, newest first. The git history has the detail.
   aircraft — so a daily rhythm stands out. It stays counts only: each finished hour's device count is
   summed into its hour-of-day slot, no ID or hash is kept, and each row is shaded against its own
   busiest hour.
+- "What your own devices give away": star your own 433/868 MHz device (a remote, alarm sensor, tyre
+  sensor or meter) and a panel under the list shows how often and at which hours of the day its fixed
+  ID is heard — what a receiver nearby could log about you. Only starred devices are kept, by their
+  ID in the clear, on your computer; everything else stays counts-only and hashed.
 - Map now has a "Clear" button at the top (beside Centre and Layers) that forgets the detected markers
   of the kind you are viewing — aircraft, ships, stations, balloons or drones — leaving your location
   and the other kinds alone; live decoding fills them in again as it hears each anew.
