@@ -110,6 +110,9 @@ pub struct Measurements {
     /// The start of the on/off train (µs, mark then gap), so bits can be read from it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pulses_us: Vec<u64>,
+    /// A swept-chirp jammer: how wide it sweeps (Hz) and how many times a second. See `sdr_dsp::chirp`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chirp_sweep: Option<(f64, f64)>,
 }
 
 struct AnalyserPlugin;
@@ -315,6 +318,7 @@ pub fn measure(iq: &[Complex32], rate: f64, bandwidth_hz: f64) -> Measurements {
         m.local_guess = "too short to analyse".into();
         return m;
     }
+    m.chirp_sweep = sdr_dsp::chirp::swept_chirp(iq, rate).map(|s| (s.span_hz, s.rate_hz));
 
     // Averaged power spectrum (Hann, 1024 points).
     let n = 1024.min(iq.len().next_power_of_two() / 2).max(256);
@@ -598,6 +602,16 @@ pub fn classify(freq_hz: f64, m: &Measurements) -> Vec<Candidate> {
     let constant = m.envelope_depth < 0.3;
     let pulsed = m.envelope_depth > 0.3 && m.duty_cycle < 0.85 && m.bursts >= 4;
     let fsk = m.fsk_shift_hz.is_some();
+
+    if let Some((span, srate)) = m.chirp_sweep {
+        let near_gnss = [1575.42, 1227.6, 1176.45, 1602.0].iter().any(|g| (mhz - g).abs() < 5.0);
+        let note = if near_gnss { " on a GNSS band — a GPS/GNSS jammer" } else { "" };
+        out.push(cand(
+            "Swept-chirp jammer",
+            if near_gnss { 0.85 } else { 0.6 },
+            format!("a tone sweeping ~{:.1} MHz about {srate:.0} times a second{note}", span / 1e6),
+        ));
+    }
 
     if band(87.5, 108.0) && constant && bw_khz > 100.0 {
         out.push(cand("Broadcast FM radio", 0.9, format!("88–108 MHz, constant envelope, ~{bw_khz:.0} kHz wide")));
@@ -960,5 +974,16 @@ mod tests {
         // Below the noise floor → no guess at all.
         let noise = Measurements { snr_db: 3.0, ..Default::default() };
         assert!(classify(433.92e6, &noise).is_empty());
+    }
+
+    #[test]
+    fn a_swept_chirp_is_flagged_as_a_jammer() {
+        let m = Measurements { snr_db: 30.0, chirp_sweep: Some((20e6, 1000.0)), ..Default::default() };
+        let on_l1 = classify(1575.42e6, &m);
+        let c = on_l1.iter().find(|c| c.name == "Swept-chirp jammer").expect("flagged on L1");
+        assert!(c.why.contains("GNSS"), "names the GNSS band: {}", c.why);
+        // Still flagged away from GNSS, without the GNSS note.
+        let elsewhere = classify(100e6, &m);
+        assert!(elsewhere.iter().any(|c| c.name == "Swept-chirp jammer" && !c.why.contains("GNSS")));
     }
 }

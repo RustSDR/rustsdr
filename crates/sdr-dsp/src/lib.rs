@@ -4,6 +4,7 @@ pub mod acf;
 pub mod audio;
 pub mod baud;
 pub mod carrier;
+pub mod chirp;
 pub mod constellation;
 pub mod cquam;
 pub mod crc;
