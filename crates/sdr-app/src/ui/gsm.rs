@@ -20,6 +20,8 @@ pub(crate) struct Gsm {
     pub(crate) cells: BTreeMap<String, (f64, Value)>,
     /// The cell whose panel is open.
     pub(crate) selected: Option<String>,
+    /// Watches the cells for IMSI-catcher / fake-base-station signs.
+    rogue: sdr_session::rogue_cell::Watch,
     /// BCCH blocks as export frames (timestamp 0), for the pcap/GSMTAP export.
     blocks: Vec<(f64, Frame)>,
     mode_ethernet: bool,
@@ -63,6 +65,16 @@ impl Gsm {
             p["cid"].as_u64().map_or("?".into(), |c| c.to_string()),
         );
         self.selected.get_or_insert_with(|| key.clone());
+        self.rogue.observe(&sdr_session::rogue_cell::Cell {
+            key: key.clone(),
+            mcc: p["mcc"].as_str().unwrap_or("").to_string(),
+            mnc: p["mnc"].as_str().unwrap_or("").to_string(),
+            lac: p["lac"].as_u64(),
+            neighbours: p["neighbours"].as_array().map(|a| a.len()),
+            t3212_min: p["t3212_min"].as_u64(),
+            rxlev_access_min_dbm: p["rxlev_access_min_dbm"].as_f64(),
+            now,
+        });
         self.cells.insert(key, (now, p));
     }
 
@@ -97,6 +109,14 @@ impl App {
         let g = &mut self.rig.dec.gsm;
         if g.cells.is_empty() {
             super::decoders::waiting(ui, "Listening… a GSM cell broadcasts its System Information continuously, so a locked cell appears within a few seconds once you are tuned to a strong 200 kHz beacon carrier. Only the public network and cell identity is decoded — never calls, messages or any subscriber identity. The demo radio has a cell on 947.0 MHz.");
+        }
+        // IMSI-catcher / fake-base-station warnings, from the broadcast only.
+        let warnings = g.rogue.warnings();
+        if !warnings.is_empty() {
+            for w in &warnings {
+                ui.label(RichText::new(format!("⚠ {} — possible fake base station: {}", w.key, w.reasons.join("; "))).color(theme::WARN));
+            }
+            ui.label(RichText::new("Signs a cell may be a fake base station (IMSI catcher), read from its public broadcast only. Any one sign can be innocent; these cells trip two or more. Not proof — a prompt to be careful.").small().color(theme::TEXT_DIM));
         }
         // Cell list (most recently refreshed first).
         if !g.cells.is_empty() {

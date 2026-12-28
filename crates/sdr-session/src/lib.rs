@@ -11,6 +11,7 @@ pub mod followers;
 pub mod fpv;
 pub mod gnss;
 pub mod history;
+pub mod rogue_cell;
 pub mod hunt;
 pub mod offline;
 pub mod presence;
