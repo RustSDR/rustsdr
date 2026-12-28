@@ -411,6 +411,72 @@ pub fn detect(env: &[f32], rate: f64, modes: &[(usize, usize)]) -> Option<Detect
     })
 }
 
+/// Steps a radio through a list of frequencies (the pixel-clock harmonics), dwelling on each long
+/// enough for the screen to lock, then settles on the one that locked strongest — so the user does
+/// not have to tune each harmonic by hand. [`measure`](Scan::measure) is called once per UI update
+/// with the current lock; `dwell` is how many updates to wait on a frequency before reading it.
+pub struct Scan {
+    freqs: Vec<f64>,
+    dwell: u32,
+    at: usize,
+    waited: u32,
+    best: Option<(f64, f32)>,
+    done: bool,
+}
+
+impl Scan {
+    pub fn new(freqs: Vec<f64>, dwell: u32) -> Self {
+        Self { freqs, dwell: dwell.max(1), at: 0, waited: 0, best: None, done: false }
+    }
+
+    /// The frequency being measured now (tune the radio here); `None` once the scan is done.
+    pub fn current(&self) -> Option<f64> {
+        if self.done { None } else { self.freqs.get(self.at).copied() }
+    }
+
+    /// How many frequencies have been measured, out of the total.
+    pub fn progress(&self) -> (usize, usize) {
+        (self.at.min(self.freqs.len()), self.freqs.len())
+    }
+
+    pub fn done(&self) -> bool {
+        self.done
+    }
+
+    /// The strongest frequency found so far (the result once [`done`](Scan::done)).
+    pub fn best(&self) -> Option<f64> {
+        self.best.map(|(f, _)| f)
+    }
+
+    /// Record the current frequency's lock, and when its dwell is up move to the next. Returns a
+    /// frequency to tune to when it moves on: the next harmonic, or the best one once all are tried.
+    pub fn measure(&mut self, lock: f32) -> Option<f64> {
+        if self.done {
+            return None;
+        }
+        let Some(freq) = self.freqs.get(self.at).copied() else {
+            self.done = true;
+            return self.best();
+        };
+        self.waited += 1;
+        if self.waited < self.dwell {
+            return None;
+        }
+        self.waited = 0;
+        if self.best.is_none_or(|(_, b)| lock > b) {
+            self.best = Some((freq, lock));
+        }
+        self.at += 1;
+        match self.freqs.get(self.at).copied() {
+            Some(next) => Some(next),
+            None => {
+                self.done = true;
+                self.best()
+            }
+        }
+    }
+}
+
 /// Box-average each `w`-wide row of `img` over a window of `radius` either side (edges clamped), to
 /// lift weak video out of the noise. `radius` 0, or a row too short, leaves the row unchanged.
 fn smooth_rows(img: &mut [f32], w: usize, radius: usize) {
@@ -743,6 +809,33 @@ mod tests {
         assert!(d.frame_strength > 0.3 && d.line_strength > 0.0, "{d:?}");
         // A flat signal has no period.
         assert!(detect(&vec![0.3f32; 120_000], 1e6, &modes).is_none());
+    }
+
+    #[test]
+    fn scan_settles_on_the_strongest_harmonic() {
+        let freqs = vec![100e6, 200e6, 300e6, 400e6];
+        let mut s = Scan::new(freqs, 2);
+        assert_eq!(s.current(), Some(100e6));
+        // The screen locks best at 300 MHz.
+        let locks = [0.1f32, 0.2, 0.8, 0.3];
+        let mut tuned = Vec::new();
+        for _ in 0..100 {
+            if s.done() {
+                break;
+            }
+            let lock = locks[s.progress().0.min(3)];
+            if let Some(f) = s.measure(lock) {
+                tuned.push(f);
+            }
+        }
+        assert!(s.done());
+        assert_eq!(s.best(), Some(300e6));
+        // It retuned to each next harmonic in turn, then back to the winner.
+        assert_eq!(tuned, vec![200e6, 300e6, 400e6, 300e6]);
+        // An empty scan finishes at once with no result.
+        let mut empty = Scan::new(Vec::new(), 2);
+        assert_eq!(empty.measure(0.5), None);
+        assert!(empty.done() && empty.best().is_none());
     }
 
     #[test]

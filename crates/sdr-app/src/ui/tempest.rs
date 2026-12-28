@@ -10,7 +10,7 @@
 use super::theme;
 use crate::app::{App, fmt_hz};
 use eframe::egui::{self, RichText};
-use sdr_dsp::tempest::{DEMO_SCREEN, Keys, MODES, Screen, Templates, Timing, harmonics};
+use sdr_dsp::tempest::{DEMO_SCREEN, Keys, MODES, Scan, Screen, Templates, Timing, harmonics};
 use std::sync::{Arc, Mutex};
 
 const SCREEN_TAP: &str = "tempest-screen";
@@ -19,6 +19,10 @@ const KEYS_TAP: &str = "tempest-keys";
 const PER_KEY: usize = 5;
 /// Bursts kept waiting for the window (when the page is not shown).
 const MAX_WAITING: usize = 100;
+/// UI updates (about 200 ms each) to dwell on a harmonic while auto-scanning, so a fresh screen has
+/// time to lock before its lock is read. shortcut: a fixed dwell; make it adaptive (wait for the
+/// lock to settle) if 2 s proves too short or too slow on some radios.
+const SCAN_DWELL: u32 = 10;
 
 /// The radio's view a lab runs on, and the lab's state for it (rebuilt at a retune).
 type Shared<T> = Arc<Mutex<Option<((f64, f64), T)>>>;
@@ -44,6 +48,8 @@ pub(crate) struct Lab {
     unmatched: usize,
     /// Screen: horizontal low-pass radius over each picture row (0 is off).
     lowpass: usize,
+    /// Screen: an in-progress auto-scan of the pixel-clock harmonics, if any.
+    scan: Option<Scan>,
 }
 
 impl Default for Lab {
@@ -61,6 +67,7 @@ impl Default for Lab {
             bursts: 0,
             unmatched: 0,
             lowpass: 0,
+            scan: None,
         }
     }
 }
@@ -115,14 +122,14 @@ impl App {
             )),
         );
         let lab = &mut self.rig.emissions.lab;
-        (lab.screen, lab.tex) = (Some(shared), None);
+        (lab.screen, lab.tex, lab.scan) = (Some(shared), None, None);
     }
 
     fn screen_stop(&mut self) {
         if self.rig.emissions.lab.screen.take().is_some() {
             self.rig.engine.set_iq_tap(SCREEN_TAP, None);
         }
-        self.rig.emissions.lab.tex = None;
+        (self.rig.emissions.lab.tex, self.rig.emissions.lab.scan) = (None, None);
     }
 
     fn keys_start(&mut self) {
@@ -228,6 +235,23 @@ impl App {
             if ui.button("Search again").on_hover_text("Finds the frame rate again and starts a new picture").clicked() {
                 self.screen_start(false);
             }
+            match self.rig.emissions.lab.scan.as_ref().map(Scan::progress) {
+                None => {
+                    if ui.button("Scan harmonics").on_hover_text("Tune each listed harmonic in turn, measure how well the screen locks, and stay on the strongest, instead of trying them by hand.").clicked() {
+                        let freqs = harmonics(t.pixel_hz(), self.rig.center_hz, &self.rig.frequency_ranges, 8);
+                        if let Some(f0) = freqs.first().copied() {
+                            self.tune_centred(f0);
+                            self.rig.emissions.lab.scan = Some(Scan::new(freqs, SCAN_DWELL));
+                        }
+                    }
+                }
+                Some((i, n)) => {
+                    ui.label(format!("Scanning harmonic {}/{}…", (i + 1).min(n), n));
+                    if ui.button("Stop scan").clicked() {
+                        self.rig.emissions.lab.scan = None;
+                    }
+                }
+            }
             ui.label("Low-pass");
             ui.add(egui::DragValue::new(&mut self.rig.emissions.lab.lowpass).range(0..=8).suffix(" px"))
                 .on_hover_text("Smooth each picture row horizontally by this radius to lift weak video out of the noise, alongside the stretch; 0 is off. Takes effect on the next picture.");
@@ -241,7 +265,7 @@ impl App {
             return;
         };
         s.set_lowpass(lowpass);
-        let detected = s.detected();
+        let (detected, lock) = (s.detected(), s.lock());
         let (status, colour) = match s.refresh_hz() {
             None => ("Searching for the frame rate…".to_string(), theme::TEXT),
             Some(hz) if s.found() => (format!("Found: frames repeat at {hz:.3} Hz (alike {:.2})", s.lock()), theme::GOOD),
@@ -267,6 +291,14 @@ impl App {
             ui.label(RichText::new(format!("Picture {n}: 16 frames averaged, the blanking moved to the edges. Shown only here; not saved.")).small().color(theme::TEXT_DIM));
             let w = ui.available_width().min(900.0);
             ui.image((tex.id(), egui::vec2(w, w * t.vtotal as f32 / t.htotal as f32)));
+        }
+        // Auto-scan: measure this harmonic's lock, and retune when the scan moves on (or finishes on
+        // the strongest). Retuning rebuilds the screen at the new centre, so no restart is needed.
+        if let Some(freq) = self.rig.emissions.lab.scan.as_mut().and_then(|sc| sc.measure(lock)) {
+            self.tune_centred(freq);
+        }
+        if self.rig.emissions.lab.scan.as_ref().is_some_and(Scan::done) {
+            self.rig.emissions.lab.scan = None;
         }
     }
 
