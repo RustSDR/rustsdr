@@ -711,7 +711,22 @@ sweep draws a wide waterfall, one row per 2 s half and the steps side by side, w
 the load in orange; click it to tune there. Two lab pages sit beside the load test, under the same notice:
 *Screen* rebuilds the picture of your own monitor from a harmonic of its pixel clock (TempestSDR's method):
 pick your monitor's mode and refresh rate, tune to one of the harmonics it lists, and it finds the exact frame
-rate and shows a grey picture averaged over 16 frames; a wide radio such as a HackRF gives a sharper picture.
+rate and shows a grey picture averaged over 16 frames. The pixel clock sets how much detail a given radio
+bandwidth can resolve, so a high-resolution mode (a fast clock) needs a wide radio such as a HackRF at
+10–20 MS/s to read clearly, while a low mode resolves on a narrow one. The leak is polarised: the antenna's
+angle and position change the signal a lot, so try a few; a directional antenna with a low-noise amplifier and
+a band-pass filter around the chosen harmonic raises both range and signal-to-noise. *Low-pass* smooths each
+picture row to lift weak video out of the noise. Common modes at 60 Hz and their pixel clocks (the app lists
+the harmonics of the clock your radio can reach, strongest worth trying first):
+
+| Mode | Pixel clock | Mode | Pixel clock |
+|---|---|---|---|
+| 640 × 480 | 25.2 MHz | 1680 × 1050 | 146.25 MHz |
+| 1024 × 768 | 65 MHz | 1920 × 1080 | 148.5 MHz |
+| 1280 × 720 | 74.25 MHz | 1920 × 1200 | 154 MHz |
+| 1280 × 1024 | 108 MHz | 2560 × 1440 | 241.5 MHz |
+| 1600 × 900 | 108 MHz | 3840 × 2160 | 594 MHz |
+
 The demo radio has a test screen on 300 MHz. *Keyboard* is the lab exercise of arXiv 2509.00043 on your own
 keyboard: tune between about 10 and 18 MHz, record templates by pressing each key when asked, and every
 keyboard burst heard afterwards is normalised, its peaks found and its edge pattern matched against those

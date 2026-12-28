@@ -128,12 +128,20 @@ pub struct Screen {
     folded: usize,
     picture: Option<Picture>,
     pictures: u64,
+    /// Smooth each row of the picture horizontally before the stretch; off by default.
+    lowpass: bool,
 }
 
 impl Screen {
     pub fn new(timing: Timing, rate: f64) -> Self {
         let dec = ((rate / SEARCH_RATE).round() as usize).max(1);
-        Self { rate, timing, dec, search: Vec::new(), part: (0.0, 0), frame: None, lock: 0.0, w: 0, acc: Vec::new(), cnt: Vec::new(), t: 0.0, folded: 0, picture: None, pictures: 0 }
+        Self { rate, timing, dec, search: Vec::new(), part: (0.0, 0), frame: None, lock: 0.0, w: 0, acc: Vec::new(), cnt: Vec::new(), t: 0.0, folded: 0, picture: None, pictures: 0, lowpass: false }
+    }
+
+    /// Low-pass each row of the picture horizontally, to lift weak video out of the noise (the
+    /// "Lpass" of the write-ups). Off by default; takes effect from the next picture.
+    pub fn set_lowpass(&mut self, on: bool) {
+        self.lowpass = on;
     }
 
     pub fn timing(&self) -> Timing {
@@ -215,10 +223,17 @@ impl Screen {
     fn finish(&mut self) {
         let (h, w) = (self.timing.vtotal, self.w);
         let mut img: Vec<f32> = self.acc.iter().zip(&self.cnt).map(|(a, c)| if *c > 0.0 { a / c } else { 0.0 }).collect();
-        let col = blank_start(&(0..w).map(|x| (0..h).map(|y| img[y * w + x]).sum::<f32>()).collect::<Vec<_>>());
-        let row = blank_start(&(0..h).map(|y| img[y * w..(y + 1) * w].iter().sum::<f32>()).collect::<Vec<_>>());
+        // Horizontal blanking is about 5–25 % of a line, vertical about 1–25 % of the frame.
+        let col = blank_start(&(0..w).map(|x| (0..h).map(|y| img[y * w + x]).sum::<f32>()).collect::<Vec<_>>(), 0.05, 0.25);
+        let row = blank_start(&(0..h).map(|y| img[y * w..(y + 1) * w].iter().sum::<f32>()).collect::<Vec<_>>(), 0.01, 0.25);
         // One rotation of the whole raster: the scan runs on from the end of one line into the next.
         img.rotate_left(row * w + col);
+        if self.lowpass && w >= 3 {
+            for r in img.chunks_mut(w) {
+                let s: Vec<f32> = (0..w).map(|x| 0.25 * r[x.saturating_sub(1)] + 0.5 * r[x] + 0.25 * r[(x + 1).min(w - 1)]).collect();
+                r.copy_from_slice(&s);
+            }
+        }
         let mut sorted = img.clone();
         sorted.sort_by(f32::total_cmp);
         let (lo, hi) = (sorted[sorted.len() / 50], sorted[sorted.len() * 49 / 50]);
@@ -257,22 +272,36 @@ fn frame_lag(x: &[f32], lo: f64, hi: f64) -> (f64, f32) {
     ((lo + best) as f64 + frac as f64, b.max(0.0))
 }
 
-/// Where the picture starts: the first index after the quietest stretch (the blanking), which is
-/// well below the typical row or column.
-fn blank_start(sums: &[f32]) -> usize {
+/// Where the picture starts: the index just after the blanking. The blanking is the contiguous
+/// (wrapping) run, between `lo` and `hi` of the length, whose mean sits farthest below the mean of
+/// the rest. Scoring a whole window by its inside-against-outside mean is steadier on a dark
+/// picture than walking outward from the single quietest point.
+fn blank_start(sums: &[f32], lo: f64, hi: f64) -> usize {
     let n = sums.len();
-    let mut sorted = sums.to_vec();
-    sorted.sort_by(f32::total_cmp);
-    let (min, median) = (sorted[0], sorted[n / 2]);
-    let quiet = min + 0.25 * (median - min);
-    let mut i = (0..n).min_by(|&a, &b| sums[a].total_cmp(&sums[b])).unwrap_or(0);
-    for _ in 0..n {
-        if sums[i] > quiet {
-            return i;
-        }
-        i = (i + 1) % n;
+    if n < 2 {
+        return 0;
     }
-    0
+    let total: f32 = sums.iter().sum();
+    // Prefix sums over the series laid down twice, so a window may cross the end.
+    let mut pre = vec![0f32; 2 * n + 1];
+    for i in 0..2 * n {
+        pre[i + 1] = pre[i] + sums[i % n];
+    }
+    let wlo = (lo * n as f64).round().clamp(1.0, (n - 1) as f64) as usize;
+    let whi = (hi * n as f64).round().clamp(wlo as f64, (n - 1) as f64) as usize;
+    let mut best = (0f32, 0usize);
+    for w in wlo..=whi {
+        let out_n = (n - w) as f32;
+        for s in 0..n {
+            let inside = (pre[s + w] - pre[s]) / w as f32;
+            let outside = (total - (pre[s + w] - pre[s])) / out_n;
+            let diff = outside - inside; // blanking is the darker window, so this is positive
+            if diff > 0.0 && diff * diff > best.0 {
+                best = (diff * diff, (s + w) % n);
+            }
+        }
+    }
+    best.1
 }
 
 /// USB full speed: 12 Mbit/s, the bit slots of an edge series.
@@ -513,6 +542,20 @@ mod tests {
         let mut quiet = Screen::new(t, 1e6);
         quiet.feed(&noise(n, 0.1, 3));
         assert!(!quiet.found(), "noise lock {}", quiet.lock());
+    }
+
+    #[test]
+    fn blank_window_is_found_on_a_dark_line() {
+        // A dim active region (0.5) and a darker blanking run (0.05): the single quietest sample can
+        // fall inside the active part, but the window score picks out the blank run. Picture starts
+        // just after it.
+        let mut line = vec![0.5f32; 100];
+        line[80..].fill(0.05);
+        assert_eq!(blank_start(&line, 0.05, 0.25), 0); // blank [80,100) → starts at 0
+        // Blanking that wraps across the end: dark at 90..100 and 0..10.
+        let mut wrap = vec![0.5f32; 100];
+        (0..100).for_each(|i| if !(10..90).contains(&i) { wrap[i] = 0.02 });
+        assert_eq!(blank_start(&wrap, 0.05, 0.25), 10); // blank [90,110)%100 → starts at 10
     }
 
     #[test]

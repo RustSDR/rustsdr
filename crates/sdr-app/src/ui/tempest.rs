@@ -42,6 +42,8 @@ pub(crate) struct Lab {
     heard: String,
     bursts: usize,
     unmatched: usize,
+    /// Screen: low-pass each picture row horizontally.
+    lowpass: bool,
 }
 
 impl Default for Lab {
@@ -58,6 +60,7 @@ impl Default for Lab {
             heard: String::new(),
             bursts: 0,
             unmatched: 0,
+            lowpass: false,
         }
     }
 }
@@ -133,7 +136,7 @@ impl App {
     /// Survey › This computer › Screen.
     pub(crate) fn screen_lab(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Pick your monitor's mode, tune to a harmonic of its pixel clock, press Start.").small().color(theme::TEXT_DIM))
-            .on_hover_text("Rebuilds the picture of your own monitor from what it radiates, as TempestSDR does: keep the antenna near the monitor or its cable. RustSDR finds the exact frame rate and averages 16 frames into a grey picture. Use a wide radio (a HackRF at 10–20 MS/s): the picture is only as sharp as the sample rate.");
+            .on_hover_text("Rebuilds the picture of your own monitor from what it radiates, as TempestSDR does: keep the antenna near the monitor or its cable. RustSDR finds the exact frame rate and averages 16 frames into a grey picture. Use a wide radio (a HackRF at 10–20 MS/s): the picture is only as sharp as the sample rate. The leak is polarised, so the antenna's angle and position change the signal a lot — try a few. A directional antenna with a low-noise amplifier and a band-pass filter around the harmonic you pick raises both range and signal-to-noise.");
         let demo = self.rig.device.as_ref().is_some_and(|d| d.driver == "demo");
         let running = self.rig.emissions.lab.screen.is_some();
         let before = self.rig.emissions.lab.timing;
@@ -192,7 +195,8 @@ impl App {
         let rate = self.rig.rate;
         if rate > 0.0 {
             let line = rate / (t.refresh_hz * t.vtotal as f64);
-            ui.label(RichText::new(format!("At {} a line is {line:.0} samples, so the picture is about {} columns wide.", fmt_hz(rate), (line as usize).min(t.htotal))).small().color(theme::TEXT_DIM));
+            ui.label(RichText::new(format!("At {} a line is {line:.0} samples, so the picture is about {} columns wide.", fmt_hz(rate), (line as usize).min(t.htotal))).small().color(theme::TEXT_DIM))
+                .on_hover_text("The pixel clock sets how much detail a given radio bandwidth can resolve: the wider the sample rate, the more samples per line and the sharper the picture. A high-resolution mode has a fast pixel clock, so it needs a wide radio (a HackRF at 10–20 MS/s) to read clearly; a low mode resolves on a narrow one.");
         }
         ui.horizontal(|ui| {
             if !running {
@@ -207,14 +211,18 @@ impl App {
             if ui.button("Search again").on_hover_text("Finds the frame rate again and starts a new picture").clicked() {
                 self.screen_start();
             }
+            ui.checkbox(&mut self.rig.emissions.lab.lowpass, "Low-pass")
+                .on_hover_text("Smooth each row of the picture to lift weak video out of the noise, alongside the stretch; takes effect on the next picture.");
         });
         let Some(shared) = self.rig.emissions.lab.screen.clone() else { return };
+        let lowpass = self.rig.emissions.lab.lowpass;
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-        let g = shared.lock().unwrap();
-        let Some((_, s)) = g.as_ref() else {
+        let mut g = shared.lock().unwrap();
+        let Some((_, s)) = g.as_mut() else {
             ui.label("Waiting for the radio…");
             return;
         };
+        s.set_lowpass(lowpass);
         let (status, colour) = match s.refresh_hz() {
             None => ("Searching for the frame rate…".to_string(), theme::TEXT),
             Some(hz) if s.found() => (format!("Found: frames repeat at {hz:.3} Hz (alike {:.2})", s.lock()), theme::GOOD),
