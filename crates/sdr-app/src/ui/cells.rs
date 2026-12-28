@@ -17,6 +17,8 @@ pub(crate) struct Cells {
     pub(crate) found: BTreeMap<String, Value>,
     scan: Option<scan::Run>,
     note: String,
+    /// Paste buffer for importing a tower CSV.
+    import: String,
 }
 
 /// "LTE B20 · 806.0 MHz · PCI 77 · 10 MHz, 2 ports · RSRP -71.2 dB".
@@ -45,6 +47,17 @@ pub(crate) fn line(p: &Value) -> String {
             format!("5G NR {band} · {mhz:.2} MHz · PCI {} · {} kHz · SS-RSRP {:.1} dB{mib}", p["pci"], p["scs_khz"], f("ss_rsrp_db"))
         }
     }
+}
+
+/// A short, stable name for a cell, for the tower list and CSV: "LTE B20 806.0MHz #77".
+pub(crate) fn cell_key(p: &Value) -> String {
+    let id = p["pci"].as_u64().or(p["psc"].as_u64()).unwrap_or(0);
+    format!("{} {} {:.1}MHz #{id}", p["tech"].as_str().unwrap_or("?").to_uppercase(), p["band"].as_str().unwrap_or(""), p["freq_hz"].as_f64().unwrap_or(0.0) / 1e6)
+}
+
+/// A cell's level (dB), whichever measure its technology carries.
+pub(crate) fn cell_level_db(p: &Value) -> Option<f64> {
+    p["rsrp_db"].as_f64().or_else(|| p["rscp_db"].as_f64()).or_else(|| p["ss_rsrp_db"].as_f64())
 }
 
 /// Channels of the scan: every LTE EARFCN and UMTS UARFCN of the bands, and every NR GSCN (the
@@ -90,12 +103,47 @@ impl App {
         for p in self.rig.dec.cells.found.values() {
             ui.label(RichText::new(line(p)).monospace().color(theme::GOOD));
         }
+        self.cell_towers_ui(ui);
+    }
+
+    /// Towers estimated from cells heard at several of your places, with CSV export and import.
+    fn cell_towers_ui(&mut self, ui: &mut egui::Ui) {
+        let n = self.prefs.cell_towers.len();
+        if n == 0 {
+            return;
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Estimated towers ({n})")).strong());
+            if ui.small_button("Copy CSV").on_hover_text("Copy the estimated towers as CSV: cell, latitude, longitude, places heard, best level.").clicked() {
+                ui.ctx().copy_text(self.prefs.cell_towers.to_csv());
+            }
+            if ui.small_button("Clear").on_hover_text("Forget every cell sighting and tower estimate.").clicked() {
+                self.prefs.cell_towers = Default::default();
+                self.save_prefs();
+            }
+        });
+        ui.label(RichText::new("A cell heard at several of your places is placed at the signal-weighted centre of them — roughly its tower. Scan from a few spots to sharpen it. Kept on this computer; shared only when you press Copy CSV.").small().color(theme::TEXT_DIM));
+        egui::CollapsingHeader::new("Import CSV").show(ui, |ui| {
+            ui.add(egui::TextEdit::multiline(&mut self.rig.dec.cells.import).hint_text("Paste tower CSV here").desired_rows(3));
+            if ui.small_button("Import").clicked() {
+                let text = std::mem::take(&mut self.rig.dec.cells.import);
+                let added = self.prefs.cell_towers.import_csv(&text);
+                self.rig.dec.cells.note = format!("Imported {added} tower{}", if added == 1 { "" } else { "s" });
+                self.save_prefs();
+            }
+        });
+        for t in self.prefs.cell_towers.towers().iter().take(30) {
+            let places = if t.places == 1 { "place" } else { "places" };
+            ui.label(RichText::new(format!("{} — {:.4}, {:.4} · {} {places} · {:.0} dB", t.key, t.lat, t.lon, t.places, t.best_db)).monospace().small());
+        }
     }
 
     /// Polled every frame: scan progress, and the radio coming back.
     pub(crate) fn cells_poll(&mut self) {
         let Some(run) = &self.rig.dec.cells.scan else { return };
         let msgs: Vec<scan::Msg> = run.rx.try_iter().collect();
+        let mut finished = false;
         for msg in msgs {
             let st = &mut self.rig.dec.cells;
             match msg {
@@ -109,9 +157,25 @@ impl App {
                     st.scan = None;
                     let n = st.found.len();
                     st.note = err.unwrap_or_else(|| format!("Scan done: {n} cell{}", if n == 1 { "" } else { "s" }));
+                    finished = true;
                 }
             }
         }
+        if finished {
+            self.record_cell_towers();
+        }
+    }
+
+    /// When a scan finishes and your location is known, record each cell heard here, so a cell heard
+    /// at several places can have its tower estimated (`sdr_session::cell_towers`).
+    fn record_cell_towers(&mut self) {
+        let Some((lat, lon)) = self.prefs.location else { return };
+        let now = self.now;
+        let obs: Vec<(String, f64)> = self.rig.dec.cells.found.values().filter_map(|p| Some((cell_key(p), cell_level_db(p)?))).collect();
+        for (key, level) in obs {
+            self.prefs.cell_towers.observe(&key, lat, lon, level, now);
+        }
+        self.save_prefs();
     }
 
     fn cells_scan(&mut self) {

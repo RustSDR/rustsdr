@@ -758,6 +758,8 @@ impl App {
             sp.active().into_iter().map(|e| (e.lat, e.lon, e.peak, true)).chain(sp.past().iter().map(|e| (e.lat, e.lon, e.peak, false))).collect()
         };
         let ais_live = ais_marks.iter().filter(|m| m.3).count();
+        // Estimated cell towers (heard at two or more places), as owned marker data for the map.
+        let tower_marks: Vec<(f64, f64)> = self.prefs.cell_towers.towers().iter().filter(|t| t.places >= 2).map(|t| (t.lat, t.lon)).collect();
         sorted.sort_by(|a, b| {
             b.a.lat
                 .is_some()
@@ -1352,6 +1354,16 @@ impl App {
                                 if live {
                                     painter.text(c, egui::Align2::CENTER_CENTER, "⚠", egui::FontId::proportional(13.0), Color32::WHITE);
                                 }
+                            }
+                            // Estimated cell towers: a blue triangle where each cell's tower is reckoned to be.
+                            let blue = Color32::from_rgb(90, 160, 240);
+                            for &(lat, lon) in &tower_marks {
+                                let c = pt(lat, lon);
+                                if !painter.clip_rect().contains(c) {
+                                    continue;
+                                }
+                                let tri = vec![c + Vec2::new(0.0, -5.0), c + Vec2::new(-4.0, 3.0), c + Vec2::new(4.0, 3.0)];
+                                painter.add(egui::Shape::convex_polygon(tri, blue, Stroke::new(1.0, Color32::BLACK)));
                             }
                         }
                         if map.fisb && kind == MapKind::Aircraft {

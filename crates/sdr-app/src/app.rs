@@ -4354,6 +4354,10 @@ pub(crate) struct Prefs {
     /// integrity category is at or below this; None means the default (4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) gnss_bad_nic: Option<u8>,
+    /// Mobile cells heard at your places over your own scans, with their estimated tower positions
+    /// (`sdr_session::cell_towers`); kept on this computer, exported only when you ask.
+    #[serde(default, skip_serializing_if = "sdr_session::cell_towers::Towers::is_empty")]
+    pub(crate) cell_towers: sdr_session::cell_towers::Towers,
     /// Workbench: demodulation, decoding chain, sync and fields per group of undecoded bursts.
     pub(crate) workbench: std::collections::BTreeMap<String, crate::ui::workbench::Setup>,
     /// Payload length of old ShockBurst links for the nRF24 decoder; 0 = Enhanced ShockBurst only.
