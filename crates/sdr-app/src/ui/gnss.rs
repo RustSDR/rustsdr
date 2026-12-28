@@ -23,6 +23,8 @@ pub(crate) struct Gnss {
     pub(crate) updated: f64,
     /// Warns when the sky collapses at once — a sign of jamming.
     pub(crate) health: sdr_session::gnss_health::Health,
+    /// Mean C/N0 over recent updates — the GNSS-band noise-floor trend.
+    cn0_hist: std::collections::VecDeque<f32>,
 }
 
 impl Gnss {
@@ -35,6 +37,10 @@ impl Gnss {
         }
         if let (Some(week), Some(tow)) = (p["clock"]["gps_week"].as_f64(), p["clock"]["tow_s"].as_f64()) {
             self.health.clock(week * 604_800.0 + tow, now);
+        }
+        self.cn0_hist.push_back(mean as f32);
+        while self.cn0_hist.len() > 300 {
+            self.cn0_hist.pop_front();
         }
         self.snapshot = Some(p);
         self.updated = now;
@@ -85,6 +91,7 @@ impl App {
         if self.rig.dec.gnss.health.clock_jumped() {
             ui.label(RichText::new("⚠ Possible spoofing: the satellite clock jumped out of step with real time.").color(theme::WARN));
         }
+        cn0_trend(ui, &self.rig.dec.gnss.cn0_hist);
         let empty = Vec::new();
         let svs = snap["svs"].as_array().unwrap_or(&empty);
         ui.add_space(6.0);
@@ -194,6 +201,30 @@ fn sat_table(ui: &mut egui::Ui, svs: &[Value]) {
         });
     });
 }
+
+    /// A compact line of mean C/N0 (dB-Hz) over recent updates — the GNSS-band noise-floor trend. A
+    /// steady fall across every satellite is a jammer warming up, before any fix is lost.
+    fn cn0_trend(ui: &mut egui::Ui, hist: &std::collections::VecDeque<f32>) {
+        if hist.len() < 2 {
+            return;
+        }
+        ui.label(RichText::new("Signal strength over time (a rising noise floor pulls it down)").color(theme::TEXT_DIM));
+        let w = ui.available_width().min(360.0);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 36.0), egui::Sense::hover());
+        let p = ui.painter_at(rect);
+        let full = 55.0_f32; // dB-Hz full scale
+        let n = hist.len();
+        let x = |i: usize| rect.left() + rect.width() * i as f32 / (n - 1) as f32;
+        let y = |v: f32| rect.bottom() - rect.height() * v.clamp(0.0, full) / full;
+        let mut prev = None;
+        for (i, &v) in hist.iter().enumerate() {
+            let pt = egui::pos2(x(i), y(v));
+            if let Some(pp) = prev {
+                p.line_segment([pp, pt], Stroke::new(1.5, *theme::GOOD));
+            }
+            prev = Some(pt);
+        }
+    }
 
     /// Polar sky plot: azimuth around the circle (N at top), elevation as radius (90° centre, 0°
     /// rim). One dot per satellite with a fix-derived az/el, coloured by constellation.
