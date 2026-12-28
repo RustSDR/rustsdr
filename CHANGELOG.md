@@ -195,6 +195,12 @@ What changed for users, newest first. The git history has the detail.
   the radio tunes.
 - Keyboard (TEMPEST) tab now offers the same one-click tune targets as the Screen tab: the 12 MHz USB
   clock and the harmonics of it the radio can reach, instead of only naming the 10–18 MHz band.
+- Screen (TEMPEST) reconstruction is steadier and clearer: the blanking interval is found by scoring
+  whole candidate windows against the rest of the frame instead of the single quietest run, so a dark
+  picture still lines up; a Low-pass toggle smooths each row to lift weak video out of the noise; and
+  the help now explains that a wider radio resolves more detail and that a directional antenna with an
+  amplifier and a band-pass filter around the harmonic raises range, with a table of common modes and
+  their pixel clocks.
 - Map now has a "Clear" button at the top (beside Centre and Layers) that forgets the detected markers
   of the kind you are viewing — aircraft, ships, stations, balloons or drones — leaving your location
   and the other kinds alone; live decoding fills them in again as it hears each anew.
