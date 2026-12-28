@@ -3,12 +3,13 @@
 //! When several ships in one area do this at once it is an episode, shown on the map like the ADS-B
 //! one (the Areas machinery is shared with `gnss`).
 //!
-//! Limits: this catches the impossible jump. Ships piling onto one exact spot, circling, or sitting
-//! on land (other spoofing shapes) are not read yet, and neither is a lone glitching receiver — an
-//! area needs two ships jumping at once.
+//! Two shapes are read: the impossible jump, and a pile-up — many ships reporting the exact same
+//! point (a spoofer forcing every receiver onto one coordinate). Both open an episode shown on the
+//! map the same way. Limits: circling in place and sitting on land are not read yet, and neither is
+//! a lone glitching receiver — a jump area needs two ships at once, a pile needs five.
 
 use crate::gnss::{Areas, Episode};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Faster than this (knots) between two reports is not a real ship — the fastest ferries make ~45.
 const MAX_KN: f64 = 80.0;
@@ -18,6 +19,12 @@ const MIN_JUMP_NM: f64 = 1.0;
 const MIN_SHIPS: usize = 2;
 /// Keep at most this many ships' last positions.
 const MAX_SHIPS: usize = 50_000;
+/// A ~10 m grid cell, fine enough that distinct real vessels never share one — only spoofed ships
+/// reporting the identical coordinate do.
+const FINE_DEG: f64 = 0.0001;
+/// This many distinct ships on one ~10 m cell is a pile-up, not a dock.
+/// shortcut: a fixed cell size; a spoof that scatters the pile over tens of metres slips through.
+const PILE_SHIPS: usize = 5;
 
 /// One ship position report.
 pub struct Report {
@@ -30,13 +37,20 @@ pub struct Report {
 pub struct Spoof {
     /// MMSI → (lat, lon, time) of its last report.
     last: BTreeMap<u32, (f64, f64, f64)>,
+    /// Fine cell → the ships currently reporting that exact point, for the pile-up check.
+    pile: BTreeMap<(i64, i64), BTreeSet<u32>>,
     areas: Areas,
 }
 
 impl Default for Spoof {
     fn default() -> Self {
-        Self { last: BTreeMap::new(), areas: Areas::new(MIN_SHIPS) }
+        Self { last: BTreeMap::new(), pile: BTreeMap::new(), areas: Areas::new(MIN_SHIPS) }
     }
+}
+
+/// The ~10 m cell a position falls in.
+fn fine_cell(lat: f64, lon: f64) -> (i64, i64) {
+    ((lat / FINE_DEG).round() as i64, (lon / FINE_DEG).round() as i64)
 }
 
 /// Great-circle distance in nautical miles.
@@ -57,11 +71,29 @@ impl Spoof {
             if dt > 0.0 && nm > MIN_JUMP_NM && nm / (dt / 3600.0) > MAX_KN {
                 self.areas.flag(&r.mmsi.to_string(), r.lat, r.lon, r.now);
             }
+            // The ship left its old fine cell.
+            let old = fine_cell(plat, plon);
+            if let Some(set) = self.pile.get_mut(&old) {
+                set.remove(&r.mmsi);
+                if set.is_empty() {
+                    self.pile.remove(&old);
+                }
+            }
         }
         if self.last.len() >= MAX_SHIPS {
             self.last.clear();
+            self.pile.clear();
         }
         self.last.insert(r.mmsi, (r.lat, r.lon, r.now));
+        // Pile-up: too many distinct ships on one exact point.
+        let set = self.pile.entry(fine_cell(r.lat, r.lon)).or_default();
+        set.insert(r.mmsi);
+        if set.len() >= PILE_SHIPS {
+            let ids: Vec<u32> = set.iter().copied().collect();
+            for m in ids {
+                self.areas.flag(&m.to_string(), r.lat, r.lon, r.now);
+            }
+        }
     }
 
     pub fn tick(&mut self, now: f64) {
@@ -103,6 +135,27 @@ mod tests {
         s.tick(12.0 + 601.0);
         assert!(s.active().is_empty());
         assert_eq!(s.past().len(), 1);
+    }
+
+    #[test]
+    fn ships_piling_on_one_spot_are_an_episode() {
+        let mut s = Spoof::default();
+        // Five different ships all report the identical point: a pile-up.
+        for m in 1..=5 {
+            s.observe(&r(m, 50.0, 8.0, 0.0));
+        }
+        assert_eq!(s.active().len(), 1);
+        assert!(s.active()[0].peak >= 5);
+    }
+
+    #[test]
+    fn ships_spread_over_a_dock_are_not_a_pile() {
+        let mut s = Spoof::default();
+        // Five ships each ~30 m apart (different fine cells): a normal berth, not a pile.
+        for m in 1..=5 {
+            s.observe(&r(m, 50.0 + f64::from(m) * 0.0003, 8.0, 0.0));
+        }
+        assert!(s.active().is_empty());
     }
 
     #[test]
