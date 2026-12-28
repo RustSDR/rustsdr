@@ -14,12 +14,17 @@ const COLLAPSE: f64 = 0.4;
 const CN0_DROP_DB: f64 = 8.0;
 /// Need a real sky this many satellites strong before a collapse means anything.
 const MIN_BASE_SATS: f64 = 4.0;
+/// Faster than this between two fixes (metres a second) is not real motion but a position teleport,
+/// the clearest sign the receiver is being spoofed. ~900 m/s is past any airliner.
+const MAX_SPEED_MS: f64 = 900.0;
 
 #[derive(Default)]
 pub struct Health {
     base_sats: f64,
     base_cn0: f64,
     jammed: bool,
+    last_fix: Option<(f64, f64, f64)>,
+    teleported: bool,
 }
 
 impl Health {
@@ -40,6 +45,32 @@ impl Health {
     pub fn jammed(&self) -> bool {
         self.jammed
     }
+
+    /// Feed the receiver's own fix (degrees) at app time `now` (seconds). Returns whether the
+    /// position just jumped faster than any real vehicle could move — a spoofing sign.
+    pub fn fix(&mut self, lat: f64, lon: f64, now: f64) -> bool {
+        if let Some((plat, plon, pt)) = self.last_fix {
+            let dt = now - pt;
+            if dt > 0.0 {
+                self.teleported = haversine_m(plat, plon, lat, lon) / dt > MAX_SPEED_MS;
+            }
+        }
+        self.last_fix = Some((lat, lon, now));
+        self.teleported
+    }
+
+    pub fn teleported(&self) -> bool {
+        self.teleported
+    }
+}
+
+/// Great-circle distance in metres.
+fn haversine_m(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let r = 6_371_000.0;
+    let (p1, p2) = (lat1.to_radians(), lat2.to_radians());
+    let (dp, dl) = ((lat2 - lat1).to_radians(), (lon2 - lon1).to_radians());
+    let a = (dp / 2.0).sin().powi(2) + p1.cos() * p2.cos() * (dl / 2.0).sin().powi(2);
+    2.0 * r * a.sqrt().asin()
 }
 
 #[cfg(test)]
@@ -67,6 +98,14 @@ mod tests {
         }
         // Same satellites, but every one much weaker: the noise floor rose.
         assert!(h.update(9, 33.0));
+    }
+
+    #[test]
+    fn an_impossible_position_jump_is_flagged() {
+        let mut h = Health::default();
+        assert!(!h.fix(40.0, 10.0, 0.0), "the first fix has nothing to compare");
+        assert!(!h.fix(40.0001, 10.0001, 1.0), "about 14 m in a second is real motion");
+        assert!(h.fix(41.0, 11.0, 2.0), "about 140 km in a second is a teleport");
     }
 
     #[test]
