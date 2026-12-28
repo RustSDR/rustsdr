@@ -1068,6 +1068,26 @@ pub mod tests {
         );
     }
 
+    /// A plain EV1527 learning-code remote is always reported generically, never as some specific
+    /// device. rtl_433 has decoders (its Akhan-100F14 blind remote, its GS558 smoke detector) that
+    /// claim almost any 24-bit learning code and so cry "smoke"/"blind" at every garage fob; RustSDR
+    /// has no such loose decoder, and its device-specific OOK decoders gate on exact pulse counts
+    /// (52, 73, 82…) a 50-pulse EV1527 frame cannot meet. This locks that in: whatever ID, the
+    /// generic `ev1527` wins, so a future decoder cannot quietly start false-hitting these.
+    #[test]
+    fn a_plain_ev1527_remote_is_never_a_specific_device() {
+        // Whatever the ID, it stays one of the generic learning-code protocols (arc/pt2262/ev1527,
+        // the 50-pulse group) — never a named device. An all-0/F code is arc's by design.
+        for id in [0xA5C3E7u64, 0x000001, 0xFFFFFF, 0x13579B, 0xABCDEF] {
+            let d = dec(&chip(&bits_of(id, 24), 320));
+            assert!(
+                d.protocol == "arc" || d.protocol == "pt2262" || d.protocol == "ev1527",
+                "id {id:06X} decoded as the specific device {}",
+                d.protocol
+            );
+        }
+    }
+
     #[test]
     fn ht6p20_code() {
         let d = dec(&chip(&bits_of(0x9A3_C5B5, 28), 450));
