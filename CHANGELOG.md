@@ -308,6 +308,10 @@ What changed for users, newest first. The git history has the detail.
 - WSPR joins the golden tests: `testdata/golden.sh` fetches the WSJT-X project's WSPR sample and
   checks the decoder recovers its strong signals. The recording is downloaded on request, never
   committed, and the tests skip when it is absent.
+- The GNSS receiver has a synthetic constellation generator (ported from gps-sdr-sim): a set of
+  ephemerides and a truth position become a geometry-correct GPS L1 C/A baseband — real ranges,
+  Doppler and nav message — so a test checks the receiver acquires each satellite and fixes back to
+  the known position, no antenna needed.
 
 ## Earlier, after 0.1.0
 
