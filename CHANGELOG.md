@@ -90,6 +90,9 @@ What changed for users, newest first. The git history has the detail.
   (Decryption keys › M17 signatures) and shows "signed by X, valid" or "invalid"; without a key it
   only shows as signed. ECDSA (secp256r1) over the stream, per M17 specification 2.1.0. Desktop
   only — the browser build shows a stream as signed but cannot run the check.
+- Tyre sensors grouped into vehicles: on the 433/868 MHz device list, TPMS tyre-pressure sensors
+  heard together again and again are grouped as one vehicle. This session only — the IDs are the
+  session's codes, so a vehicle cannot be followed from one session to the next.
 - Time signals: JJY (Japan, 40 and 60 kHz) joins the longwave clock decoder beside DCF77, MSF, TDF
   and WWVB; it reads JJY's reversed keying (carrier full at the start of each second) and reports
   Japan Standard Time.
