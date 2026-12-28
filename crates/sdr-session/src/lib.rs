@@ -7,6 +7,7 @@ pub mod converter;
 mod engine;
 pub mod followers;
 pub mod fpv;
+pub mod gnss;
 pub mod history;
 pub mod hunt;
 pub mod offline;

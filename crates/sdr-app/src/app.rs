@@ -470,6 +470,8 @@ pub struct App {
     pub(crate) heat: crate::ui::aircraft::Heat,
     /// FIS-B weather radar blocks and airspace shapes, for the Map.
     pub(crate) fisb_map: crate::ui::aircraft::FisbMap,
+    /// Possible GNSS interference, from aircraft reporting a degraded position; shown on the Map.
+    pub(crate) gnss: sdr_session::gnss::Interference,
     pub(crate) schedule: crate::ui::schedule::Schedule,
     pub(crate) flow: crate::ui::flow::FlowView,
     pub(crate) workbench: crate::ui::workbench::Workbench,
@@ -717,6 +719,7 @@ impl App {
             mapdata: Default::default(),
             heat: Default::default(),
             fisb_map: Default::default(),
+            gnss: Default::default(),
             flow: Default::default(),
             workbench: Default::default(),
             schedule: Default::default(),

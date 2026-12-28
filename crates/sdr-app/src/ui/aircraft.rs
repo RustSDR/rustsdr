@@ -513,14 +513,19 @@ impl App {
                 seen: now,
                 trail: Vec::new(),
             });
-        if let (Some(lat), Some(lon)) = (a.lat, a.lon)
-            && p.trail.last() != Some(&(lat, lon))
-        {
-            p.trail.push((lat, lon));
-            self.heat.add(lat, lon);
-            if p.trail.len() > 200 {
-                p.trail.remove(0);
+        if let (Some(lat), Some(lon)) = (a.lat, a.lon) {
+            if p.trail.last() != Some(&(lat, lon)) {
+                p.trail.push((lat, lon));
+                self.heat.add(lat, lon);
+                if p.trail.len() > 200 {
+                    p.trail.remove(0);
+                }
             }
+            // A low navigation integrity category (NIC) is a degraded GNSS fix: feed the interference map.
+            if let Some(nic) = a.nic {
+                self.gnss.observe(&sdr_session::gnss::Report { icao: a.icao.clone(), lat, lon, nic, now });
+            }
+            self.gnss.tick(now);
         }
         p.a = a;
         p.seen = now;
@@ -744,6 +749,7 @@ impl App {
         let acars = acars_only(self.rig.dec.log.iter().chain(self.rigs.iter().flatten().flat_map(|r| r.dec.log.iter())), &known);
         let heat = &self.heat;
         let fisb = &self.fisb_map;
+        let gnss = &self.gnss;
         sorted.sort_by(|a, b| {
             b.a.lat
                 .is_some()
@@ -814,7 +820,11 @@ impl App {
         // What is on this map, then on the right your location and the layers that fit it.
         let has_layers = kind == MapKind::Aircraft || (kind == MapKind::Stations && heard_n > 0);
         let what = match kind {
-            MapKind::Aircraft if !planes.is_empty() => format!("{} aircraft · {} on the map · {} messages", planes.len(), located.len(), stats_msgs),
+            MapKind::Aircraft if !planes.is_empty() => {
+                let gi = gnss.active().len();
+                let note = if gi > 0 { format!(" · ⚠ {gi} possible GNSS interference") } else { String::new() };
+                format!("{} aircraft · {} on the map · {} messages{note}", planes.len(), located.len(), stats_msgs)
+            }
             MapKind::Satellites => "The selected satellite: where it is now (white), its path (pink) and the area that can hear it (green).".to_string(),
             _ if !listed.is_empty() => format!("{} on the map", listed.len()),
             _ => String::new(),
@@ -1289,6 +1299,23 @@ impl App {
                                 let r = egui::Rect::from_two_pos(pt(sw.0, sw.1), pt(ne.0, ne.1));
                                 if painter.clip_rect().intersects(r) {
                                     painter.rect_filled(r, 0.0, theme::colormap(0.35 + 0.65 * w).gamma_multiply(0.5));
+                                }
+                            }
+                        }
+                        if kind == MapKind::Aircraft {
+                            // Possible GNSS interference: areas where several aircraft reported a
+                            // degraded position at once. Bright is ongoing, faded has ended.
+                            let active = gnss.active();
+                            for (ep, live) in active.iter().map(|e| (e, true)).chain(gnss.past().iter().map(|e| (e, false))) {
+                                let c = pt(ep.lat, ep.lon);
+                                if !painter.clip_rect().contains(c) {
+                                    continue;
+                                }
+                                let col = Color32::from_rgb(235, 70, 40);
+                                let col = if live { col } else { col.gamma_multiply(0.4) };
+                                painter.circle(c, 7.0 + 2.0 * ep.peak.min(8) as f32, col.gamma_multiply(0.3), Stroke::new(1.5, col));
+                                if live {
+                                    painter.text(c, egui::Align2::CENTER_CENTER, "⚠", egui::FontId::proportional(13.0), Color32::WHITE);
                                 }
                             }
                         }
