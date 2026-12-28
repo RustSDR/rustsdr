@@ -86,6 +86,10 @@ What changed for users, newest first. The git history has the detail.
   a 📞 beside any number written in international form (`+` or `00`), showing it in E.164 and a
   grouped national form with its country, offline. The number tells only its country and how it
   groups, never where the phone is.
+- M17 stream signatures: a signed M17 voice stream is checked against public keys you add
+  (Decryption keys › M17 signatures) and shows "signed by X, valid" or "invalid"; without a key it
+  only shows as signed. ECDSA (secp256r1) over the stream, per M17 specification 2.1.0. Desktop
+  only — the browser build shows a stream as signed but cannot run the check.
 - Time signals: JJY (Japan, 40 and 60 kHz) joins the longwave clock decoder beside DCF77, MSF, TDF
   and WWVB; it reads JJY's reversed keying (carrier full at the start of each second) and reports
   Japan Standard Time.
