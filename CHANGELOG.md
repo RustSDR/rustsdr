@@ -93,6 +93,12 @@ What changed for users, newest first. The git history has the detail.
 - Tyre sensors grouped into vehicles: on the 433/868 MHz device list, TPMS tyre-pressure sensors
   heard together again and again are grouped as one vehicle. This session only — the IDs are the
   session's codes, so a vehicle cannot be followed from one session to the next.
+- Follower warning (opt-in, off by default): turn on "Watch for followers" on the 433/868 MHz
+  device list and RustSDR keeps a record of which tyre sensors are heard at your places (your
+  location rounded to about a kilometre) and warns when the same sensor turns up at several of
+  them. Only then are tyre-sensor codes kept stable across sessions (hashed with a salt on your
+  computer); off, a code is new every run. Sightings are kept for a number of days you set and
+  never leave your computer.
 - Time signals: JJY (Japan, 40 and 60 kHz) joins the longwave clock decoder beside DCF77, MSF, TDF
   and WWVB; it reads JJY's reversed keying (carrier full at the start of each second) and reports
   Japan Standard Time.
