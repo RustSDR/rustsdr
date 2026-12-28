@@ -33,6 +33,9 @@ impl Gnss {
         if let (Some(lat), Some(lon)) = (p["fix"]["lat"].as_f64(), p["fix"]["lon"].as_f64()) {
             self.health.fix(lat, lon, now);
         }
+        if let (Some(week), Some(tow)) = (p["clock"]["gps_week"].as_f64(), p["clock"]["tow_s"].as_f64()) {
+            self.health.clock(week * 604_800.0 + tow, now);
+        }
         self.snapshot = Some(p);
         self.updated = now;
     }
@@ -78,6 +81,9 @@ impl App {
         }
         if self.rig.dec.gnss.health.teleported() {
             ui.label(RichText::new("⚠ Possible spoofing: the position jumped impossibly far between fixes.").color(theme::WARN));
+        }
+        if self.rig.dec.gnss.health.clock_jumped() {
+            ui.label(RichText::new("⚠ Possible spoofing: the satellite clock jumped out of step with real time.").color(theme::WARN));
         }
         let empty = Vec::new();
         let svs = snap["svs"].as_array().unwrap_or(&empty);

@@ -17,6 +17,9 @@ const MIN_BASE_SATS: f64 = 4.0;
 /// Faster than this between two fixes (metres a second) is not real motion but a position teleport,
 /// the clearest sign the receiver is being spoofed. ~900 m/s is past any airliner.
 const MAX_SPEED_MS: f64 = 900.0;
+/// The satellite clock and real time should advance together; a gap this wide between two updates
+/// (seconds) is a discontinuity, another spoofing sign. Two seconds is far past normal jitter.
+const CLOCK_JUMP_S: f64 = 2.0;
 
 #[derive(Default)]
 pub struct Health {
@@ -25,6 +28,8 @@ pub struct Health {
     jammed: bool,
     last_fix: Option<(f64, f64, f64)>,
     teleported: bool,
+    last_clock: Option<(f64, f64)>,
+    clock_jumped: bool,
 }
 
 impl Health {
@@ -61,6 +66,23 @@ impl Health {
 
     pub fn teleported(&self) -> bool {
         self.teleported
+    }
+
+    /// Feed the GNSS clock as full GPS seconds (week × 604800 + time-of-week) at app time `now`.
+    /// Returns whether the clock jumped — advanced by far more or less than the real time elapsed.
+    pub fn clock(&mut self, gps_seconds: f64, now: f64) -> bool {
+        if let Some((pg, pn)) = self.last_clock {
+            let dwall = now - pn;
+            if dwall > 0.0 {
+                self.clock_jumped = ((gps_seconds - pg) - dwall).abs() > CLOCK_JUMP_S;
+            }
+        }
+        self.last_clock = Some((gps_seconds, now));
+        self.clock_jumped
+    }
+
+    pub fn clock_jumped(&self) -> bool {
+        self.clock_jumped
     }
 }
 
@@ -106,6 +128,14 @@ mod tests {
         assert!(!h.fix(40.0, 10.0, 0.0), "the first fix has nothing to compare");
         assert!(!h.fix(40.0001, 10.0001, 1.0), "about 14 m in a second is real motion");
         assert!(h.fix(41.0, 11.0, 2.0), "about 140 km in a second is a teleport");
+    }
+
+    #[test]
+    fn a_clock_discontinuity_is_flagged() {
+        let mut h = Health::default();
+        assert!(!h.clock(604_800.0, 0.0), "the first clock has nothing to compare");
+        assert!(!h.clock(604_801.0, 1.0), "one GPS second in one real second is fine");
+        assert!(h.clock(605_000.0, 2.0), "199 GPS seconds in one real second is a jump");
     }
 
     #[test]
