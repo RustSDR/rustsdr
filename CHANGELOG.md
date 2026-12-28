@@ -46,6 +46,10 @@ What changed for users, newest first. The git history has the detail.
   (ADS-B catches a position that is still sent but degraded; it does not yet read accuracy (NACp) or
   the GNSS-versus-barometric height drift, and the ship side does not yet catch ships piling onto one
   spot or circling.)
+- "What is this signal?" now recognises a swept-chirp jammer — a tone sweeping tens of MHz many
+  times a second, the cheap kind sold to block GPS — and says how wide and how fast it sweeps, with
+  a louder warning when it sits on a GNSS band (around 1575, 1227 or 1176 MHz). Point the analyser at
+  the band to check.
 - "What is this signal?" now adds a one-line data-or-speech hint for an SSB signal, read from the
   close-up spectrum: a flat-topped, steep-edged block is a data modem; one tone at a time is
   FSK/MFSK; several tones at once are multicarrier (with the spacing when it is regular); a lone
