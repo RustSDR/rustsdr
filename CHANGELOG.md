@@ -197,7 +197,7 @@ What changed for users, newest first. The git history has the detail.
   clock and the harmonics of it the radio can reach, instead of only naming the 10–18 MHz band.
 - Screen (TEMPEST) reconstruction is steadier and clearer: the blanking interval is found by scoring
   whole candidate windows against the rest of the frame instead of the single quietest run, so a dark
-  picture still lines up; a Low-pass toggle smooths each row to lift weak video out of the noise; and
+  picture still lines up; an adjustable Low-pass smooths each row to lift weak video out of the noise; and
   the help now explains that a wider radio resolves more detail and that a directional antenna with an
   amplifier and a band-pass filter around the harmonic raises range, with a table of common modes and
   their pixel clocks.
