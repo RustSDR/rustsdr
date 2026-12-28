@@ -36,6 +36,12 @@ What changed for users, newest first. The git history has the detail.
   there is nothing to stop.
 
 ### Analysis
+- GNSS interference map: aircraft flying through a jammed or spoofed area report a degraded position
+  (a low navigation integrity category), so when several aircraft in one area report one at once the
+  Map marks that area with a red ⚠ and the aircraft list header says how many such areas are live.
+  Each area is an episode with a start and an end; ended ones fade. Built only from ADS-B you already
+  decode. (It catches a position that is still sent but degraded; it does not yet read accuracy
+  (NACp), the GNSS-versus-barometric height drift, or AIS ships.)
 - "What is this signal?" now adds a one-line data-or-speech hint for an SSB signal, read from the
   close-up spectrum: a flat-topped, steep-edged block is a data modem; one tone at a time is
   FSK/MFSK; several tones at once are multicarrier (with the spacing when it is regular); a lone
