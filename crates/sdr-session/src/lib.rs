@@ -7,6 +7,7 @@ pub mod converter;
 mod engine;
 pub mod ais_spoof;
 pub mod cell_towers;
+pub mod cell_track;
 pub mod followers;
 pub mod fpv;
 pub mod gnss;

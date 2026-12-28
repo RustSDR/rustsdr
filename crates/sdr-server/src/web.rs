@@ -65,6 +65,11 @@ pub struct WebArgs {
     /// browser fetches them from there. None by default: the map is a plain grid.
     #[arg(long, value_name = "URL", value_parser = tile_url)]
     pub map_tiles: Option<String>,
+    /// A downloaded cell export (OpenCelliD CSV) to place a GSM tracker's pings. Enables
+    /// POST /api/ping (your tracker reports its serving cell) and GET /api/track.gpx. The export is
+    /// yours to download; it is never bundled.
+    #[arg(long, value_name = "FILE")]
+    pub cells: Option<std::path::PathBuf>,
 }
 
 /// A slippy-map tile URL template: http(s), with {z}, {x} and {y}, and nothing that could break out of a URL.
@@ -129,6 +134,14 @@ struct App {
     channels: Option<Arc<std::path::Path>>,
     edit_channels: bool,
     map_tiles: Option<Arc<str>>,
+    /// GSM tracker: the downloaded cell export and the track built from pings (when --cells is given).
+    tracker: Option<Arc<Tracker>>,
+}
+
+/// A GSM tracker's cell export and the path built from its reported serving cells.
+struct Tracker {
+    cells: sdr_session::cell_track::Cells,
+    track: Mutex<sdr_session::cell_track::Track>,
 }
 
 pub async fn serve(src: SourceArgs, radio: RadioArgs, interop: InteropArgs, args: WebArgs, stop: Arc<AtomicBool>) -> Result<(), String> {
@@ -179,7 +192,16 @@ pub async fn serve(src: SourceArgs, radio: RadioArgs, interop: InteropArgs, args
     engine.set_audio(interop.with_udp(Box::new(|_| {}))?);
     spawn_engine(engine, cmd_rx, out.clone(), iq.clone(), snapshot.clone(), tick, stop.clone());
 
-    let app = App { commands: Arc::new(Mutex::new(cmd_tx)), out, iq, snapshot, token: token.clone().map(Into::into), read_only: args.read_only, channels: args.presets.map(Into::into), edit_channels: args.edit_presets, map_tiles: args.map_tiles.map(Into::into) };
+    let tracker = match &args.cells {
+        Some(path) => {
+            let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read cell export {}: {e}", path.display()))?;
+            let cells = sdr_session::cell_track::Cells::load_csv(&text);
+            eprintln!("GSM tracker on: {} cells loaded from {}; POST /api/ping, GET /api/track.gpx", cells.len(), path.display());
+            Some(Arc::new(Tracker { cells, track: Mutex::new(Default::default()) }))
+        }
+        None => None,
+    };
+    let app = App { commands: Arc::new(Mutex::new(cmd_tx)), out, iq, snapshot, token: token.clone().map(Into::into), read_only: args.read_only, channels: args.presets.map(Into::into), edit_channels: args.edit_presets, map_tiles: args.map_tiles.map(Into::into), tracker };
     let listener = tokio::net::TcpListener::bind(args.listen).await.map_err(|e| format!("cannot listen on {}: {e}", args.listen))?;
     let host = if args.listen.ip().is_unspecified() { "<this-machine>".to_string() } else { args.listen.ip().to_string() };
     let query = token.as_ref().map(|t| format!("/?token={t}")).unwrap_or_default();
@@ -220,6 +242,8 @@ fn router(app: App) -> Router {
         .route("/api/openapi.json", get(openapi))
         .route("/api/docs", get(api_page))
         .route("/channels", get(get_channels).put(put_channels))
+        .route("/api/ping", post(ping))
+        .route("/api/track.gpx", get(track_gpx))
         .with_state(app)
 }
 
@@ -567,6 +591,56 @@ async fn command(State(app): State<App>, Query(q): Query<HashMap<String, String>
     StatusCode::NO_CONTENT.into_response()
 }
 
+/// One report from a GSM tracker: its serving cell and, optionally, signal (dBm) and battery (%).
+#[derive(serde::Deserialize)]
+struct Ping {
+    mcc: u16,
+    mnc: u16,
+    lac: u32,
+    cid: u64,
+    signal: Option<i64>,
+    battery: Option<f64>,
+}
+
+fn now_secs() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+/// A GSM tracker reports its serving cell; the cell becomes a position from the loaded export and a
+/// track point is kept. 204 when placed, 200 when the cell is not in the export, 404 when no export
+/// was loaded (`--cells`).
+async fn ping(State(app): State<App>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap, body: String) -> Response {
+    if !authorized(&app, &q, &headers) {
+        return denied();
+    }
+    let Some(tr) = &app.tracker else {
+        return (StatusCode::NOT_FOUND, "tracker off: start the web server with --cells <export.csv>").into_response();
+    };
+    let p: Ping = match serde_json::from_str(&body) {
+        Ok(p) => p,
+        Err(e) => return (StatusCode::BAD_REQUEST, format!("not a ping: {e}")).into_response(),
+    };
+    match tr.cells.at(p.mcc, p.mnc, p.lac, p.cid) {
+        Some((lat, lon)) => {
+            tr.track.lock().unwrap().push(sdr_session::cell_track::Point { lat, lon, t: now_secs(), signal: p.signal, battery: p.battery });
+            StatusCode::NO_CONTENT.into_response()
+        }
+        None => (StatusCode::OK, "cell not in the export").into_response(),
+    }
+}
+
+/// The tracker's path so far as a GPX file.
+async fn track_gpx(State(app): State<App>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> Response {
+    if !authorized(&app, &q, &headers) {
+        return denied();
+    }
+    let Some(tr) = &app.tracker else {
+        return (StatusCode::NOT_FOUND, "tracker off: start the web server with --cells <export.csv>").into_response();
+    };
+    let gpx = tr.track.lock().unwrap().gpx();
+    ([(header::CONTENT_TYPE, "application/gpx+xml")], gpx).into_response()
+}
+
 /// Built-in presets plus the operator's `--presets` list, for the browser's preset picker.
 async fn get_channels(State(app): State<App>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> Response {
     if !authorized(&app, &q, &headers) {
@@ -672,7 +746,7 @@ mod tests {
 
     fn app(token: Option<&str>, read_only: bool) -> App {
         let (tx, _rx) = mpsc::channel();
-        App { commands: Arc::new(Mutex::new(tx)), out: broadcast::channel(4).0, iq: broadcast::channel(4).0, snapshot: Default::default(), token: token.map(Into::into), read_only, channels: None, edit_channels: false, map_tiles: None }
+        App { commands: Arc::new(Mutex::new(tx)), out: broadcast::channel(4).0, iq: broadcast::channel(4).0, snapshot: Default::default(), token: token.map(Into::into), read_only, channels: None, edit_channels: false, map_tiles: None, tracker: None }
     }
 
     async fn body(r: Response) -> (StatusCode, String) {
@@ -822,6 +896,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn the_tracker_places_a_ping_and_serves_gpx() {
+        let csv = "LTE,238,1,3841,19088743,0,12.5,55.7,1000\n";
+        let mut a = app(Some("secret"), false);
+        a.tracker = Some(Arc::new(Tracker { cells: sdr_session::cell_track::Cells::load_csv(csv), track: Mutex::new(Default::default()) }));
+        let known = r#"{"mcc":238,"mnc":1,"lac":3841,"cid":19088743,"signal":-91,"battery":80}"#;
+        // Without the token it is refused.
+        assert_eq!(call(&a, "POST", "/api/ping", None, known).await.0, StatusCode::UNAUTHORIZED);
+        // A known cell is placed; an unknown one is accepted but not placed.
+        assert_eq!(call(&a, "POST", "/api/ping", Some("secret"), known).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(call(&a, "POST", "/api/ping", Some("secret"), r#"{"mcc":238,"mnc":1,"lac":3841,"cid":1}"#).await.0, StatusCode::OK);
+        // The GPX carries the one placed point.
+        let (code, body) = call(&a, "GET", "/api/track.gpx", Some("secret"), "").await;
+        assert_eq!(code, StatusCode::OK);
+        assert!(body.contains("lat=\"55.700000\" lon=\"12.500000\""), "{body}");
+        // With no export loaded the endpoint is off.
+        assert_eq!(call(&app(Some("secret"), false), "POST", "/api/ping", Some("secret"), known).await.0, StatusCode::NOT_FOUND);
     }
 
     /// A real server on a free local port: plain, or HTTPS with `tls`.
