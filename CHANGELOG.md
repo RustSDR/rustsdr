@@ -82,6 +82,10 @@ What changed for users, newest first. The git history has the detail.
 
 ### Decoders improved- AM broadcast: C-QUAM AM stereo decoding (automatic, on the 25 Hz pilot, mono otherwise) beside
   the synchronous detector, and selectable AM de-emphasis (75 or 50 µs, off by default so airband and shortwave AM are unchanged).
+- Phone numbers in messages: pager, ACARS, HFDL and trunked-radio (TETRA, DMR/P25) text now marks
+  a 📞 beside any number written in international form (`+` or `00`), showing it in E.164 and a
+  grouped national form with its country, offline. The number tells only its country and how it
+  groups, never where the phone is.
 - Time signals: JJY (Japan, 40 and 60 kHz) joins the longwave clock decoder beside DCF77, MSF, TDF
   and WWVB; it reads JJY's reversed keying (carrier full at the start of each second) and reports
   Japan Standard Time.

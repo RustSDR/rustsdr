@@ -236,7 +236,7 @@ Read: the M17 Project's posts on TCP/IP over the air with LinHT and on FART's re
 - [ ] FART monitor: several IP datagrams per burst and burst priority (LinHT write-up, ideas only): decode every IP datagram carried in one PHY burst, not one per burst, and label the bursts the sender marked interactive. S.
 
 ### From PhoneInfoga (GPL-3.0) and NetMonster (closed)
-- [ ] Phone numbers in decoded text (pager, SMS over trunked radio, ACARS): recognised and shown in national and E.164 form with country and line type, offline; on request per number, PhoneInfoga-style checks: carrier and line type with the user's own number-verification key, OVH's VoIP ranges, and search links generated for the user to open (not fetched). S. The view says plainly that a number gives only its country, the region it was allocated to, the original carrier and the line type, never where the phone is.
+- [ ] Phone numbers found in decoded text: the on-request per-number checks (the offline recognition, national and E.164 form with country, is done). PhoneInfoga-style: carrier and line type with the user's own number-verification key, OVH's VoIP ranges, and search links generated for the user to open (not fetched). S. The view says plainly that a number gives only its country, the region it was allocated to, the original carrier and the line type, never where the phone is.
 - [ ] Cell map from RustSDR's own cell scans (NetMonster-like): cells by PCI, ARFCN and cell ID with levels, tower positions estimated from measurements at several places (nodes, a moving receiver), and cell lists imported and exported (CSV; NetMonster's `.ntm` if its format is published). M.
 
 ### Passive radar: more illuminators, cleaner references, fusion and scoring
