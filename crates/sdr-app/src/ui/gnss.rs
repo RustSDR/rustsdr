@@ -21,10 +21,15 @@ pub(crate) struct Gnss {
     /// Latest `gnss` snapshot event, and when it arrived (app time).
     pub(crate) snapshot: Option<Value>,
     pub(crate) updated: f64,
+    /// Warns when the sky collapses at once — a sign of jamming.
+    pub(crate) health: sdr_session::gnss_health::Health,
 }
 
 impl Gnss {
     pub(crate) fn on_event(&mut self, p: Value, now: f64) {
+        let cn0: Vec<f64> = p["svs"].as_array().into_iter().flatten().filter_map(|s| s["cn0"].as_f64()).filter(|c| *c > 0.0).collect();
+        let mean = if cn0.is_empty() { 0.0 } else { cn0.iter().sum::<f64>() / cn0.len() as f64 };
+        self.health.update(cn0.len(), mean);
         self.snapshot = Some(p);
         self.updated = now;
     }
@@ -65,6 +70,9 @@ impl App {
             super::decoders::waiting(ui, "Listening… satellites appear within a few seconds with an active L-band antenna (bias tee on). The demo radio has a set of satellites here.");
             return;
         };
+        if self.rig.dec.gnss.health.jammed() {
+            ui.label(RichText::new("⚠ Possible jamming: the signal from the satellites dropped sharply all at once.").color(theme::WARN));
+        }
         let empty = Vec::new();
         let svs = snap["svs"].as_array().unwrap_or(&empty);
         ui.add_space(6.0);

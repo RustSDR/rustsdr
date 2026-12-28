@@ -10,6 +10,7 @@ pub mod cell_towers;
 pub mod followers;
 pub mod fpv;
 pub mod gnss;
+pub mod gnss_health;
 pub mod history;
 pub mod rogue_cell;
 pub mod hunt;

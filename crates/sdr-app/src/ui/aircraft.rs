@@ -521,10 +521,10 @@ impl App {
                     p.trail.remove(0);
                 }
             }
-            // A low navigation integrity category (NIC) is a degraded GNSS fix: feed the interference map.
+            // A low integrity (NIC) or accuracy (NACp) is a degraded GNSS fix: feed the interference map.
             self.gnss.set_threshold(self.prefs.gnss_bad_nic.unwrap_or(4));
-            if let Some(nic) = a.nic {
-                self.gnss.observe(&sdr_session::gnss::Report { icao: a.icao.clone(), lat, lon, nic, now });
+            if a.nic.is_some() || a.nac_p.is_some() {
+                self.gnss.observe(&sdr_session::gnss::Report { icao: a.icao.clone(), lat, lon, nic: a.nic.unwrap_or(15), nacp: a.nac_p, now });
             }
             self.gnss.tick(now);
         }

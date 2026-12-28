@@ -21,12 +21,14 @@ const MAX_PAST: usize = 200;
 /// Keep at most this many live cells (drops the whole map if a bad feed floods it).
 const MAX_CELLS: usize = 20_000;
 
-/// One aircraft's position-quality reading.
+/// One aircraft's position-quality reading. A low integrity (NIC) or a low accuracy (NACp) both
+/// mean a degraded GNSS fix.
 pub struct Report {
     pub icao: String,
     pub lat: f64,
     pub lon: f64,
     pub nic: u8,
+    pub nacp: Option<u8>,
     pub now: f64,
 }
 
@@ -138,9 +140,10 @@ impl Interference {
         self.bad_nic = bad_nic;
     }
 
-    /// Feed one aircraft position-quality reading. Only degraded ones matter.
+    /// Feed one aircraft position-quality reading. Only degraded ones matter — a low integrity (NIC)
+    /// or a low accuracy (NACp).
     pub fn observe(&mut self, r: &Report) {
-        if r.nic <= self.bad_nic {
+        if r.nic <= self.bad_nic || r.nacp.is_some_and(|n| n <= self.bad_nic) {
             self.areas.flag(&r.icao, r.lat, r.lon, r.now);
         }
     }
@@ -163,7 +166,7 @@ mod tests {
     use super::*;
 
     fn r(icao: &str, lat: f64, lon: f64, nic: u8, now: f64) -> Report {
-        Report { icao: icao.into(), lat, lon, nic, now }
+        Report { icao: icao.into(), lat, lon, nic, nacp: None, now }
     }
 
     #[test]
@@ -188,6 +191,16 @@ mod tests {
         assert!(gi.active().is_empty());
         assert_eq!(gi.past().len(), 1);
         assert_eq!(gi.past()[0].peak, 4);
+    }
+
+    #[test]
+    fn a_low_nacp_also_counts_as_degraded() {
+        let mut gi = Interference::default();
+        // Good integrity but poor accuracy (NACp) still flags.
+        for (i, icao) in ["A", "B", "C"].iter().enumerate() {
+            gi.observe(&Report { icao: (*icao).into(), lat: 50.1, lon: 8.1, nic: 9, nacp: Some(1), now: i as f64 });
+        }
+        assert_eq!(gi.active().len(), 1);
     }
 
     #[test]
