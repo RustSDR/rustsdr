@@ -522,6 +522,7 @@ impl App {
                 }
             }
             // A low navigation integrity category (NIC) is a degraded GNSS fix: feed the interference map.
+            self.gnss.set_threshold(self.prefs.gnss_bad_nic.unwrap_or(4));
             if let Some(nic) = a.nic {
                 self.gnss.observe(&sdr_session::gnss::Report { icao: a.icao.clone(), lat, lon, nic, now });
             }
@@ -853,6 +854,13 @@ impl App {
                                             fisb.shapes.len()
                                         ));
                                     }
+                                    ui.horizontal(|ui| {
+                                        let mut nic = self.prefs.gnss_bad_nic.unwrap_or(4);
+                                        ui.label("GNSS interference below NIC").on_hover_text("An aircraft's position counts as degraded when its navigation integrity category (NIC) is at or below this. Higher flags more; the map marks an area in red where several aircraft are degraded at once. Red ⚠ is ongoing, faded has ended.");
+                                        if ui.add(egui::DragValue::new(&mut nic).range(0..=10)).changed() {
+                                            self.prefs.gnss_bad_nic = Some(nic);
+                                        }
+                                    });
                                 }
                                 if kind == MapKind::Stations && heard_n > 0 {
                                     ui.horizontal(|ui| {

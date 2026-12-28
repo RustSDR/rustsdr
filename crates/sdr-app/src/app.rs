@@ -4350,6 +4350,10 @@ pub(crate) struct Prefs {
     pub(crate) tpms_salt: String,
     /// Tyre sensors heard at the user's places over time, for the follower warning.
     pub(crate) followers: sdr_session::followers::Followers,
+    /// Flag an aircraft's position as degraded (for the GNSS interference map) when its navigation
+    /// integrity category is at or below this; None means the default (4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) gnss_bad_nic: Option<u8>,
     /// Workbench: demodulation, decoding chain, sync and fields per group of undecoded bursts.
     pub(crate) workbench: std::collections::BTreeMap<String, crate::ui::workbench::Setup>,
     /// Payload length of old ShockBurst links for the nRF24 decoder; 0 = Enhanced ShockBurst only.
