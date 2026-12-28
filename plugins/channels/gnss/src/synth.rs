@@ -105,11 +105,163 @@ pub fn scene(fs: f64) -> Vec<Complex32> {
     buf
 }
 
+const L1_HZ: f64 = 1_575_420_000.0;
+const OMEGA_E: f64 = 7.2921151467e-5; // Earth rotation rate, rad/s (matches pvt)
+
+/// One satellite's observables at a reception instant: what the generator puts on air and what a
+/// receiver measures. `pseudorange` is the Sagnac-corrected geometric range (m); `code_phase` is
+/// the signal travel time (s), whose sub-millisecond part sets the C/A code delay.
+#[derive(Clone, Copy, Debug)]
+pub struct Observable {
+    pub prn: u8,
+    pub pseudorange: f64,
+    pub doppler: f64,
+    pub code_phase: f64,
+    pub elevation: f64,
+}
+
+/// Geometric range (m, with Earth-rotation/Sagnac correction) and the satellite's ECEF position at
+/// transmit time, for a signal arriving at receiver `rx` at GPS second-of-week `t_rx`. Solves the
+/// light-time by iteration (three passes converge to millimetres).
+fn geo_range(e: &crate::nav::Ephemeris, rx: [f64; 3], t_rx: f64) -> (f64, [f64; 3]) {
+    let mut t_tx = t_rx;
+    let (mut rho, mut rot) = (0.0, [0.0; 3]);
+    for _ in 0..3 {
+        let p = crate::pvt::sv_state(e, t_tx).pos;
+        let th = OMEGA_E * (t_rx - t_tx);
+        let (s, c) = th.sin_cos();
+        rot = [c * p[0] + s * p[1], -s * p[0] + c * p[1], p[2]];
+        let d = [rot[0] - rx[0], rot[1] - rx[1], rot[2] - rx[2]];
+        rho = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        t_tx = t_rx - rho / crate::pvt::C;
+    }
+    (rho, rot)
+}
+
+/// The observables for each GPS ephemeris seen from ECEF `rx` at GPS second-of-week `t_rx`,
+/// satellites below `mask_deg` elevation dropped. Doppler is the range rate projected on the
+/// line of sight (a 0.5 s finite difference); the satellite clock's sub-chip effect on the code
+/// phase is not modelled. shortcut: geometry only — no ionosphere or troposphere delay; add them
+/// here (and to the solver's expectations) before comparing against an off-air capture.
+pub fn observe(ephs: &[crate::nav::Ephemeris], rx: [f64; 3], t_rx: f64, mask_deg: f64) -> Vec<Observable> {
+    ephs.iter()
+        .filter_map(|e| {
+            let (rho, sv) = geo_range(e, rx, t_rx);
+            let (_, el) = crate::pvt::az_el(&rx, &sv);
+            if el < mask_deg {
+                return None;
+            }
+            let (rho1, _) = geo_range(e, rx, t_rx + 0.5);
+            Some(Observable {
+                prn: e.prn,
+                pseudorange: rho,
+                doppler: -L1_HZ / crate::pvt::C * (rho1 - rho) / 0.5,
+                code_phase: rho / crate::pvt::C,
+                elevation: el,
+            })
+        })
+        .collect()
+}
+
+/// A physically-correct GPS L1 C/A baseband (centred on L1, so each carrier is pure Doppler) for
+/// `ephs` seen from ECEF `rx` at GPS time (`week`, `t_rx` seconds of week): every visible
+/// satellite's C/A code at its own code delay and Doppler, data-modulated by the LNAV frame built
+/// from its ephemeris, summed, then complex noise of standard deviation `noise`. `periods` C/A
+/// periods (1 ms each) long. Feed it to the channel to get a fix that should match `rx`.
+/// shortcut: the nav-bit edges are not aligned to each satellite's true transmit time, so a decoded
+/// TOW is good to ~1 ms; align them (and model the satellite clock in the code phase) for metre-true
+/// timing.
+pub fn constellation(ephs: &[crate::nav::Ephemeris], rx: [f64; 3], week: u32, t_rx: f64, fs: f64, periods: usize, noise: f32) -> Vec<Complex32> {
+    let spp = (fs * 0.001).round() as usize;
+    let mut buf = vec![Complex32::default(); periods * spp];
+    for o in observe(ephs, rx, t_rx, 5.0) {
+        let Some(e) = ephs.iter().find(|e| e.prn == o.prn) else { continue };
+        let code = crate::code::ca_code(o.prn);
+        let phase = ((o.code_phase.rem_euclid(0.001) * fs).round() as usize) % spp;
+        let frame = crate::nav::build_frame(week, (t_rx / 6.0) as u32, e);
+        let nav: Vec<i8> = frame.iter().map(|&b| if b == 0 { 1 } else { -1 }).collect();
+        let s = signal(&code, fs, periods, phase, o.doppler, 1.0, &nav, 0.0, o.prn as u64 + 1);
+        for (b, v) in buf.iter_mut().zip(&s) {
+            *b += *v;
+        }
+    }
+    if noise > 0.0 {
+        let mut rng = Noise(0x6e55 ^ (t_rx as u64).wrapping_mul(2654435761));
+        for b in &mut buf {
+            *b += Complex32::new(rng.next() * noise, rng.next() * noise);
+        }
+    }
+    buf
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::acquire::acquire;
     use crate::code::ca_code;
+    use crate::pvt::{geodetic_to_ecef, solve};
+
+    /// A spread of near-circular GPS ephemerides (varied RAAN and mean anomaly) at epoch `toe`,
+    /// enough of them that several are always above the horizon.
+    fn constellation_ephemerides(toe: f64) -> Vec<crate::nav::Ephemeris> {
+        (1..=12u8)
+            .map(|prn| crate::nav::Ephemeris {
+                prn,
+                sqrt_a: 5153.6,
+                e: 0.001,
+                i0: 0.96,
+                omega0: prn as f64 * 0.53,
+                m0: prn as f64 * 1.37,
+                omega: 0.3,
+                toe,
+                toc: toe,
+                ..Default::default()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn generated_geometry_fixes_back_to_the_truth() {
+        let rx = geodetic_to_ecef(48.0, 11.0, 300.0);
+        let t_rx = 230_400.0;
+        let obs = observe(&constellation_ephemerides(t_rx), rx, t_rx, 5.0);
+        assert!(obs.len() >= 4, "only {} satellites visible", obs.len());
+        // The Sagnac-corrected geometric ranges are the SV-clock-corrected pseudoranges for a
+        // zero-bias receiver, so the real solver must recover rx (clock bias ~0) to well under a metre.
+        let sv: Vec<[f64; 3]> = obs
+            .iter()
+            .map(|o| {
+                // Rebuild the SV ECEF the solver expects (transmit-time position, un-rotated).
+                let e = constellation_ephemerides(t_rx).into_iter().find(|e| e.prn == o.prn).unwrap();
+                crate::pvt::sv_state(&e, t_rx - o.pseudorange / crate::pvt::C).pos
+            })
+            .collect();
+        let pr: Vec<f64> = obs.iter().map(|o| o.pseudorange).collect();
+        let fix = solve(&sv, &pr, None).expect("a fix");
+        for (k, (&got, &want)) in fix.pos.iter().zip(rx.iter()).enumerate() {
+            assert!((got - want).abs() < 1.0, "axis {k}: {got} vs {want}");
+        }
+        assert!(fix.clock_bias.abs() < 1.0, "clock bias {}", fix.clock_bias);
+    }
+
+    #[test]
+    fn a_generated_satellite_acquires_at_its_code_phase_and_doppler() {
+        let fs = 4_000_000.0;
+        let rx = geodetic_to_ecef(48.0, 11.0, 300.0);
+        let t_rx = 230_400.0;
+        let ephs = constellation_ephemerides(t_rx);
+        let obs = observe(&ephs, rx, t_rx, 20.0);
+        let o = obs.first().expect("a high satellite");
+        let iq = constellation(&ephs, rx, 2448, t_rx, fs, 16, 0.0);
+        let a = acquire(&iq, fs, &ca_code(o.prn), 6000.0, 250.0).expect("acquisition");
+        assert!(a.metric >= 2.5, "metric {}", a.metric);
+        assert!((a.doppler - o.doppler).abs() < 200.0, "doppler {} vs {}", a.doppler, o.doppler);
+        // Code phase in samples, with the 1 ms (one C/A period) wrap.
+        let spp = fs * 0.001;
+        let want = (o.code_phase.rem_euclid(0.001) * fs).round();
+        let err = ((a.code_phase - want).rem_euclid(spp)).min((want - a.code_phase).rem_euclid(spp));
+        assert!(err < 8.0, "code phase {} vs {} (err {err} samples)", a.code_phase, want);
+    }
 
     #[test]
     fn scene_is_acquirable() {
