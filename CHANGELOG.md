@@ -201,6 +201,9 @@ What changed for users, newest first. The git history has the detail.
   the help now explains that a wider radio resolves more detail and that a directional antenna with an
   amplifier and a band-pass filter around the harmonic raises range, with a table of common modes and
   their pixel clocks.
+- Screen (TEMPEST) finds the frame rate with an FFT (Wiener–Khinchin) autocorrelation and re-measures
+  it every averaging block, so the search is faster and a slowly drifting monitor clock no longer
+  smears the picture vertically over time.
 - Presence counter now shows, under the live sparkline, when each kind of device is usually heard by
   hour of day (UTC) as a small heat strip per kind — tyre sensors, weather sensors, other ISM, ships,
   aircraft — so a daily rhythm stands out. It stays counts only: each finished hour's device count is
