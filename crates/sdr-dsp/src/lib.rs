@@ -21,6 +21,7 @@ pub mod modulate;
 pub mod ncdxf;
 pub mod overload;
 pub mod packet;
+pub mod phone;
 pub mod polar;
 pub mod psk;
 pub mod rds;

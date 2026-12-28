@@ -3889,6 +3889,9 @@ impl App {
                 }
                 let f = st.filter.trim().to_uppercase();
                 let hide_link = matches!(id, "acars" | "hfdl") && !st.show_link_level;
+                // Pick out phone numbers in the message decoders the item names (pager, ACARS, and
+                // SMS over trunked radio); the ham text modes rarely carry them, so leave them be.
+                let phones = matches!(id, "pager" | "acars" | "hfdl" | "tetra" | "digital" | "stdc");
                 for (t, line, raw) in st.log.iter().filter(|(_, _, p)| {
                     let text_ok = !matches!(id, "acars" | "hfdl") || f.is_empty() || ["reg", "flight", "icao"].iter().any(|k| p[k].as_str().is_some_and(|v| v.to_uppercase().contains(&f)));
                     text_ok && !(hide_link && sdr_ch_acars::message::is_link_level(p["label"].as_str().unwrap_or("")))
@@ -3910,6 +3913,15 @@ impl App {
                         if ui.add(text).on_hover_ui(tip).clicked() {
                             picked = Some(raw.clone());
                             st.tab = DecTab::Send;
+                        }
+                        if phones {
+                            for ph in sdr_dsp::phone::scan(line) {
+                                let kind = ph.line.map_or(String::new(), |l| format!(" · {l}"));
+                                ui.label(RichText::new("📞").small()).on_hover_text(format!(
+                                    "{}\nnational {}  ({}{})\nThe number tells only its country and how it groups, never where the phone is.",
+                                    ph.e164, ph.national, ph.region, kind
+                                ));
+                            }
                         }
                     });
                 }
