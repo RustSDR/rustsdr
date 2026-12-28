@@ -1229,6 +1229,9 @@ impl App {
             }
             self.presence_observe(&p.kind, &p.payload);
             self.vehicles_observe(&p.payload);
+            if p.kind == "ism" {
+                self.remotes_observe(&p.payload);
+            }
             self.position_observe(p.source, &p.kind, &p.payload);
             if p.kind == "digital" {
                 self.trunk_event(p.source, &p.payload);

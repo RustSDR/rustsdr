@@ -923,6 +923,8 @@ pub(crate) struct DecoderState {
     pub presence: Option<sdr_session::presence::Presence>,
     /// Tyre sensors heard together grouped into vehicles, this session only.
     pub vehicles: sdr_session::vehicles::Vehicles,
+    /// Remote-control presses grouped into households, this session only.
+    pub remotes: sdr_session::remotes::Remotes,
     /// Ships whose AIS position jumps impossibly far, for the GNSS interference map.
     pub ais_spoof: sdr_session::ais_spoof::Spoof,
     pub dvbt: super::dvbt::Dvbt,
@@ -2838,6 +2840,19 @@ impl App {
         }
     }
 
+    /// A sub-GHz decode: feed non-sensor OOK IDs to the remote-control grouping. A button fob sends a
+    /// burst of repeats on a press (unlike a periodic sensor), so bursts become presses and remotes
+    /// pressed around the same times group into households.
+    pub(crate) fn remotes_observe(&mut self, payload: &Value) {
+        if let (Some(proto), Some(id)) = (payload["protocol"].as_str(), payload["id"].as_str())
+            && !id.is_empty()
+            && !proto.starts_with("tpms_")
+            && payload["values"].as_object().is_none_or(|v| v.is_empty())
+        {
+            self.rig.dec.remotes.heard(id, self.now);
+        }
+    }
+
     /// Distinct devices per kind this minute and hour, and one bar per minute of the last hour.
     fn presence_card(&mut self, ui: &mut egui::Ui) {
         const RULES: &str = "Counts distinct devices from the IDs the running decoders hear: 433/868 MHz sensors and remotes, AIS ships, ADS-B aircraft.\n\nEach ID is hashed with a random salt that lives only in memory and is replaced at every UTC midnight, so a device cannot be linked from one day to the next. The hashes are kept only for the current minute, hour and day, and dropped when those roll over. Only counts are shown: no ID or hash is stored, exported, sent or displayed, and no single device can be followed.";
@@ -3774,6 +3789,18 @@ impl App {
                         for (n, car) in cars.iter().enumerate() {
                             let ids = car.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(" ");
                             ui.label(RichText::new(format!("Vehicle {} — {} sensors: {ids}", n + 1, car.len())).monospace().small());
+                        }
+                    });
+                }
+                // Remote controls pressed around the same times grouped into households.
+                let homes = st.remotes.households();
+                if !homes.is_empty() {
+                    ui.add_space(8.0);
+                    egui::CollapsingHeader::new(format!("Households seen ({})", homes.len())).show(ui, |ui| {
+                        ui.label(RichText::new("Remote controls (keys, doorbells, switches) whose presses fall around the same times again and again are grouped as one household. The IDs are this session's codes only.").small().color(theme::TEXT_DIM));
+                        for (n, home) in homes.iter().enumerate() {
+                            let ids = home.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(" ");
+                            ui.label(RichText::new(format!("Household {} — {} remotes: {ids}", n + 1, home.len())).monospace().small());
                         }
                     });
                 }

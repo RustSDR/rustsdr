@@ -56,34 +56,40 @@ impl Vehicles {
     /// connected component of the pairs seen at least [`MIN_TOGETHER`] times. Groups are of two or
     /// more sensors; a lone sensor is not a vehicle.
     pub fn groups(&self) -> Vec<Vec<String>> {
-        let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
-        for ((a, b), n) in &self.pairs {
-            if *n >= MIN_TOGETHER {
-                adj.entry(a).or_default().push(b);
-                adj.entry(b).or_default().push(a);
-            }
+        components(&self.pairs, MIN_TOGETHER)
+    }
+}
+
+/// Connected components of IDs linked by a pair seen at least `min` times — each a sorted group of
+/// two or more. Shared by [`Vehicles`] and the remote-control household grouping.
+pub(crate) fn components(pairs: &HashMap<(String, String), u32>, min: u32) -> Vec<Vec<String>> {
+    let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
+    for ((a, b), n) in pairs {
+        if *n >= min {
+            adj.entry(a).or_default().push(b);
+            adj.entry(b).or_default().push(a);
         }
-        let mut seen: HashSet<&str> = HashSet::new();
-        let mut out: Vec<Vec<String>> = Vec::new();
-        for &start in adj.keys() {
-            if seen.contains(start) {
+    }
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut out: Vec<Vec<String>> = Vec::new();
+    for &start in adj.keys() {
+        if seen.contains(start) {
+            continue;
+        }
+        let mut comp = Vec::new();
+        let mut stack = vec![start];
+        while let Some(x) = stack.pop() {
+            if !seen.insert(x) {
                 continue;
             }
-            let mut comp = Vec::new();
-            let mut stack = vec![start];
-            while let Some(x) = stack.pop() {
-                if !seen.insert(x) {
-                    continue;
-                }
-                comp.push(x.to_string());
-                stack.extend(adj.get(x).into_iter().flatten().copied());
-            }
-            comp.sort();
-            out.push(comp);
+            comp.push(x.to_string());
+            stack.extend(adj.get(x).into_iter().flatten().copied());
         }
-        out.sort();
-        out
+        comp.sort();
+        out.push(comp);
     }
+    out.sort();
+    out
 }
 
 #[cfg(test)]

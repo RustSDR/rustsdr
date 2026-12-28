@@ -17,6 +17,7 @@ pub mod rogue_cell;
 pub mod hunt;
 pub mod offline;
 pub mod presence;
+pub mod remotes;
 pub mod relate;
 pub mod roomsweep;
 pub mod scan;
