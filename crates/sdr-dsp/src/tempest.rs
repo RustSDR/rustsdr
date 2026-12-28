@@ -128,20 +128,20 @@ pub struct Screen {
     folded: usize,
     picture: Option<Picture>,
     pictures: u64,
-    /// Smooth each row of the picture horizontally before the stretch; off by default.
-    lowpass: bool,
+    /// Radius (pixels) of the horizontal low-pass over each picture row; 0 is off.
+    lowpass: usize,
 }
 
 impl Screen {
     pub fn new(timing: Timing, rate: f64) -> Self {
         let dec = ((rate / SEARCH_RATE).round() as usize).max(1);
-        Self { rate, timing, dec, search: Vec::new(), part: (0.0, 0), frame: None, lock: 0.0, w: 0, acc: Vec::new(), cnt: Vec::new(), t: 0.0, folded: 0, picture: None, pictures: 0, lowpass: false }
+        Self { rate, timing, dec, search: Vec::new(), part: (0.0, 0), frame: None, lock: 0.0, w: 0, acc: Vec::new(), cnt: Vec::new(), t: 0.0, folded: 0, picture: None, pictures: 0, lowpass: 0 }
     }
 
-    /// Low-pass each row of the picture horizontally, to lift weak video out of the noise (the
-    /// "Lpass" of the write-ups). Off by default; takes effect from the next picture.
-    pub fn set_lowpass(&mut self, on: bool) {
-        self.lowpass = on;
+    /// Low-pass each row of the picture horizontally by this radius (pixels), to lift weak video out
+    /// of the noise (the "Lpass" of the write-ups). 0 is off; takes effect from the next picture.
+    pub fn set_lowpass(&mut self, radius: usize) {
+        self.lowpass = radius;
     }
 
     pub fn timing(&self) -> Timing {
@@ -228,12 +228,7 @@ impl Screen {
         let row = blank_start(&(0..h).map(|y| img[y * w..(y + 1) * w].iter().sum::<f32>()).collect::<Vec<_>>(), 0.01, 0.25);
         // One rotation of the whole raster: the scan runs on from the end of one line into the next.
         img.rotate_left(row * w + col);
-        if self.lowpass && w >= 3 {
-            for r in img.chunks_mut(w) {
-                let s: Vec<f32> = (0..w).map(|x| 0.25 * r[x.saturating_sub(1)] + 0.5 * r[x] + 0.25 * r[(x + 1).min(w - 1)]).collect();
-                r.copy_from_slice(&s);
-            }
-        }
+        smooth_rows(&mut img, w, self.lowpass);
         let mut sorted = img.clone();
         sorted.sort_by(f32::total_cmp);
         let (lo, hi) = (sorted[sorted.len() / 50], sorted[sorted.len() * 49 / 50]);
@@ -270,6 +265,21 @@ fn frame_lag(x: &[f32], lo: f64, hi: f64) -> (f64, f32) {
     let den = a - 2.0 * b + d;
     let frac = if den < 0.0 { (0.5 * (a - d) / den).clamp(-0.5, 0.5) } else { 0.0 };
     ((lo + best) as f64 + frac as f64, b.max(0.0))
+}
+
+/// Box-average each `w`-wide row of `img` over a window of `radius` either side (edges clamped), to
+/// lift weak video out of the noise. `radius` 0, or a row too short, leaves the row unchanged.
+fn smooth_rows(img: &mut [f32], w: usize, radius: usize) {
+    if radius == 0 || w < 2 * radius + 1 {
+        return;
+    }
+    for row in img.chunks_mut(w) {
+        let src = row.to_vec();
+        for (x, out) in row.iter_mut().enumerate() {
+            let (lo, hi) = (x.saturating_sub(radius), (x + radius).min(w - 1));
+            *out = src[lo..=hi].iter().sum::<f32>() / (hi - lo + 1) as f32;
+        }
+    }
 }
 
 /// Where the picture starts: the index just after the blanking. The blanking is the contiguous
@@ -556,6 +566,31 @@ mod tests {
         let mut wrap = vec![0.5f32; 100];
         (0..100).for_each(|i| if !(10..90).contains(&i) { wrap[i] = 0.02 });
         assert_eq!(blank_start(&wrap, 0.05, 0.25), 10); // blank [90,110)%100 → starts at 10
+        // A single very dark sample (a noise null at 40) inside the active region is darker than any
+        // blanking sample: walking out from the quietest point would start the picture at 41, but the
+        // window score still finds the true blank run 80..100.
+        let mut dip = vec![0.3f32; 100];
+        dip[40] = 0.0;
+        dip[80..].fill(0.1);
+        assert_eq!(blank_start(&dip, 0.05, 0.25), 0); // blank [80,100) → starts at 0, not 41
+    }
+
+    #[test]
+    fn low_pass_denoises_a_row() {
+        // A flat mid-grey row with alternating noise; box-averaging cuts the spread but keeps the mean.
+        let mut row: Vec<f32> = (0..20).map(|x| if x % 2 == 0 { 0.4 } else { 0.6 }).collect();
+        let before = row.iter().cloned().fold(0.0f32, f32::max) - row.iter().cloned().fold(1.0f32, f32::min);
+        let mean_before = row.iter().sum::<f32>() / 20.0;
+        smooth_rows(&mut row, 20, 2);
+        let after = row.iter().cloned().fold(0.0f32, f32::max) - row.iter().cloned().fold(1.0f32, f32::min);
+        let mean_after = row.iter().sum::<f32>() / 20.0;
+        assert!(after < before * 0.5, "spread {before} → {after}");
+        assert!((mean_after - mean_before).abs() < 0.02, "mean {mean_before} → {mean_after}");
+        // Radius 0 is a no-op.
+        let mut same = row.clone();
+        let copy = same.clone();
+        smooth_rows(&mut same, 20, 0);
+        assert_eq!(same, copy);
     }
 
     #[test]

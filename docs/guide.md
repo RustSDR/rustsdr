@@ -715,8 +715,8 @@ rate and shows a grey picture averaged over 16 frames. The pixel clock sets how 
 bandwidth can resolve, so a high-resolution mode (a fast clock) needs a wide radio such as a HackRF at
 10–20 MS/s to read clearly, while a low mode resolves on a narrow one. The leak is polarised: the antenna's
 angle and position change the signal a lot, so try a few; a directional antenna with a low-noise amplifier and
-a band-pass filter around the chosen harmonic raises both range and signal-to-noise. *Low-pass* smooths each
-picture row to lift weak video out of the noise. Common modes at 60 Hz and their pixel clocks (the app lists
+a band-pass filter around the chosen harmonic raises both range and signal-to-noise. An adjustable *Low-pass*
+smooths each picture row to lift weak video out of the noise. Common modes at 60 Hz and their pixel clocks (the app lists
 the harmonics of the clock your radio can reach, strongest worth trying first):
 
 | Mode | Pixel clock | Mode | Pixel clock |

@@ -42,8 +42,8 @@ pub(crate) struct Lab {
     heard: String,
     bursts: usize,
     unmatched: usize,
-    /// Screen: low-pass each picture row horizontally.
-    lowpass: bool,
+    /// Screen: horizontal low-pass radius over each picture row (0 is off).
+    lowpass: usize,
 }
 
 impl Default for Lab {
@@ -60,7 +60,7 @@ impl Default for Lab {
             heard: String::new(),
             bursts: 0,
             unmatched: 0,
-            lowpass: false,
+            lowpass: 0,
         }
     }
 }
@@ -211,8 +211,9 @@ impl App {
             if ui.button("Search again").on_hover_text("Finds the frame rate again and starts a new picture").clicked() {
                 self.screen_start();
             }
-            ui.checkbox(&mut self.rig.emissions.lab.lowpass, "Low-pass")
-                .on_hover_text("Smooth each row of the picture to lift weak video out of the noise, alongside the stretch; takes effect on the next picture.");
+            ui.label("Low-pass");
+            ui.add(egui::DragValue::new(&mut self.rig.emissions.lab.lowpass).range(0..=8).suffix(" px"))
+                .on_hover_text("Smooth each picture row horizontally by this radius to lift weak video out of the noise, alongside the stretch; 0 is off. Takes effect on the next picture.");
         });
         let Some(shared) = self.rig.emissions.lab.screen.clone() else { return };
         let lowpass = self.rig.emissions.lab.lowpass;
