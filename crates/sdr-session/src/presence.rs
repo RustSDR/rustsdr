@@ -8,8 +8,10 @@
 //!   device gets an unrelated hash the next day. It is never written to disk, logged or returned.
 //! - The hashes live only in memory, in the open minute, hour and UTC-day windows, and are dropped
 //!   when their window rolls. Nothing survives midnight.
-//! - The only output is counts: distinct devices per minute and per hour by [`Kind`], plus how many
-//!   of this hour's devices are new today and how many were heard earlier today.
+//! - The only output is counts: distinct devices per minute and per hour by [`Kind`], how many of
+//!   this hour's devices are new today and how many were heard earlier today, and a 24-slot
+//!   hour-of-day profile per kind (counts of each finished hour's devices, so the daily pattern of
+//!   each device type shows). The profile holds counts only, never an ID or hash.
 //! - No raw ID or hash is stored, exported, sent or shown. There is no per-device timeline and no
 //!   way to follow one device: the hash type is private and every public method returns counts.
 
@@ -95,6 +97,8 @@ pub struct Presence {
     earlier_today: HashSet<Tag>,
     /// Distinct devices per kind in each finished minute of the last hour, oldest first.
     history: VecDeque<PerKind>,
+    /// Devices per kind summed into each hour of the UTC day (0…23) as hours finish; counts only.
+    hourly: [PerKind; 24],
 }
 
 impl Presence {
@@ -110,6 +114,7 @@ impl Presence {
             this_hour: HashMap::new(),
             earlier_today: HashSet::new(),
             history: VecDeque::new(),
+            hourly: [PerKind::default(); 24],
         }
     }
 
@@ -157,6 +162,12 @@ impl Presence {
         &self.history
     }
 
+    /// Devices per kind summed into each hour of the UTC day (0…23), from the hours that have
+    /// finished so far. Counts only; the current, unfinished hour is not in it yet.
+    pub fn hourly_profile(&self) -> &[PerKind; 24] {
+        &self.hourly
+    }
+
     /// The `presence` event payload: the minute that just finished and this hour, per kind (kinds
     /// with nothing heard are left out), plus new / earlier today. Numbers only.
     pub fn minute_report(&mut self, now: u64) -> Value {
@@ -195,6 +206,11 @@ impl Presence {
         self.minute = minute;
         self.this_minute = HashMap::new();
         if now / 3600 != self.hour {
+            // Add the finished hour's distinct devices to its hour-of-day slot before they are drained.
+            let slot = (self.hour % 24) as usize;
+            for k in self.this_hour.values() {
+                self.hourly[slot][*k as usize] = self.hourly[slot][*k as usize].saturating_add(1);
+            }
             self.hour = now / 3600;
             let room = MAX_DEVICES.saturating_sub(self.earlier_today.len());
             self.earlier_today
@@ -356,6 +372,22 @@ mod tests {
         // A weather station that reports air pressure is not a tyre.
         p.observe(t, "ism", &ism("baro_x", "77", json!({ "pressure_kpa": 101.3, "temperature_c": 4.0 })));
         assert_eq!(p.counts(t).hour[Kind::Weather as usize], 3);
+    }
+
+    #[test]
+    fn hour_of_day_profile_fills_as_hours_finish() {
+        let (mut p, _) = counter();
+        // Two weather devices in hour 0 (T0 is 00:00 UTC), then an event in hour 1 rolls hour 0.
+        p.observe(T0 + 10, "ism", &weather("1"));
+        p.observe(T0 + 20, "ism", &weather("2"));
+        p.observe(T0 + 3700, "ais", &json!({ "mmsi": 219000001 }));
+        assert_eq!(p.hourly_profile()[0][Kind::Weather as usize], 2);
+        // Hour 1 has not finished, so its ship is not in the profile yet.
+        assert_eq!(p.hourly_profile()[1][Kind::Ship as usize], 0);
+        // An event in hour 2 finishes hour 1: its one ship lands in slot 1.
+        p.observe(T0 + 7300, "ism", &weather("3"));
+        assert_eq!(p.hourly_profile()[1][Kind::Ship as usize], 1);
+        assert_eq!(p.hourly_profile()[0][Kind::Weather as usize], 2);
     }
 
     #[test]

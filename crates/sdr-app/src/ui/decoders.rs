@@ -2790,6 +2790,36 @@ impl App {
                 painter.rect_filled(egui::Rect::from_min_max(egui::pos2(x + 0.5, top), egui::pos2(x + w - 0.5, rect.bottom())), 0.0, theme::ACCENT);
             }
             resp.on_hover_text(format!("Distinct devices per minute over the last hour, newest on the right (most: {max})"));
+            // When each kind is usually heard, by hour of day (UTC): counts only, shaded within each row.
+            let profile = p.hourly_profile();
+            if profile.iter().flatten().any(|&v| v > 0) {
+                ui.add_space(6.0);
+                ui.label(RichText::new("When each kind is usually heard, by hour of day (UTC):").small().color(theme::TEXT_DIM))
+                    .on_hover_text("Counts of each finished hour's devices summed into its hour of the day, so a device type's daily pattern shows. Counts only — no IDs — and each row is shaded against its own busiest hour. Left is 00:00, right is 23:00 UTC.");
+                egui::Grid::new("presence_hours").num_columns(2).spacing([8.0, 3.0]).show(ui, |ui| {
+                    for k in Kind::ALL {
+                        let row: [u32; 24] = std::array::from_fn(|h| profile[h][k as usize]);
+                        let peak = *row.iter().max().unwrap_or(&0);
+                        if peak == 0 {
+                            continue;
+                        }
+                        ui.label(RichText::new(k.label()).small());
+                        let strip = ui.available_width().clamp(96.0, 360.0);
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(strip, 12.0), egui::Sense::hover());
+                        let painter = ui.painter_at(rect);
+                        painter.rect_filled(rect, 0.0, theme::PANEL);
+                        let w = rect.width() / 24.0;
+                        for (h, &n) in row.iter().enumerate() {
+                            let a = (n as f32 / peak as f32 * 255.0) as u8;
+                            let cell = egui::Rect::from_min_size(egui::pos2(rect.left() + h as f32 * w, rect.top()), Vec2::new(w - 0.5, rect.height()));
+                            painter.rect_filled(cell, 0.0, egui::Color32::from_rgba_unmultiplied(theme::ACCENT.r(), theme::ACCENT.g(), theme::ACCENT.b(), a));
+                        }
+                        let busiest = row.iter().enumerate().max_by_key(|(_, n)| **n).map(|(h, _)| h).unwrap_or(0);
+                        resp.on_hover_text(format!("{}: busiest around {busiest:02}:00 UTC", k.label()));
+                        ui.end_row();
+                    }
+                });
+            }
         });
     }
 
