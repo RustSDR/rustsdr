@@ -70,6 +70,15 @@ pub struct WebArgs {
     /// yours to download; it is never bundled.
     #[arg(long, value_name = "FILE")]
     pub cells: Option<std::path::PathBuf>,
+    /// Forward each GSM-tracker ping to an MQTT broker (host or host:port). Needs --cells.
+    #[arg(long, value_name = "BROKER", requires = "cells")]
+    pub mqtt: Option<String>,
+    /// MQTT username, if the broker needs one.
+    #[arg(long, value_name = "USER", requires = "mqtt")]
+    pub mqtt_user: Option<String>,
+    /// MQTT password, if the broker needs one.
+    #[arg(long, value_name = "PASS", requires = "mqtt")]
+    pub mqtt_pass: Option<String>,
 }
 
 /// A slippy-map tile URL template: http(s), with {z}, {x} and {y}, and nothing that could break out of a URL.
@@ -136,6 +145,8 @@ struct App {
     map_tiles: Option<Arc<str>>,
     /// GSM tracker: the downloaded cell export and the track built from pings (when --cells is given).
     tracker: Option<Arc<Tracker>>,
+    /// Where each tracker ping is also forwarded, when --mqtt is given.
+    tracker_mqtt: Option<Arc<sdr_mqtt::Link>>,
 }
 
 /// A GSM tracker's cell export and the path built from its reported serving cells.
@@ -201,7 +212,16 @@ pub async fn serve(src: SourceArgs, radio: RadioArgs, interop: InteropArgs, args
         }
         None => None,
     };
-    let app = App { commands: Arc::new(Mutex::new(cmd_tx)), out, iq, snapshot, token: token.clone().map(Into::into), read_only: args.read_only, channels: args.presets.map(Into::into), edit_channels: args.edit_presets, map_tiles: args.map_tiles.map(Into::into), tracker };
+    let tracker_mqtt = match (&tracker, &args.mqtt) {
+        (Some(_), Some(broker)) => {
+            let conn = sdr_mqtt::Conn { broker, user: args.mqtt_user.as_deref().unwrap_or(""), password: args.mqtt_pass.as_deref().unwrap_or(""), tls: None };
+            let link = sdr_mqtt::Link::start(conn, "rustsdr-web", "rustsdr/web/status", vec![], || {}).map_err(|e| format!("MQTT: {e}"))?;
+            eprintln!("GSM tracker pings forwarded to MQTT broker {broker} on topic rustsdr/tracker");
+            Some(Arc::new(link))
+        }
+        _ => None,
+    };
+    let app = App { commands: Arc::new(Mutex::new(cmd_tx)), out, iq, snapshot, token: token.clone().map(Into::into), read_only: args.read_only, channels: args.presets.map(Into::into), edit_channels: args.edit_presets, map_tiles: args.map_tiles.map(Into::into), tracker, tracker_mqtt };
     let listener = tokio::net::TcpListener::bind(args.listen).await.map_err(|e| format!("cannot listen on {}: {e}", args.listen))?;
     let host = if args.listen.ip().is_unspecified() { "<this-machine>".to_string() } else { args.listen.ip().to_string() };
     let query = token.as_ref().map(|t| format!("/?token={t}")).unwrap_or_default();
@@ -623,6 +643,10 @@ async fn ping(State(app): State<App>, Query(q): Query<HashMap<String, String>>, 
     match tr.cells.at(p.mcc, p.mnc, p.lac, p.cid) {
         Some((lat, lon)) => {
             tr.track.lock().unwrap().push(sdr_session::cell_track::Point { lat, lon, t: now_secs(), signal: p.signal, battery: p.battery });
+            if let Some(link) = &app.tracker_mqtt {
+                let payload = serde_json::json!({ "lat": lat, "lon": lon, "signal": p.signal, "battery": p.battery, "mcc": p.mcc, "mnc": p.mnc, "lac": p.lac, "cid": p.cid }).to_string();
+                link.send(vec![sdr_mqtt::ha::Msg { topic: "rustsdr/tracker".into(), payload, retain: false }]);
+            }
             StatusCode::NO_CONTENT.into_response()
         }
         None => (StatusCode::OK, "cell not in the export").into_response(),
@@ -746,7 +770,7 @@ mod tests {
 
     fn app(token: Option<&str>, read_only: bool) -> App {
         let (tx, _rx) = mpsc::channel();
-        App { commands: Arc::new(Mutex::new(tx)), out: broadcast::channel(4).0, iq: broadcast::channel(4).0, snapshot: Default::default(), token: token.map(Into::into), read_only, channels: None, edit_channels: false, map_tiles: None, tracker: None }
+        App { commands: Arc::new(Mutex::new(tx)), out: broadcast::channel(4).0, iq: broadcast::channel(4).0, snapshot: Default::default(), token: token.map(Into::into), read_only, channels: None, edit_channels: false, map_tiles: None, tracker: None, tracker_mqtt: None }
     }
 
     async fn body(r: Response) -> (StatusCode, String) {

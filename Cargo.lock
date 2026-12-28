@@ -6583,6 +6583,7 @@ dependencies = [
  "sdr-freedv",
  "sdr-licences",
  "sdr-mcp",
+ "sdr-mqtt",
  "sdr-packet",
  "sdr-plugin-api",
  "sdr-position",

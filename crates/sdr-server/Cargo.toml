@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 sdr-remoteid = { path = "../sdr-remoteid" }
 sdr-core.workspace = true
+sdr-mqtt = { path = "../../adapters/mqtt" }
 sdr-plugin-api.workspace = true
 sdr-session = { path = "../sdr-session" }
 serde.workspace = true
