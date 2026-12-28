@@ -21,7 +21,8 @@ What changed for users, newest first. The git history has the detail.
   carry their frame time, as measurements for the position.
 - GSM tracker: start the web server with `--cells <export.csv>` (a cell export you downloaded) and a
   small tracker you own can report its serving cell to `POST /api/ping`; the cell becomes a position
-  and builds a track you read back as GPX at `GET /api/track.gpx`. Both need the server token.
+  and builds a track you read back as GPX at `GET /api/track.gpx`. Both need the server token, and
+  `--mqtt <broker>` also forwards each ping to your broker on topic `rustsdr/tracker`.
 
 ### Transmit
 - HackRF transmit for learning, behind one gate: conducted, licence-free SRD and amateur modes,
@@ -51,18 +52,19 @@ What changed for users, newest first. The git history has the detail.
   device's scans. Kept on your computer; shared only when you copy it. Needs your location set.
 - GNSS jamming warning on the GPS page: when the signal from the satellites drops sharply all at
   once — every satellite's carrier-to-noise ratio falling together, the sign of a jammer — the page
-  shows a warning. A second warning appears when the receiver's own position jumps impossibly far
-  between fixes, the clearest sign of spoofing. Both from the once-a-second satellite snapshot.
+  shows a warning. Two more warnings catch spoofing: when the receiver's own position jumps
+  impossibly far between fixes, and when the satellite clock advances out of step with real time.
+  All from the once-a-second satellite snapshot. The page also plots mean signal strength over time,
+  so a rising noise floor (a jammer warming up) shows as a steady fall before any fix is lost.
 - GNSS interference map: aircraft flying through a jammed or spoofed area report a degraded position
   (a low navigation integrity category or accuracy), so when several aircraft in one area report one at once the
   Map marks that area with a red ⚠ and the aircraft list header says how many such areas are live.
   Each area is an episode with a start and an end; ended ones fade. Built only from ADS-B you already
   decode, with the sensitivity (how low a position quality to flag) set in the Map's Layers menu.
-  AIS ships are watched the same way: when several ships in an area report a position that jumps far
-  faster than a ship can move — the sign of GNSS spoofing — the Stations map marks the area in red.
-  (ADS-B catches a position that is still sent but degraded; it does not yet read accuracy (NACp) or
-  the GNSS-versus-barometric height drift, and the ship side does not yet catch ships piling onto one
-  spot or circling.)
+  AIS ships are watched the same way: the Stations map marks an area in red when several ships report
+  a position that jumps far faster than a ship can move, or when five or more ships pile onto one
+  exact spot — both signs of GNSS spoofing. (ADS-B reads both integrity (NIC) and accuracy (NACp);
+  the GNSS-versus-barometric height drift, and ships circling or landing on shore, are not read yet.)
 - "What is this signal?" now recognises a swept-chirp jammer — a tone sweeping tens of MHz many
   times a second, the cheap kind sold to block GPS — and says how wide and how fast it sweeps, with
   a louder warning when it sits on a GNSS band (around 1575, 1227 or 1176 MHz). Point the analyser at
