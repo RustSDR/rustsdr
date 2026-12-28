@@ -201,6 +201,11 @@ What changed for users, newest first. The git history has the detail.
   the help now explains that a wider radio resolves more detail and that a directional antenna with an
   amplifier and a band-pass filter around the harmonic raises range, with a table of common modes and
   their pixel clocks.
+- Presence counter now shows, under the live sparkline, when each kind of device is usually heard by
+  hour of day (UTC) as a small heat strip per kind — tyre sensors, weather sensors, other ISM, ships,
+  aircraft — so a daily rhythm stands out. It stays counts only: each finished hour's device count is
+  summed into its hour-of-day slot, no ID or hash is kept, and each row is shaded against its own
+  busiest hour.
 - Map now has a "Clear" button at the top (beside Centre and Layers) that forgets the detected markers
   of the kind you are viewing — aircraft, ships, stations, balloons or drones — leaving your location
   and the other kinds alone; live decoding fills them in again as it hears each anew.
