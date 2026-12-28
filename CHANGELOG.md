@@ -204,6 +204,9 @@ What changed for users, newest first. The git history has the detail.
 - Screen (TEMPEST) finds the frame rate with an FFT (Wiener–Khinchin) autocorrelation and re-measures
   it every averaging block, so the search is faster and a slowly drifting monitor clock no longer
   smears the picture vertically over time.
+- Screen (TEMPEST) has an Auto-detect button that finds the refresh rate and line count from the
+  signal (a 48–92 Hz search) and sets the mode picker to what it found, so you no longer need to know
+  your monitor's exact mode; the mode list still overrides it.
 - Presence counter now shows, under the live sparkline, when each kind of device is usually heard by
   hour of day (UTC) as a small heat strip per kind — tyre sensors, weather sensors, other ISM, ships,
   aircraft — so a daily rhythm stands out. It stays counts only: each finished hour's device count is
