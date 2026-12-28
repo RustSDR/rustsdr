@@ -36,6 +36,11 @@ What changed for users, newest first. The git history has the detail.
   there is nothing to stop.
 
 ### Analysis
+- Fake base station (IMSI catcher) warning: while decoding GSM cells, RustSDR flags a cell that
+  shows two or more signs of a rogue cell in its public broadcast — no neighbour cells listed, a very
+  short re-registration timer, accepting very weak phones, or an area code (LAC) unlike the network's
+  other cells around you — with the reasons on the GSM page. Read-only and broadcast-only; a prompt
+  to be careful, not proof.
 - Cell map from your own scans: scan the mobile cells from a few places and RustSDR estimates each
   cell's tower — the signal-weighted centre of where you heard it — and lists it with its position,
   how many places it was heard and its best level, under the LTE/UMTS/5G scan. Estimated towers show
