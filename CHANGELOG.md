@@ -22,7 +22,8 @@ What changed for users, newest first. The git history has the detail.
 - GSM tracker: start the web server with `--cells <export.csv>` (a cell export you downloaded) and a
   small tracker you own can report its serving cell to `POST /api/ping`; the cell becomes a position
   and builds a track you read back as GPX at `GET /api/track.gpx`. Both need the server token, and
-  `--mqtt <broker>` also forwards each ping to your broker on topic `rustsdr/tracker`.
+  `--mqtt <broker>` also forwards each ping to your broker on topic `rustsdr/tracker`. A small page
+  at `GET /api/track` draws the path and the battery over time.
 
 ### Transmit
 - HackRF transmit for learning, behind one gate: conducted, licence-free SRD and amateur modes,
@@ -63,8 +64,9 @@ What changed for users, newest first. The git history has the detail.
   decode, with the sensitivity (how low a position quality to flag) set in the Map's Layers menu.
   AIS ships are watched the same way: the Stations map marks an area in red when several ships report
   a position that jumps far faster than a ship can move, or when five or more ships pile onto one
-  exact spot — both signs of GNSS spoofing. (ADS-B reads both integrity (NIC) and accuracy (NACp);
-  the GNSS-versus-barometric height drift, and ships circling or landing on shore, are not read yet.)
+  exact spot, or circle in place without going anywhere — all signs of GNSS spoofing. (ADS-B reads
+  both integrity (NIC) and accuracy (NACp); the GNSS-versus-barometric height drift, and ships
+  landing on shore, are not read yet.)
 - "What is this signal?" now recognises a swept-chirp jammer — a tone sweeping tens of MHz many
   times a second, the cheap kind sold to block GPS — and says how wide and how fast it sweeps, with
   a louder warning when it sits on a GNSS band (around 1575, 1227 or 1176 MHz). Point the analyser at
@@ -126,6 +128,9 @@ What changed for users, newest first. The git history has the detail.
 - Tyre sensors grouped into vehicles: on the 433/868 MHz device list, TPMS tyre-pressure sensors
   heard together again and again are grouped as one vehicle. This session only — the IDs are the
   session's codes, so a vehicle cannot be followed from one session to the next.
+- Remote controls grouped into households: keys, doorbells and switches whose button presses fall
+  around the same times again and again are grouped as one household, under the device list. Counts
+  and groupings only, session codes only — the same privacy stance as the vehicle grouping.
 - Follower warning (opt-in, off by default): turn on "Watch for followers" on the 433/868 MHz
   device list and RustSDR keeps a record of which tyre sensors are heard at your places (your
   location rounded to about a kilometre) and warns when the same sensor turns up at several of
