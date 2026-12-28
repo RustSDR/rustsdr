@@ -751,6 +751,13 @@ impl App {
         let heat = &self.heat;
         let fisb = &self.fisb_map;
         let gnss = &self.gnss;
+        // AIS spoof areas as owned marker data (lat, lon, peak, ongoing), to avoid holding a decoder
+        // borrow into the map paint closure.
+        let ais_marks: Vec<(f64, f64, usize, bool)> = {
+            let sp = &self.rig.dec.ais_spoof;
+            sp.active().into_iter().map(|e| (e.lat, e.lon, e.peak, true)).chain(sp.past().iter().map(|e| (e.lat, e.lon, e.peak, false))).collect()
+        };
+        let ais_live = ais_marks.iter().filter(|m| m.3).count();
         sorted.sort_by(|a, b| {
             b.a.lat
                 .is_some()
@@ -829,6 +836,11 @@ impl App {
             MapKind::Satellites => "The selected satellite: where it is now (white), its path (pink) and the area that can hear it (green).".to_string(),
             _ if !listed.is_empty() => format!("{} on the map", listed.len()),
             _ => String::new(),
+        };
+        let what = if kind == MapKind::Stations && ais_live > 0 {
+            format!("{what}{}⚠ {ais_live} possible GNSS interference", if what.is_empty() { "" } else { " · " })
+        } else {
+            what
         };
         // Nothing to say and nothing to set: no row.
         let clearable = if kind == MapKind::Aircraft { !planes.is_empty() } else { !listed.is_empty() };
@@ -1322,6 +1334,21 @@ impl App {
                                 let col = Color32::from_rgb(235, 70, 40);
                                 let col = if live { col } else { col.gamma_multiply(0.4) };
                                 painter.circle(c, 7.0 + 2.0 * ep.peak.min(8) as f32, col.gamma_multiply(0.3), Stroke::new(1.5, col));
+                                if live {
+                                    painter.text(c, egui::Align2::CENTER_CENTER, "⚠", egui::FontId::proportional(13.0), Color32::WHITE);
+                                }
+                            }
+                        }
+                        if kind == MapKind::Stations {
+                            // Ships whose AIS position jumps impossibly far: likely GNSS spoofing.
+                            for &(lat, lon, peak, live) in &ais_marks {
+                                let c = pt(lat, lon);
+                                if !painter.clip_rect().contains(c) {
+                                    continue;
+                                }
+                                let col = Color32::from_rgb(235, 70, 40);
+                                let col = if live { col } else { col.gamma_multiply(0.4) };
+                                painter.circle(c, 7.0 + 2.0 * peak.min(8) as f32, col.gamma_multiply(0.3), Stroke::new(1.5, col));
                                 if live {
                                     painter.text(c, egui::Align2::CENTER_CENTER, "⚠", egui::FontId::proportional(13.0), Color32::WHITE);
                                 }

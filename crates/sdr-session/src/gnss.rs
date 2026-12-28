@@ -14,10 +14,8 @@ use std::collections::BTreeMap;
 /// ~50 km cell (0.5°); interference covers a wide area. shortcut: fixed in degrees, so a cell is
 /// narrower east–west near the poles; make it span-based if that ever matters.
 const CELL_DEG: f64 = 0.5;
-/// A degraded reading counts as current for this long.
+/// A flagged reading counts as current for this long.
 const WINDOW_S: f64 = 600.0;
-/// This many degraded aircraft at once in one cell opens an episode.
-const MIN_AIRCRAFT: usize = 3;
 /// Keep at most this many ended episodes.
 const MAX_PAST: usize = 200;
 /// Keep at most this many live cells (drops the whole map if a bad feed floods it).
@@ -32,35 +30,22 @@ pub struct Report {
     pub now: f64,
 }
 
-/// An area where several aircraft reported a degraded position at once.
+/// An area where several senders reported a bad position at once.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Episode {
     pub lat: f64,
     pub lon: f64,
     pub start: f64,
     pub last: f64,
-    /// Most aircraft degraded at once while it was open.
+    /// Most senders flagged at once while it was open.
     pub peak: usize,
 }
 
 #[derive(Default)]
 struct Cell {
-    /// Aircraft (ICAO) → when it was last heard degraded here, within the window.
-    degraded: BTreeMap<String, f64>,
+    /// Sender id → when it was last flagged here, within the window.
+    flagged: BTreeMap<String, f64>,
     open: Option<Episode>,
-}
-
-pub struct Interference {
-    /// NIC at or below this is a degraded position (from Settings).
-    bad_nic: u8,
-    cells: BTreeMap<(i32, i32), Cell>,
-    past: Vec<Episode>,
-}
-
-impl Default for Interference {
-    fn default() -> Self {
-        Self { bad_nic: 4, cells: BTreeMap::new(), past: Vec::new() }
-    }
 }
 
 fn key(lat: f64, lon: f64) -> (i32, i32) {
@@ -71,45 +56,50 @@ fn centre(k: (i32, i32)) -> (f64, f64) {
     ((k.0 as f64 + 0.5) * CELL_DEG, (k.1 as f64 + 0.5) * CELL_DEG)
 }
 
-impl Interference {
-    /// Set the NIC threshold for a degraded position (Settings).
-    pub fn set_threshold(&mut self, bad_nic: u8) {
-        self.bad_nic = bad_nic;
+/// Senders reporting a bad position, grouped into ~50 km areas: an area with at least `min` distinct
+/// senders flagged at once is an episode, with a start and an end. Shared by the ADS-B and AIS
+/// detectors, which differ only in what counts as "bad".
+pub struct Areas {
+    min: usize,
+    cells: BTreeMap<(i32, i32), Cell>,
+    past: Vec<Episode>,
+}
+
+impl Areas {
+    pub fn new(min: usize) -> Self {
+        Self { min, cells: BTreeMap::new(), past: Vec::new() }
     }
 
-    /// Feed one aircraft position-quality reading. Only degraded ones matter.
-    pub fn observe(&mut self, r: &Report) {
-        if r.nic > self.bad_nic {
-            return;
-        }
+    /// Record that sender `id` reported a bad position at (`lat`, `lon`) at `now`.
+    pub fn flag(&mut self, id: &str, lat: f64, lon: f64, now: f64) {
         if self.cells.len() >= MAX_CELLS {
             self.cells.clear();
         }
-        let k = key(r.lat, r.lon);
+        let k = key(lat, lon);
         let cell = self.cells.entry(k).or_default();
-        cell.degraded.insert(r.icao.clone(), r.now);
-        cell.degraded.retain(|_, t| r.now - *t <= WINDOW_S);
-        let n = cell.degraded.len();
-        if n >= MIN_AIRCRAFT {
+        cell.flagged.insert(id.to_string(), now);
+        cell.flagged.retain(|_, t| now - *t <= WINDOW_S);
+        let n = cell.flagged.len();
+        if n >= self.min {
             let (lat, lon) = centre(k);
-            let ep = cell.open.get_or_insert(Episode { lat, lon, start: r.now, last: r.now, peak: 0 });
-            ep.last = r.now;
+            let ep = cell.open.get_or_insert(Episode { lat, lon, start: now, last: now, peak: 0 });
+            ep.last = now;
             ep.peak = ep.peak.max(n);
         }
     }
 
-    /// Close episodes in cells that have gone quiet or dropped below the threshold, and forget
-    /// stale readings. Call it now and then with the current time.
+    /// Close episodes in cells that have gone quiet or dropped below the threshold, and forget stale
+    /// readings. Call it now and then with the current time.
     pub fn tick(&mut self, now: f64) {
-        let mut ended = Vec::new();
+        let (min, mut ended) = (self.min, Vec::new());
         self.cells.retain(|_, cell| {
-            cell.degraded.retain(|_, t| now - *t <= WINDOW_S);
-            if cell.degraded.len() < MIN_AIRCRAFT
+            cell.flagged.retain(|_, t| now - *t <= WINDOW_S);
+            if cell.flagged.len() < min
                 && let Some(ep) = cell.open.take()
             {
                 ended.push(ep);
             }
-            !cell.degraded.is_empty() || cell.open.is_some()
+            !cell.flagged.is_empty() || cell.open.is_some()
         });
         self.past.append(&mut ended);
         if self.past.len() > MAX_PAST {
@@ -126,6 +116,45 @@ impl Interference {
     /// Episodes that have ended, oldest first.
     pub fn past(&self) -> &[Episode] {
         &self.past
+    }
+}
+
+/// GNSS interference from ADS-B: an area where several aircraft report a degraded position at once.
+pub struct Interference {
+    /// NIC at or below this is a degraded position (from Settings).
+    bad_nic: u8,
+    areas: Areas,
+}
+
+impl Default for Interference {
+    fn default() -> Self {
+        Self { bad_nic: 4, areas: Areas::new(3) }
+    }
+}
+
+impl Interference {
+    /// Set the NIC threshold for a degraded position (Settings).
+    pub fn set_threshold(&mut self, bad_nic: u8) {
+        self.bad_nic = bad_nic;
+    }
+
+    /// Feed one aircraft position-quality reading. Only degraded ones matter.
+    pub fn observe(&mut self, r: &Report) {
+        if r.nic <= self.bad_nic {
+            self.areas.flag(&r.icao, r.lat, r.lon, r.now);
+        }
+    }
+
+    pub fn tick(&mut self, now: f64) {
+        self.areas.tick(now);
+    }
+
+    pub fn active(&self) -> Vec<Episode> {
+        self.areas.active()
+    }
+
+    pub fn past(&self) -> &[Episode] {
+        self.areas.past()
     }
 }
 

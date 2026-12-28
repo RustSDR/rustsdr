@@ -923,6 +923,8 @@ pub(crate) struct DecoderState {
     pub presence: Option<sdr_session::presence::Presence>,
     /// Tyre sensors heard together grouped into vehicles, this session only.
     pub vehicles: sdr_session::vehicles::Vehicles,
+    /// Ships whose AIS position jumps impossibly far, for the GNSS interference map.
+    pub ais_spoof: sdr_session::ais_spoof::Spoof,
     pub dvbt: super::dvbt::Dvbt,
     pub datv: super::datv::Datv,
     /// DAB band scan: ensembles found by sweeping Band III.
@@ -1703,6 +1705,10 @@ impl App {
                 }
                 if let (Some(la), Some(lo)) = (p["lat"].as_f64(), p["lon"].as_f64()) {
                     (s.lat, s.lon) = (Some(la), Some(lo));
+                    if let Ok(mmsi_n) = mmsi.parse::<u32>() {
+                        st.ais_spoof.observe(&sdr_session::ais_spoof::Report { mmsi: mmsi_n, lat: la, lon: lo, now });
+                        st.ais_spoof.tick(now);
+                    }
                 }
                 let mut what = Vec::new();
                 if let Some(v) = p["sog_kn"].as_f64() {

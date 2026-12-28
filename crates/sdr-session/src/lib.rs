@@ -5,6 +5,7 @@ pub mod activity;
 pub mod classify;
 pub mod converter;
 mod engine;
+pub mod ais_spoof;
 pub mod followers;
 pub mod fpv;
 pub mod gnss;
