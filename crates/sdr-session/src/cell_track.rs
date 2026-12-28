@@ -86,6 +86,10 @@ impl Track {
         self.points.last()
     }
 
+    pub fn points(&self) -> &[Point] {
+        &self.points
+    }
+
     pub fn len(&self) -> usize {
         self.points.len()
     }

@@ -264,6 +264,8 @@ fn router(app: App) -> Router {
         .route("/channels", get(get_channels).put(put_channels))
         .route("/api/ping", post(ping))
         .route("/api/track.gpx", get(track_gpx))
+        .route("/api/track.json", get(track_json))
+        .route("/api/track", get(track_page))
         .with_state(app)
 }
 
@@ -665,6 +667,51 @@ async fn track_gpx(State(app): State<App>, Query(q): Query<HashMap<String, Strin
     ([(header::CONTENT_TYPE, "application/gpx+xml")], gpx).into_response()
 }
 
+/// The tracker's points as JSON, for the track page (and any tool).
+async fn track_json(State(app): State<App>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> Response {
+    if !authorized(&app, &q, &headers) {
+        return denied();
+    }
+    let Some(tr) = &app.tracker else {
+        return (StatusCode::NOT_FOUND, "tracker off: start the web server with --cells <export.csv>").into_response();
+    };
+    let points: Vec<Value> = tr.track.lock().unwrap().points().iter().map(|p| serde_json::json!({ "lat": p.lat, "lon": p.lon, "t": p.t, "signal": p.signal, "battery": p.battery })).collect();
+    axum::Json(serde_json::json!({ "points": points })).into_response()
+}
+
+/// A small self-contained page that draws the tracker's path and its battery over time.
+async fn track_page(State(app): State<App>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> Response {
+    if !authorized(&app, &q, &headers) {
+        return denied();
+    }
+    if app.tracker.is_none() {
+        return (StatusCode::NOT_FOUND, "tracker off: start the web server with --cells <export.csv>").into_response();
+    }
+    Html(TRACK_PAGE).into_response()
+}
+
+/// The track page. Self-contained, no dependencies; it fetches `/api/track.json` (carrying the same
+/// query string, so the token rides along) and draws the path and battery as SVG. Only numbers from
+/// the JSON reach the document, as SVG coordinates — nothing is interpolated as markup.
+const TRACK_PAGE: &str = r#"<!doctype html><meta charset=utf-8><title>GSM tracker</title>
+<style>body{font-family:sans-serif;margin:1rem;background:#111;color:#eee}svg{background:#000;border:1px solid #333;display:block}h3{margin:1rem 0 .3rem}</style>
+<h2>GSM tracker</h2><div id=info>Loading…</div>
+<h3>Path</h3><svg id=map width=480 height=360></svg>
+<h3>Battery (%)</h3><svg id=batt width=480 height=120></svg>
+<script>
+fetch('/api/track.json'+location.search).then(r=>r.json()).then(d=>{
+  const p=(d.points||[]).filter(x=>typeof x.lat=='number'&&typeof x.lon=='number');
+  info.textContent=p.length+' points';
+  if(!p.length)return;
+  const la=p.map(x=>x.lat),lo=p.map(x=>x.lon);
+  const [laN,laX,loN,loX]=[Math.min(...la),Math.max(...la),Math.min(...lo),Math.max(...lo)];
+  const X=v=>20+440*((v-loN)/((loX-loN)||1)), Y=v=>340-320*((v-laN)/((laX-laN)||1));
+  map.innerHTML='<path d="'+p.map((x,i)=>(i?'L':'M')+X(x.lon).toFixed(1)+' '+Y(x.lat).toFixed(1)).join(' ')+'" fill=none stroke=#4af stroke-width=2/>'+p.map(x=>'<circle cx='+X(x.lon).toFixed(1)+' cy='+Y(x.lat).toFixed(1)+' r=2 fill=#fa4/>').join('');
+  const b=p.filter(x=>typeof x.battery=='number');
+  if(b.length>1)batt.innerHTML='<path d="'+b.map((x,i)=>(i?'L':'M')+(20+440*i/(b.length-1)).toFixed(1)+' '+(110-100*Math.max(0,Math.min(100,x.battery))/100).toFixed(1)).join(' ')+'" fill=none stroke=#6c6 stroke-width=2/>';
+}).catch(e=>{info.textContent='error: '+e;});
+</script>"#;
+
 /// Built-in presets plus the operator's `--presets` list, for the browser's preset picker.
 async fn get_channels(State(app): State<App>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> Response {
     if !authorized(&app, &q, &headers) {
@@ -937,6 +984,15 @@ mod tests {
         let (code, body) = call(&a, "GET", "/api/track.gpx", Some("secret"), "").await;
         assert_eq!(code, StatusCode::OK);
         assert!(body.contains("lat=\"55.700000\" lon=\"12.500000\""), "{body}");
+        // The JSON feed carries it too, with the battery.
+        let (code, body) = call(&a, "GET", "/api/track.json", Some("secret"), "").await;
+        assert_eq!(code, StatusCode::OK);
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["points"][0]["battery"], 80.0);
+        assert_eq!(v["points"][0]["lat"], 55.7);
+        // The page is served (HTML) and refused without the token.
+        assert_eq!(call(&a, "GET", "/api/track", Some("secret"), "").await.0, StatusCode::OK);
+        assert_eq!(call(&a, "GET", "/api/track", None, "").await.0, StatusCode::UNAUTHORIZED);
         // With no export loaded the endpoint is off.
         assert_eq!(call(&app(Some("secret"), false), "POST", "/api/ping", Some("secret"), known).await.0, StatusCode::NOT_FOUND);
     }
