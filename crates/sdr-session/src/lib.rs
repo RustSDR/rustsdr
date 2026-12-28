@@ -16,6 +16,7 @@ pub mod scan;
 pub mod survey;
 pub mod sweep;
 pub mod transmit;
+pub mod vehicles;
 pub mod watch;
 pub mod trunk;
 pub use engine::{AUDIO_RATE, AudioSink, AudioSource, ChannelTap, ChannelsSink, Engine};

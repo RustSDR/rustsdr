@@ -921,6 +921,8 @@ pub(crate) struct DecoderState {
     pub pic_sel: usize,
     /// Counts of distinct devices heard (no IDs; see `sdr_session::presence`).
     pub presence: Option<sdr_session::presence::Presence>,
+    /// Tyre sensors heard together grouped into vehicles, this session only.
+    pub vehicles: sdr_session::vehicles::Vehicles,
     pub dvbt: super::dvbt::Dvbt,
     pub datv: super::datv::Datv,
     /// DAB band scan: ensembles found by sweeping Band III.
@@ -2808,6 +2810,16 @@ impl App {
             .observe(now, kind, payload);
     }
 
+    /// A tyre-sensor decode: feed it to the vehicle grouping (sensors heard together are one car).
+    pub(crate) fn vehicles_observe(&mut self, payload: &Value) {
+        if let (Some(proto), Some(id)) = (payload["protocol"].as_str(), payload["id"].as_str())
+            && proto.starts_with("tpms_")
+            && !id.is_empty()
+        {
+            self.rig.dec.vehicles.heard(id, self.now);
+        }
+    }
+
     /// Distinct devices per kind this minute and hour, and one bar per minute of the last hour.
     fn presence_card(&mut self, ui: &mut egui::Ui) {
         const RULES: &str = "Counts distinct devices from the IDs the running decoders hear: 433/868 MHz sensors and remotes, AIS ships, ADS-B aircraft.\n\nEach ID is hashed with a random salt that lives only in memory and is replaced at every UTC midnight, so a device cannot be linked from one day to the next. The hashes are kept only for the current minute, hour and day, and dropped when those roll over. Only counts are shown: no ID or hash is stored, exported, sent or displayed, and no single device can be followed.";
@@ -3732,6 +3744,18 @@ impl App {
                                 ui.end_row();
                             }
                         });
+                    });
+                }
+                // Tyre sensors heard together grouped into vehicles (this session only).
+                let cars = st.vehicles.groups();
+                if !cars.is_empty() {
+                    ui.add_space(8.0);
+                    egui::CollapsingHeader::new(format!("Vehicles seen ({})", cars.len())).show(ui, |ui| {
+                        ui.label(RichText::new("Tyre-pressure sensors heard together again and again are one vehicle. The IDs are this session's codes only; a vehicle cannot be followed to another session.").small().color(theme::TEXT_DIM));
+                        for (n, car) in cars.iter().enumerate() {
+                            let ids = car.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(" ");
+                            ui.label(RichText::new(format!("Vehicle {} — {} sensors: {ids}", n + 1, car.len())).monospace().small());
+                        }
                     });
                 }
                 if !st.raw.is_empty() {
