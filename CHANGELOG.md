@@ -36,6 +36,11 @@ What changed for users, newest first. The git history has the detail.
   there is nothing to stop.
 
 ### Analysis
+- Cell map from your own scans: scan the mobile cells from a few places and RustSDR estimates each
+  cell's tower — the signal-weighted centre of where you heard it — and lists it with its position,
+  how many places it was heard and its best level, under the LTE/UMTS/5G scan. Estimated towers show
+  as blue triangles on the Stations map. Copy the list as CSV, or paste one in to merge another
+  device's scans. Kept on your computer; shared only when you copy it. Needs your location set.
 - GNSS interference map: aircraft flying through a jammed or spoofed area report a degraded position
   (a low navigation integrity category), so when several aircraft in one area report one at once the
   Map marks that area with a red ⚠ and the aircraft list header says how many such areas are live.
