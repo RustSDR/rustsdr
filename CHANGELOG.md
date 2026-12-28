@@ -207,6 +207,8 @@ What changed for users, newest first. The git history has the detail.
 - Screen (TEMPEST) has an Auto-detect button that finds the refresh rate and line count from the
   signal (a 48–92 Hz search) and sets the mode picker to what it found, so you no longer need to know
   your monitor's exact mode; the mode list still overrides it.
+- Screen (TEMPEST) has a Scan harmonics button that tunes each listed pixel-clock harmonic in turn,
+  measures how well the screen locks, and settles on the strongest, instead of trying each by hand.
 - Presence counter now shows, under the live sparkline, when each kind of device is usually heard by
   hour of day (UTC) as a small heat strip per kind — tyre sensors, weather sensors, other ISM, ships,
   aircraft — so a daily rhythm stands out. It stays counts only: each finished hour's device count is
