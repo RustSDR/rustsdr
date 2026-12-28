@@ -70,6 +70,10 @@ pub struct Settings {
     /// Paths to rtl_433-style `conf/*.conf` files of user `decoder { … }` specs ([`flex`]); each
     /// runs as a fallback after the built-in decoders. Files that cannot be read are skipped.
     pub flex_conf: Vec<String>,
+    /// The install salt (64 hex digits) for a stable tyre-sensor hash, set only when the follower
+    /// warning is opted in; otherwise `None` and the hash is a random per-run key (never stored).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tpms_salt: Option<String>,
 }
 
 impl Default for Settings {
@@ -83,6 +87,7 @@ impl Default for Settings {
             force: String::new(),
             min_rssi_db: None,
             flex_conf: Vec::new(),
+            tpms_salt: None,
         }
     }
 }
@@ -173,6 +178,7 @@ fn disabled(s: &Settings) -> Vec<String> {
 impl Ism {
     fn new(settings: Settings, rate: f64) -> Self {
         let fe = FrontEnd::new(rate, settings.min_pulse_us, settings.max_gap_us);
+        let key = tpms::Key::from_salt(settings.tpms_salt.as_deref());
         Self {
             disabled: disabled(&settings),
             flex: load_flex(&settings.flex_conf),
@@ -182,7 +188,7 @@ impl Ism {
             now_s: 0.0,
             pending: Vec::new(),
             bursts: Vec::new(),
-            key: tpms::Key::new(),
+            key,
             half: None,
         }
     }
@@ -346,6 +352,9 @@ impl RxChannel for Ism {
         }
         if s.flex_conf != self.settings.flex_conf {
             self.flex = load_flex(&s.flex_conf);
+        }
+        if s.tpms_salt != self.settings.tpms_salt {
+            self.key = tpms::Key::from_salt(s.tpms_salt.as_deref());
         }
         self.disabled = disabled(&s);
         self.settings = s;

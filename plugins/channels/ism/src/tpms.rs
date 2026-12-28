@@ -17,13 +17,65 @@ use crate::decoders::{Decoded, Proto, Timing::{Any, Pwm}, bytes, p, synth::bits_
 use serde_json::json;
 use std::hash::BuildHasher;
 
-/// Per-receiver key for the ID hash: random, never stored (as the DECT decoder does for RFPIs).
-pub type Key = std::collections::hash_map::RandomState;
+/// Hashes a tyre-sensor ID to a short code so the raw ID never leaves the decoder. Ephemeral by
+/// default: a random key, new every run, never stored, so a sensor cannot be followed across
+/// sessions. With the follower warning opted in, a stable key (the install salt) is used instead,
+/// so a sensor keeps one code and can be matched at the user's different places.
+pub enum Key {
+    Ephemeral(std::collections::hash_map::RandomState),
+    Stable([u8; 32]),
+}
+
+impl Default for Key {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Key {
+    /// A random, never-stored key (strongest privacy).
+    pub fn new() -> Self {
+        Key::Ephemeral(std::collections::hash_map::RandomState::new())
+    }
+
+    /// A stable key from the install salt (64 hex digits); falls back to [`Key::new`] when absent or
+    /// malformed. Only for the opted-in follower warning.
+    pub fn from_salt(hex: Option<&str>) -> Self {
+        match hex.and_then(salt32) {
+            Some(s) => Key::Stable(s),
+            None => Key::new(),
+        }
+    }
+
+    /// The 24-bit code for a sensor's protocol and raw ID.
+    fn code(&self, proto: &str, id: &str) -> u32 {
+        match self {
+            Key::Ephemeral(r) => (r.hash_one((proto, id)) & 0xFF_FFFF) as u32,
+            Key::Stable(salt) => {
+                use sha2::{Digest, Sha256};
+                let d = Sha256::new().chain_update(salt).chain_update(proto).chain_update([0]).chain_update(id).finalize();
+                u32::from_be_bytes([0, d[0], d[1], d[2]])
+            }
+        }
+    }
+}
+
+/// 64 hex digits → 32 bytes.
+fn salt32(hex: &str) -> Option<[u8; 32]> {
+    if hex.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(hex.get(i * 2..i * 2 + 2)?, 16).ok()?;
+    }
+    Some(out)
+}
 
 /// A TPMS decode's raw ID → 6 hex digits of a keyed hash of protocol and ID (§1). Others unchanged.
 pub(crate) fn hide_id(key: &Key, mut d: Decoded) -> Decoded {
     if d.protocol.starts_with("tpms_") && !d.id.is_empty() {
-        d.id = format!("{:06X}", key.hash_one((d.protocol, &d.id)) & 0xFF_FFFF);
+        d.id = format!("{:06X}", key.code(d.protocol, &d.id));
     }
     d
 }
@@ -932,6 +984,19 @@ mod tests {
 
     fn hashed(key: &Key, proto: &'static str, raw: &str) -> String {
         hide_id(key, Decoded::new(proto, raw.into())).id
+    }
+
+    #[test]
+    fn a_stable_salt_gives_one_code_across_runs() {
+        let salt = "a1".repeat(32); // 64 hex digits
+        let (k1, k2) = (Key::from_salt(Some(&salt)), Key::from_salt(Some(&salt)));
+        // The same sensor keeps one code whatever run built the key.
+        assert_eq!(hashed(&k1, "tpms_toyota", "0A1B2C3D"), hashed(&k2, "tpms_toyota", "0A1B2C3D"));
+        // Different sensors get different codes.
+        assert_ne!(hashed(&k1, "tpms_toyota", "0A1B2C3D"), hashed(&k1, "tpms_toyota", "0A1B2C3E"));
+        // A malformed or missing salt falls back to a random, never-stored key.
+        assert!(matches!(Key::from_salt(Some("xyz")), Key::Ephemeral(_)));
+        assert!(matches!(Key::from_salt(None), Key::Ephemeral(_)));
     }
 
     #[test]

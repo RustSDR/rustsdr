@@ -4209,6 +4209,11 @@ pub(crate) fn tmp_path(path: &std::path::Path) -> std::path::PathBuf {
     p.into()
 }
 
+/// Default days of tyre-sensor sightings to keep for the follower warning.
+fn default_follower_days() -> u32 {
+    90
+}
+
 /// Settings kept between runs: the sound output and, per kind of radio, how it was last used.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -4331,6 +4336,17 @@ pub(crate) struct Prefs {
     /// Devices the user marked as their own (keyed "<kind> <protocol> <id>"): a 24-hour-of-day tally
     /// of when each fixed ID is heard, so they see what a nearby receiver could log (`ui::decoders`).
     pub(crate) own_devices: std::collections::BTreeMap<String, crate::ui::decoders::OwnDevice>,
+    /// Follower warning opted in: tyre sensors then get a stable hash and their places are kept, so
+    /// a vehicle heard at several of your places can be flagged. Off keeps the per-run hash.
+    pub(crate) tpms_follower: bool,
+    /// How many days of tyre-sensor sightings to keep for the follower warning.
+    #[serde(default = "default_follower_days")]
+    pub(crate) tpms_follower_days: u32,
+    /// The install salt (hex) for the stable tyre-sensor hash; made when the follower warning is
+    /// first opted in, then kept so a sensor keeps its code.
+    pub(crate) tpms_salt: String,
+    /// Tyre sensors heard at the user's places over time, for the follower warning.
+    pub(crate) followers: sdr_session::followers::Followers,
     /// Workbench: demodulation, decoding chain, sync and fields per group of undecoded bursts.
     pub(crate) workbench: std::collections::BTreeMap<String, crate::ui::workbench::Setup>,
     /// Payload length of old ShockBurst links for the nRF24 decoder; 0 = Enhanced ShockBurst only.

@@ -1334,6 +1334,10 @@ impl App {
             s["protocols_disabled"] = json!(self.prefs.ism_off);
             s["force"] = json!(self.prefs.ism_force);
             s["min_rssi_db"] = json!(self.prefs.ism_min_rssi_db);
+            // With the follower warning on, the stable salt makes a tyre sensor keep one code.
+            if self.prefs.tpms_follower && !self.prefs.tpms_salt.is_empty() {
+                s["tpms_salt"] = json!(self.prefs.tpms_salt);
+            }
             s
         } else if id == "nrf24" {
             let mut s = settings;
@@ -2810,13 +2814,21 @@ impl App {
             .observe(now, kind, payload);
     }
 
-    /// A tyre-sensor decode: feed it to the vehicle grouping (sensors heard together are one car).
+    /// A tyre-sensor decode: feed it to the vehicle grouping (sensors heard together are one car),
+    /// and, when the follower warning is on, record where it was heard. The decoder uses a stable
+    /// hash for the ID only while the follower warning is on, so these records match across sessions.
     pub(crate) fn vehicles_observe(&mut self, payload: &Value) {
         if let (Some(proto), Some(id)) = (payload["protocol"].as_str(), payload["id"].as_str())
             && proto.starts_with("tpms_")
             && !id.is_empty()
         {
             self.rig.dec.vehicles.heard(id, self.now);
+            if self.prefs.tpms_follower
+                && let Some((lat, lon)) = self.prefs.location
+            {
+                let keep = self.prefs.tpms_follower_days as f64 * 86_400.0;
+                self.prefs.followers.record(id, sdr_session::followers::cell(lat, lon), unix_now(), keep);
+            }
         }
     }
 
@@ -3545,6 +3557,7 @@ impl App {
         let mut open_keys = false;
         let mut key_change = None;
         let mut own_toggle: Option<String> = None;
+        let mut follower_set: Option<bool> = None;
         let mut sat_doppler = false;
         // Edited against local copies (the message list below holds `st`); written back after the list.
         let mut alert_on = self.prefs.acars_alerts.on;
@@ -3757,6 +3770,30 @@ impl App {
                             ui.label(RichText::new(format!("Vehicle {} — {} sensors: {ids}", n + 1, car.len())).monospace().small());
                         }
                     });
+                }
+                // Follower warning: tyre sensors heard at several of your places over time.
+                ui.add_space(8.0);
+                let mut watch = self.prefs.tpms_follower;
+                if ui
+                    .checkbox(&mut watch, "Watch for followers")
+                    .on_hover_text("Keep a record of which tyre sensors are heard at your places, and warn if the same vehicle turns up at several of them. Codes are then kept stable (hashed with a salt on this computer) so a car can be matched across sessions; off keeps a code that is new every run. Needs your location set in Position.")
+                    .changed()
+                {
+                    follower_set = Some(watch);
+                }
+                if self.prefs.tpms_follower {
+                    let cands = self.prefs.followers.candidates();
+                    if cands.is_empty() {
+                        ui.label(RichText::new(format!("No follower seen. {} tyre sensors tracked; sightings kept {} days.", self.prefs.followers.len(), self.prefs.tpms_follower_days)).small().color(theme::TEXT_DIM));
+                    } else {
+                        ui.label(RichText::new(format!("⚠ {} tyre sensor(s) heard at several of your places:", cands.len())).color(theme::WARN));
+                        for (fid, places) in &cands {
+                            ui.label(RichText::new(format!("#{fid} — {} places", places.len())).monospace().small()).on_hover_text(places.join("   "));
+                        }
+                    }
+                    if self.prefs.location.is_none() {
+                        ui.label(RichText::new("Set your location in Position so places can be told apart.").small().color(theme::WARN));
+                    }
                 }
                 if !st.raw.is_empty() {
                     ui.horizontal(|ui| {
@@ -3980,6 +4017,20 @@ impl App {
                 self.prefs.own_devices.insert(k, OwnDevice { label, ..Default::default() });
             }
             self.save_prefs();
+        }
+        if let Some(on) = follower_set {
+            self.prefs.tpms_follower = on;
+            // Make a stable salt the first time it is turned on, so a sensor keeps one code.
+            if on && self.prefs.tpms_salt.is_empty() {
+                let mut s = [0u8; 32];
+                getrandom::fill(&mut s).expect("no random source");
+                self.prefs.tpms_salt = s.iter().map(|b| format!("{b:02x}")).collect();
+            }
+            self.save_prefs();
+            // Restart the ISM decoder so it uses (or drops) the stable tyre-sensor hash.
+            if self.rig.dec.running == Some("ism") {
+                self.start_decoder("ism");
+            }
         }
     }
 
