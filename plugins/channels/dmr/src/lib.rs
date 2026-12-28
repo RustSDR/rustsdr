@@ -21,6 +21,8 @@ mod dmr;
 mod dpmr;
 mod dstar;
 mod m17;
+#[cfg(not(target_arch = "wasm32"))]
+mod m17sig;
 mod mpt1327;
 mod nxdn;
 mod p25;
@@ -95,6 +97,10 @@ pub struct Settings {
     /// Show the probes inside the decoder (see `sdr_plugin_api::Probe`); off costs nothing.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub probes: bool,
+    /// M17 stream-signature public keys the user added: (signer callsign, hex of the secp256r1
+    /// public key, 64 octets X‖Y). Empty unless any were entered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub m17_keys: Vec<(String, String)>,
 }
 
 /// A directory entry the decoder acts on. [`rank`] works on any [`Digital`], so trunking
@@ -157,6 +163,7 @@ impl Default for Settings {
             color_code: None,
             p25_seed: None,
             probes: false,
+            m17_keys: Vec::new(),
         }
     }
 }
@@ -566,11 +573,25 @@ impl Receiver {
     }
 }
 
+/// Hex string → bytes, or `None` if it is not clean hex of whole octets.
+fn hex_bytes(s: &str) -> Option<Vec<u8>> {
+    let s = s.trim();
+    s.len().is_multiple_of(2).then_some(())?;
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+}
+
 impl Receiver {
     /// A Phase 2 scrambling seed for the P25 decoder; `None` keeps the one it has.
     pub fn p25_seed(&mut self, seed: Option<u64>) {
         if let (Some(s), Some(p)) = (seed, &mut self.p25) {
             p.set_seed(s);
+        }
+    }
+
+    /// The M17 stream-signature public keys the user added: (signer callsign, hex of the key).
+    pub fn set_m17_keys(&mut self, keys: &[(String, String)]) {
+        if let Some(m) = &mut self.m17 {
+            m.keys = keys.iter().filter_map(|(s, hex)| Some((s.clone(), hex_bytes(hex)?))).collect();
         }
     }
 
@@ -950,6 +971,7 @@ impl DigitalChannel {
         let rate = input_rate / factor as f64;
         let mut rx = Receiver::new(&settings.protocol);
         rx.p25_seed(settings.p25_seed);
+        rx.set_m17_keys(&settings.m17_keys);
         Self {
             // Keeps ±8 kHz: a 12.5 kHz channel with some tuning error.
             filter: Fir::lowpass(41, 8_000.0 / rate),
@@ -1083,6 +1105,7 @@ impl RxChannel for DigitalChannel {
         }
         // A seed belongs to the system: a retune without one keeps it.
         self.rx.p25_seed(s.p25_seed);
+        self.rx.set_m17_keys(&s.m17_keys);
         self.settings = s;
         Ok(())
     }

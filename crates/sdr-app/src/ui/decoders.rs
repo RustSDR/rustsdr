@@ -326,7 +326,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "digital",
         title: "Digital voice and speech (DMR, dPMR, NXDN, P25, YSF, D-Star, M17)",
-        what: "Who is talking on digital two-way radio: radio IDs, talkgroup or private call, colour code, talker alias, GPS positions and text messages from DMR repeaters and walkie-talkies, dPMR446, NXDN and P25 (with trunking control channels), the MPT 1327 analog trunking control channels, and callsigns, messages and positions from the amateur modes System Fusion, D-Star and M17. Speech is decoded and played (AMBE+2, D-Star AMBE and P25/YSF IMBE; not M17's Codec 2); encrypted calls are marked and stay silent.",
+        what: "Who is talking on digital two-way radio: radio IDs, talkgroup or private call, colour code, talker alias, GPS positions and text messages from DMR repeaters and walkie-talkies, dPMR446, NXDN and P25 (with trunking control channels), the MPT 1327 analog trunking control channels, and callsigns, messages and positions from the amateur modes System Fusion, D-Star and M17. Speech is decoded and played (AMBE+2, D-Star AMBE and P25/YSF IMBE; not M17's Codec 2); encrypted calls are marked and stay silent. A signed M17 stream is checked against the public keys you add (Decryption keys › M17 signatures) and shows as signed by whom, valid or invalid.",
         mode: Mode::Nfm,
         bandwidth_hz: 12_500.0,
     },
@@ -1314,6 +1314,11 @@ impl App {
         let settings = if matches!(id, "wmbus" | "zwave" | "ble_adv" | "zigbee" | "homeauto") {
             let mut s = settings;
             s["keys"] = self.key_settings(id);
+            s
+        } else if id == "digital" {
+            // M17 stream-signature public keys the user entered (Decryption keys tab).
+            let mut s = settings;
+            s["m17_keys"] = json!(self.m17_keys());
             s
         } else if id == "lora" {
             // Mesh channel keys the user entered, and the carrier (it corrects a drifting clock).

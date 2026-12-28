@@ -15,3 +15,8 @@ num-complex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sdr-vocoder = { path = "../../../crates/sdr-vocoder" }
+
+# M17 stream signatures are ECDSA (secp256r1); ring is native-only (not built for wasm), so the
+# browser build shows "signed" without a verdict.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ring = "0.17"

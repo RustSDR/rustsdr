@@ -315,6 +315,11 @@ impl App {
         self.ai_keys.iter().filter_map(|(name, b64)| Some((name.strip_prefix(net)?.strip_prefix(':')?.to_string(), b64.clone()))).collect()
     }
 
+    /// M17 stream-signature public keys the user saved: (signer callsign, hex of the key).
+    pub(crate) fn m17_keys(&self) -> Vec<(String, String)> {
+        self.ai_keys.iter().filter_map(|(name, hex)| Some((name.strip_prefix("m17sig:")?.to_string(), hex.clone()))).collect()
+    }
+
     /// Meshtastic and MeshCore channels: the saved ones, one click for the public channels, and a
     /// row to add another (channel name and its base64 key from the app's channel settings).
     fn mesh_keys_ui(&mut self, ui: &mut egui::Ui) -> bool {
@@ -487,6 +492,55 @@ impl App {
         changed
     }
 
+    /// M17 stream signatures: a signer's callsign and their secp256r1 public key. A signed M17 voice
+    /// stream from them then shows "signed by X, valid" or "invalid"; without a key, only "signed".
+    fn m17_keys_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        if !theme::fold(ui, "M17 stream signatures", "M17 voice streams can be signed. Add a station's public key and a signed stream from them reads as valid or invalid; without a key it only shows as signed.") {
+            return false;
+        }
+        egui::CollapsingHeader::new("Key format").id_salt("m17-keys-help").show(ui, |ui| {
+            for line in [
+                "Callsign: the signer's M17 callsign, exactly as sent.",
+                "Key: the secp256r1 (NIST P-256) public key, 128 hex digits (the 64-octet key, X then Y), or 130 with the leading 04.",
+                "Signatures are checked on the desktop app; the browser build shows a stream as signed but cannot verify it.",
+            ] {
+                ui.label(RichText::new(format!("•  {line}")).small());
+            }
+        });
+        let mut changed = false;
+        for (signer, _) in self.m17_keys() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&signer).monospace().strong());
+                ui.label(RichText::new("•••• saved").color(theme::GOOD));
+                if theme::named(ui.button("🗑").on_hover_text("Forget this key"), &format!("Forget M17 key {signer}")).clicked() {
+                    self.ai_keys.remove(&format!("m17sig:{signer}"));
+                    changed = true;
+                }
+            });
+        }
+        let t = &mut self.keys.typing;
+        let signer = t.entry("m17:signer".into()).or_default().trim().to_string();
+        let key: String = t.entry("m17:key".into()).or_default().chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
+        let ok = !signer.is_empty() && key.bytes().all(|b| b.is_ascii_hexdigit()) && (key.len() == 128 || (key.len() == 130 && key.starts_with("04")));
+        ui.horizontal(|ui| {
+            theme::named(ui.add(egui::TextEdit::singleline(t.get_mut("m17:signer").unwrap()).hint_text("signer callsign").desired_width(140.0)), "M17 signer callsign");
+            theme::named(ui.add(egui::TextEdit::singleline(t.get_mut("m17:key").unwrap()).hint_text("public key, hex").desired_width(300.0)), "M17 public key (hex)");
+            if theme::named(ui.add_enabled(ok, egui::Button::new("Save")), "Save M17 signature key").clicked() {
+                // Store the 64-octet form (drop a 130-digit key's leading 04 tag).
+                let hex = if key.len() == 130 { &key[2..] } else { &key[..] };
+                self.ai_keys.insert(format!("m17sig:{signer}"), hex.to_string());
+                t.remove("m17:signer");
+                t.remove("m17:key");
+                changed = true;
+            }
+            let typed = |k: &str| t.get(k).is_some_and(|s| !s.is_empty());
+            if !ok && typed("m17:key") && typed("m17:signer") {
+                ui.label(RichText::new("needs 128 hex digits (a 64-byte key)").small().color(theme::WARN));
+            }
+        });
+        changed
+    }
+
     /// Thread: one network key for the 802.15.4 decoder. It opens the MAC layer and MLE; Matter's
     /// own session keys are not the network key, so Matter stays encrypted.
     fn thread_key_ui(&mut self, ui: &mut egui::Ui) -> bool {
@@ -538,6 +592,10 @@ impl App {
         if self.rig.dec.running == Some("lora") {
             self.start_decoder("lora");
         }
+        // M17 stream-signature keys ride the digital decoder's settings; restart it to apply them.
+        if self.rig.dec.running == Some("digital") {
+            self.start_decoder("digital");
+        }
         let keys = [
             ("wmbus", self.key_settings("wmbus")),
             ("zwave", self.key_settings("zwave")),
@@ -578,6 +636,7 @@ impl App {
                         (1, "Mesh channels", "Meshtastic and MeshCore channel keys"),
                         (2, "Bluetooth", "Xiaomi, BTHome and Victron sensors, and keys entered on device rows"),
                         (3, "Thread", "The network key of your own Thread network"),
+                        (4, "M17 signatures", "Public keys that check signed M17 voice streams"),
                     ],
                 );
                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -589,7 +648,8 @@ impl App {
                             app.row_keys_ui(ui);
                             c
                         }
-                        _ => app.thread_key_ui(ui),
+                        3 => app.thread_key_ui(ui),
+                        _ => app.m17_keys_ui(ui),
                     };
                     if changed {
                         if app.save_secrets().is_err() {

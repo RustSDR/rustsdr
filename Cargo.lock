@@ -5689,6 +5689,7 @@ name = "sdr-ch-dmr"
 version = "0.1.0"
 dependencies = [
  "num-complex",
+ "ring",
  "sdr-core",
  "sdr-dsp",
  "sdr-plugin-api",

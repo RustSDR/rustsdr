@@ -227,6 +227,13 @@ struct Call {
     reported: (Option<String>, Option<Gps>),
     start: i64,
     last: i64,
+    /// Signed stream (TYPE bit 11). The frames that go into the hash (number ‖ 16-octet payload, in
+    /// order, the 0x7FFB authentication frame included), the 64-octet signature as its four frames
+    /// arrive (0x7FFC–0x7FFE and 0xFFFF), and which of the four arrived.
+    signed: bool,
+    hashed: Vec<(u16, [u8; 16])>,
+    sig: [u8; 64],
+    sig_have: u8,
 }
 
 #[derive(Default)]
@@ -240,6 +247,9 @@ pub struct M17 {
     packet: Option<Packet>,
     /// Codec 2 frames: 16 octets (two 3200 frames) or 8 (one 1600 frame).
     pub voice: Vec<Voice>,
+    /// Signer callsign → the secp256r1 public key the user added for them, to check stream
+    /// signatures. Native only: the browser build cannot run the check.
+    pub keys: Vec<(String, Vec<u8>)>,
 }
 
 impl M17 {
@@ -327,11 +337,41 @@ impl M17 {
     }
 
     fn end(&mut self, out: &mut Vec<Digital>) {
-        if let Some(c) = &self.call {
-            out.push(self.ev("voice_end", &c.lsf));
+        // `ev` reads `self.call` for the duration and text, so the call stays set until after it.
+        if let Some(signed) = self.call.as_ref().map(|c| c.signed) {
+            let lsf = self.call.as_ref().unwrap().lsf;
+            let mut d = self.ev("voice_end", &lsf);
+            if signed {
+                d.info = Some(format!("{} · {}", d.info.unwrap_or_default(), self.verdict(self.call.as_ref().unwrap())));
+            }
+            out.push(d);
         }
         self.call = None;
         self.lich.clear();
+    }
+
+    /// A signed stream's verdict: who signed it and whether the signature checks out under a public
+    /// key the user added. Native only; the browser build cannot run the check.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn verdict(&self, c: &Call) -> String {
+        if c.sig_have != 0b1111 || c.hashed.is_empty() {
+            return "signature incomplete".into();
+        }
+        // The authentication frame 0x7FFB opens with the signer's callsign (6 octets).
+        let signer = c.hashed.iter().find(|(n, _)| *n == 0x7FFB).map(|(_, p)| callsign(val(&bytes_to_bits(&p[..6]))));
+        match signer.filter(|s| !s.is_empty()) {
+            Some(s) => match self.keys.iter().find(|(name, _)| name.eq_ignore_ascii_case(&s)) {
+                Some((_, key)) if crate::m17sig::verify(&c.hashed, &c.sig, key) => format!("signed by {s}, valid"),
+                Some(_) => format!("signed by {s}, INVALID"),
+                None => format!("signed by {s}, no key added for them"),
+            },
+            None => "signed, signer unknown".into(),
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn verdict(&self, _c: &Call) -> String {
+        "signed (checked on the desktop app)".into()
     }
 
     fn lsf(&mut self, s: i64, l: [u8; 30], out: &mut Vec<Digital>) {
@@ -351,6 +391,10 @@ impl M17 {
                 reported: (None, None),
                 start: s,
                 last: s,
+                signed: typ >> 11 & 1 == 1,
+                hashed: Vec::new(),
+                sig: [0; 64],
+                sig_have: 0,
             });
         }
         let Some(c) = &mut self.call else { return };
@@ -388,19 +432,36 @@ impl M17 {
                 3 => 8,
                 _ => 0,
             };
+            // The 18-octet frame (number ‖ 16-octet payload); needed for voice and for the signature.
+            let p = (n > 0 || c.signed).then(|| bits_to_bytes(&unconv(&t3[96..], 144, &P2)));
             if n > 0 {
                 // Frames lost in a fade play as 40 ms of silence each (an empty frame), so the
                 // speech after them keeps its timing.
                 for _ in 1..k {
                     self.voice.push(Voice { protocol: "M17", slot: 0, frame: Vec::new(), encrypted: typ >> 3 & 3 != 0 });
                 }
-                let p = bits_to_bytes(&unconv(&t3[96..], 144, &P2));
                 self.voice.push(Voice {
                     protocol: "M17",
                     slot: 0,
-                    frame: p[2..2 + n].to_vec(),
+                    frame: p.as_ref().map(|p| p[2..2 + n].to_vec()).unwrap_or_default(),
                     encrypted: typ >> 3 & 3 != 0,
                 });
+            }
+            // A signed stream's signature is in its last four frames (0x7FFC–0x7FFE and 0xFFFF, the
+            // last with the end-of-stream bit set); every other frame, the 0x7FFB authentication
+            // frame included, goes into the hash. A frame lost in a fade leaves a gap, so the hash
+            // will not match and the stream reads as not verified — which is the honest result.
+            if let Some(p) = p.filter(|_| c.signed) {
+                let fn_ = u16::from_be_bytes([p[0], p[1]]);
+                let pay: [u8; 16] = p[2..18].try_into().unwrap_or([0; 16]);
+                match fn_ & 0x7FFF {
+                    i @ 0x7FFC..=0x7FFF => {
+                        let i = i as usize - 0x7FFC;
+                        c.sig[i * 16..i * 16 + 16].copy_from_slice(&pay);
+                        c.sig_have |= 1 << i;
+                    }
+                    _ => c.hashed.push((fn_, pay)),
+                }
             }
         }
         self.lich.retain(|&(.., at)| s - at < 6 * FRAME_SYMS * sps);
