@@ -51,7 +51,8 @@ What changed for users, newest first. The git history has the detail.
   device's scans. Kept on your computer; shared only when you copy it. Needs your location set.
 - GNSS jamming warning on the GPS page: when the signal from the satellites drops sharply all at
   once — every satellite's carrier-to-noise ratio falling together, the sign of a jammer — the page
-  shows a warning. Built from the receiver's own once-a-second satellite snapshot.
+  shows a warning. A second warning appears when the receiver's own position jumps impossibly far
+  between fixes, the clearest sign of spoofing. Both from the once-a-second satellite snapshot.
 - GNSS interference map: aircraft flying through a jammed or spoofed area report a degraded position
   (a low navigation integrity category or accuracy), so when several aircraft in one area report one at once the
   Map marks that area with a red ⚠ and the aircraft list header says how many such areas are live.
