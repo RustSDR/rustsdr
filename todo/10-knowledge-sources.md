@@ -189,7 +189,6 @@ Read: arXiv 2608.05247 (control channels of TETRA, TETRAPOL and P25) and arXiv 2
 - [ ] Trunked calls from the start: with the voice channel inside a wide capture, keep a short IQ ring per capture and, when a grant arrives, decode the voice channel from the samples buffered before it, so no call loses its first syllables (`crates/sdr-session/src/trunk.rs`). M.
 - [ ] One polyphase channeliser for a wide capture feeding every control-channel decoder in it, each in its own worker. M.
 - [ ] TETRAPOL control channel (GMSK, 8 kbit/s, BT 0.3; descrambling, rate-1/2 convolutional code, BCH/PCH/RCH channels): system and cell information and neighbours only, like the other trunked systems; only if an open specification gives the layout. M.
-- [ ] ISM decoders known for false hits on EV1527-type remotes (Akhan-100F14, Smoke-GS558): off by default when RustSDR has them, or a stricter check. S.
 - [ ] "What your own devices give away": for devices the user marks as their own (tyre sensors, remotes, alarm sensors), how often each fixed ID is heard and at which hours, so they see what a neighbour's receiver could log. S.
 
 ### From airframes-mcp (MIT) and Airframes' ACARS decoder (MIT)
