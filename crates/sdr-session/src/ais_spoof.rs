@@ -3,13 +3,14 @@
 //! When several ships in one area do this at once it is an episode, shown on the map like the ADS-B
 //! one (the Areas machinery is shared with `gnss`).
 //!
-//! Two shapes are read: the impossible jump, and a pile-up — many ships reporting the exact same
-//! point (a spoofer forcing every receiver onto one coordinate). Both open an episode shown on the
-//! map the same way. Limits: circling in place and sitting on land are not read yet, and neither is
-//! a lone glitching receiver — a jump area needs two ships at once, a pile needs five.
+//! Three shapes are read: the impossible jump, a pile-up — many ships reporting the exact same point
+//! (a spoofer forcing every receiver onto one coordinate) — and circling in place (a track that
+//! loops without going anywhere). All open an episode shown on the map the same way. Limits: sitting
+//! on land is not read yet, and neither is a lone glitching receiver — an area needs two ships, a
+//! pile needs five; one ship circling (common for fishing or waiting) only counts with others.
 
 use crate::gnss::{Areas, Episode};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Faster than this (knots) between two reports is not a real ship — the fastest ferries make ~45.
 const MAX_KN: f64 = 80.0;
@@ -25,6 +26,19 @@ const FINE_DEG: f64 = 0.0001;
 /// This many distinct ships on one ~10 m cell is a pile-up, not a dock.
 /// shortcut: a fixed cell size; a spoof that scatters the pile over tens of metres slips through.
 const PILE_SHIPS: usize = 5;
+/// Recent positions kept per ship, to see a circle.
+const TRACK_LEN: usize = 16;
+/// Keep a track point only when the ship has moved this far (nautical miles) from the last one, so a
+/// short window of points spans enough of the circle to see the turn (not a dense same-spot cluster).
+const STEP_NM: f64 = 0.05;
+/// Total absolute heading change over the track for a loop (three quarters, to tell a loop from one
+/// course change). shortcut: with the step above this catches circles up to ~0.13 nm radius; a wider
+/// circle sweeps too slowly across the window.
+const CIRCLE_TURN_DEG: f64 = 270.0;
+/// Net displacement under this (nautical miles) means it stayed in place.
+const CIRCLE_NET_NM: f64 = 1.0;
+/// But the path must be at least this long, so jitter at anchor is not a circle.
+const CIRCLE_PATH_NM: f64 = 0.5;
 
 /// One ship position report.
 pub struct Report {
@@ -39,18 +53,49 @@ pub struct Spoof {
     last: BTreeMap<u32, (f64, f64, f64)>,
     /// Fine cell → the ships currently reporting that exact point, for the pile-up check.
     pile: BTreeMap<(i64, i64), BTreeSet<u32>>,
+    /// MMSI → its recent positions, for the circling check.
+    tracks: BTreeMap<u32, VecDeque<(f64, f64)>>,
     areas: Areas,
 }
 
 impl Default for Spoof {
     fn default() -> Self {
-        Self { last: BTreeMap::new(), pile: BTreeMap::new(), areas: Areas::new(MIN_SHIPS) }
+        Self { last: BTreeMap::new(), pile: BTreeMap::new(), tracks: BTreeMap::new(), areas: Areas::new(MIN_SHIPS) }
     }
 }
 
 /// The ~10 m cell a position falls in.
 fn fine_cell(lat: f64, lon: f64) -> (i64, i64) {
     ((lat / FINE_DEG).round() as i64, (lon / FINE_DEG).round() as i64)
+}
+
+/// Initial bearing from one point to another, degrees.
+fn bearing(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let (p1, p2) = (lat1.to_radians(), lat2.to_radians());
+    let dl = (lon2 - lon1).to_radians();
+    let y = dl.sin() * p2.cos();
+    let x = p1.cos() * p2.sin() - p1.sin() * p2.cos() * dl.cos();
+    y.atan2(x).to_degrees()
+}
+
+/// Signed smallest difference between two bearings, in (−180, 180].
+fn turn(a: f64, b: f64) -> f64 {
+    (b - a + 540.0).rem_euclid(360.0) - 180.0
+}
+
+/// Whether a track loops in place: it turns through a full loop and a half but ends near where it
+/// began, after travelling a real distance.
+fn circling(track: &VecDeque<(f64, f64)>) -> bool {
+    if track.len() < TRACK_LEN {
+        return false;
+    }
+    let pts: Vec<_> = track.iter().collect();
+    let legs: Vec<(f64, f64)> = pts.windows(2).map(|w| (bearing(w[0].0, w[0].1, w[1].0, w[1].1), nm_between(w[0].0, w[0].1, w[1].0, w[1].1))).collect();
+    let path: f64 = legs.iter().map(|l| l.1).sum();
+    let swept: f64 = legs.windows(2).map(|w| turn(w[0].0, w[1].0).abs()).sum();
+    let (f, l) = (pts[0], pts[pts.len() - 1]);
+    let net = nm_between(f.0, f.1, l.0, l.1);
+    swept >= CIRCLE_TURN_DEG && net < CIRCLE_NET_NM && path > CIRCLE_PATH_NM
 }
 
 /// Great-circle distance in nautical miles.
@@ -83,8 +128,20 @@ impl Spoof {
         if self.last.len() >= MAX_SHIPS {
             self.last.clear();
             self.pile.clear();
+            self.tracks.clear();
         }
         self.last.insert(r.mmsi, (r.lat, r.lon, r.now));
+        // Circling: a track that loops without going anywhere. Keep points spaced by distance.
+        let track = self.tracks.entry(r.mmsi).or_default();
+        if track.back().is_none_or(|&(la, lo)| nm_between(la, lo, r.lat, r.lon) >= STEP_NM) {
+            track.push_back((r.lat, r.lon));
+            while track.len() > TRACK_LEN {
+                track.pop_front();
+            }
+        }
+        if circling(track) {
+            self.areas.flag(&r.mmsi.to_string(), r.lat, r.lon, r.now);
+        }
         // Pile-up: too many distinct ships on one exact point.
         let set = self.pile.entry(fine_cell(r.lat, r.lon)).or_default();
         set.insert(r.mmsi);
@@ -156,6 +213,22 @@ mod tests {
             s.observe(&r(m, 50.0 + f64::from(m) * 0.0003, 8.0, 0.0));
         }
         assert!(s.active().is_empty());
+    }
+
+    #[test]
+    fn a_looping_track_is_circling_and_a_straight_one_is_not() {
+        // A full circle of radius 0.1 nm, 16 points.
+        let rad = 0.1 / 60.0; // 0.1 nm in degrees of latitude
+        let loop_: VecDeque<(f64, f64)> = (0..TRACK_LEN)
+            .map(|k| {
+                let a = k as f64 * std::f64::consts::TAU / TRACK_LEN as f64;
+                (40.0 + rad * a.cos(), 10.0 + rad * a.sin())
+            })
+            .collect();
+        assert!(circling(&loop_), "a full loop is circling");
+        // A straight line of the same length is not.
+        let line: VecDeque<(f64, f64)> = (0..TRACK_LEN).map(|k| (40.0 + k as f64 * 0.001, 10.0)).collect();
+        assert!(!circling(&line));
     }
 
     #[test]
