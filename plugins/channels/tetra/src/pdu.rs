@@ -62,6 +62,28 @@ pub struct Cell {
     pub carrier: u16,
     /// Air-interface encryption advertised in the BS service details.
     pub aie: bool,
+    /// Neighbour cells advertised in D-NWRK-BROADCAST (§18.4.1.4.1), empty until one is heard.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub neighbours: Vec<Neighbour>,
+}
+
+/// One neighbour cell from D-NWRK-BROADCAST (§18.5.17, table 18.47). A type-2 field left off air is
+/// `None`, which the spec defines as "same as the serving cell". The main carrier number is kept raw
+/// (like [`Cell::carrier`]); converting it to Hz needs the serving cell's band, which is not decoded.
+#[derive(Clone, Debug, Serialize, PartialEq, Default)]
+pub struct Neighbour {
+    /// Cell identifier (serving-cell-relative, 5 bits).
+    pub cell_id: u8,
+    /// Main carrier number (12 bits).
+    pub carrier: u16,
+    /// Whether the neighbour is synchronised to the serving cell.
+    pub synced: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcc: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mnc: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub la: Option<u16>,
 }
 
 // ---------- SYNC (BSCH, 60 bits) ----------
@@ -312,8 +334,12 @@ pub fn llc_tl_sdu(b: &[bool]) -> Option<&[bool]> {
     b.get(header..b.len().checked_sub(fcs)?)
 }
 
-/// MLE protocol discriminator of CMCE.
+/// MLE protocol discriminator of CMCE (§18.5.21, table 18.60: `010`).
 const MLE_CMCE: u64 = 2;
+/// MLE protocol discriminator of the MLE's own PDUs (§18.5.21: `101`).
+const MLE_MLE: u64 = 5;
+/// Downlink MLE PDU type of D-NWRK-BROADCAST (§18.4.1.4.1, table 18.2: `010`).
+const D_NWRK_BROADCAST: u64 = 2;
 
 // ---------- CMCE ----------
 
@@ -415,6 +441,44 @@ fn party(r: &mut BitReader) -> Option<Option<u32>> {
     }
 }
 
+// ---------- MLE D-NWRK-BROADCAST (neighbour cells) ----------
+
+/// The neighbour cells in a D-NWRK-BROADCAST TL-SDU (§18.4.1.4.1, table 18.2), or `None` if the
+/// TL-SDU is not one. The serving-cell re-select parameters, service level and network time are
+/// read past but not kept; only the neighbour list is returned.
+pub fn parse_nwrk(tl_sdu: &[bool]) -> Option<Vec<Neighbour>> {
+    let mut r = BitReader::new(tl_sdu);
+    if r.get(3)? != MLE_MLE || r.get(3)? != D_NWRK_BROADCAST {
+        return None;
+    }
+    r.get(16)?; // cell re-select parameters (type 1)
+    r.get(2)?; // cell service level (type 1)
+    type2(&mut r, 48)?; // TETRA network time
+    let count = type2(&mut r, 3)?.unwrap_or(0); // number of neighbour cells (absent: none follow)
+    (0..count).map(|_| parse_neighbour(&mut r)).collect()
+}
+
+/// One neighbour cell information element (§18.5.17, table 18.47): five type-1 fields, then ten
+/// type-2 fields each with its own P-bit, in order.
+fn parse_neighbour(r: &mut BitReader) -> Option<Neighbour> {
+    let cell_id = r.get(5)? as u8;
+    r.get(2)?; // cell reselection types supported
+    let synced = r.get_bool()?;
+    r.get(2)?; // cell service level
+    let carrier = r.get(12)? as u16;
+    type2(r, 10)?; // main carrier number extension
+    let mcc = type2(r, 10)?.map(|v| v as u16);
+    let mnc = type2(r, 14)?.map(|v| v as u16);
+    let la = type2(r, 14)?.map(|v| v as u16);
+    type2(r, 3)?; // maximum MS transmit power
+    type2(r, 4)?; // minimum RX access level
+    type2(r, 16)?; // subscriber class
+    type2(r, 12)?; // BS service details
+    type2(r, 5)?; // timeshare cell and AI encryption information
+    type2(r, 6)?; // TDMA frame offset
+    Some(Neighbour { cell_id, carrier, synced, mcc, mnc, la })
+}
+
 /// The SDS user data of type 4: protocol identifier, the SDS-TL header for PIDs ≥ 128, then text or
 /// a LIP short location report.
 fn sds_user_data(data: &[bool], calling: Option<u32>) -> Option<Cmce> {
@@ -484,6 +548,45 @@ fn lip_decode(raw: u64, full: f64, bits: usize) -> f64 {
 fn put_party(w: &mut BitWriter, ssi: u32) {
     w.put(1, 2);
     w.put(ssi as u64, 24);
+}
+
+/// A type-2 element on transmit: the P-bit, then `width` bits when `value` is `Some`.
+fn put_type2(w: &mut BitWriter, value: Option<u64>, width: usize) {
+    match value {
+        Some(v) => {
+            w.put_bool(true);
+            w.put(v, width);
+        }
+        None => w.put_bool(false),
+    }
+}
+
+/// Builds a D-NWRK-BROADCAST TL-SDU advertising `cells` (§18.4.1.4.1 / §18.5.17). Serving-cell
+/// parameters and network time are sent empty; each neighbour carries its type-1 fields and its
+/// optional MCC/MNC/LA, the other type-2 fields absent.
+pub fn nwrk_broadcast(cells: &[Neighbour]) -> Vec<bool> {
+    let mut w = BitWriter::default();
+    w.put(MLE_MLE, 3);
+    w.put(D_NWRK_BROADCAST, 3);
+    w.put(0, 16); // cell re-select parameters
+    w.put(0, 2); // cell service level
+    w.put_bool(false); // no TETRA network time
+    put_type2(&mut w, Some(cells.len() as u64), 3); // number of neighbour cells
+    for c in cells {
+        w.put(c.cell_id as u64, 5);
+        w.put(0, 2); // cell reselection types supported
+        w.put_bool(c.synced);
+        w.put(0, 2); // cell service level
+        w.put(c.carrier as u64, 12);
+        put_type2(&mut w, None, 10); // main carrier number extension
+        put_type2(&mut w, c.mcc.map(u64::from), 10);
+        put_type2(&mut w, c.mnc.map(u64::from), 14);
+        put_type2(&mut w, c.la.map(u64::from), 14);
+        for width in [3, 4, 16, 12, 5, 6] {
+            put_type2(&mut w, None, width); // power, access, subclass, BS details, timeshare/AIE, TDMA offset
+        }
+    }
+    w.bits
 }
 
 pub fn cmce_setup(call_id: u16, calling: u32, encrypted: bool) -> Vec<bool> {
@@ -601,6 +704,20 @@ mod tests {
         assert_eq!(access_assign_traffic(build_access_assign(Some(6)), false), Some(6));
         assert_eq!(access_assign_traffic(build_access_assign(Some(6)), true), None);
         assert_eq!(access_assign_traffic(build_access_assign(None), false), None);
+    }
+
+    #[test]
+    fn nwrk_broadcast_round_trips() {
+        let cells = vec![
+            Neighbour { cell_id: 1, carrier: 3600, synced: true, mcc: Some(250), mnc: Some(13), la: Some(42) },
+            Neighbour { cell_id: 7, carrier: 120, synced: false, mcc: None, mnc: None, la: None },
+        ];
+        // Carried in a MAC-RESOURCE, as on air; a non-D-NWRK TL-SDU is ignored.
+        let block = build_resource(0, None, 0, &nwrk_broadcast(&cells), 268);
+        let res = parse_resource(&block).unwrap();
+        let sdu = llc_tl_sdu(&res.sdu).unwrap();
+        assert_eq!(parse_nwrk(sdu), Some(cells));
+        assert_eq!(parse_nwrk(&cmce_release(5)), None);
     }
 
     #[test]

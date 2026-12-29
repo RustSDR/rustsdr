@@ -85,6 +85,20 @@ impl App {
                         .color(if aie { theme::WARN } else { theme::TEXT }),
                 );
                 ui.end_row();
+                if let Some(ns) = c["neighbours"].as_array().filter(|ns| !ns.is_empty()) {
+                    let list: Vec<String> = ns
+                        .iter()
+                        .map(|n| {
+                            let mut s = format!("cell {} (carrier {}", n["cell_id"].as_u64().unwrap_or(0), n["carrier"].as_u64().unwrap_or(0));
+                            if let Some(la) = n["la"].as_u64() {
+                                s += &format!(", LA {la}");
+                            }
+                            s.push(')');
+                            s
+                        })
+                        .collect();
+                    field(ui, "Neighbour cells", list.join("; "));
+                }
             });
         }
 

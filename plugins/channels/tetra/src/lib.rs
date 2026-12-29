@@ -2,7 +2,7 @@
 //! downlink slot by slot with the real EN 300 392-2 burst layouts, scrambling, RCPC coding, interleaving,
 //! CRC and AACH Reed-Muller code (ported from osmo-tetra, see the module docs), so it reads real cells.
 //! It recovers unencrypted content only: cell / network information (MCC/MNC/colour code/LA/main
-//! carrier, and whether air-interface encryption is on), CMCE call control (setup / tx-grant / release),
+//! carrier, the D-NWRK-BROADCAST neighbour cells, and whether air-interface encryption is on), CMCE call control (setup / tx-grant / release),
 //! SDS status/text and LIP positions. Real TCH/S speech is not decoded; the demo cell's own speech
 //! frames play through the ACELP-style synthesiser.
 //!
@@ -186,8 +186,11 @@ impl Receiver {
             }
             return;
         }
-        if let Some(cmce) = pdu::llc_tl_sdu(&res.sdu).and_then(pdu::parse_mle) {
+        let tl_sdu = pdu::llc_tl_sdu(&res.sdu);
+        if let Some(cmce) = tl_sdu.and_then(pdu::parse_mle) {
             self.cmce(cmce, res);
+        } else if let Some(neighbours) = tl_sdu.and_then(pdu::parse_nwrk) {
+            self.cell.neighbours = neighbours; // emitted by the cell-changed check in process()
         }
     }
 
