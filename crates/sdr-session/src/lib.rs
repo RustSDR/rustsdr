@@ -13,6 +13,7 @@ pub mod fpv;
 pub mod gnss;
 pub mod gnss_health;
 pub mod history;
+pub mod landmask;
 pub mod rogue_cell;
 pub mod hunt;
 pub mod offline;

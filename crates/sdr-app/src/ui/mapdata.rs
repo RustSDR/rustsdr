@@ -14,6 +14,7 @@ use super::theme;
 use crate::platform::{Download, Got, download};
 use eframe::egui::{self, Color32, RichText};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 pub(crate) const AIRPORTS_URL: &str = "https://davidmegginson.github.io/ourairports-data/airports.csv";
 pub(crate) const AIRPORT_FREQS_URL: &str = "https://davidmegginson.github.io/ourairports-data/airport-frequencies.csv";
@@ -21,6 +22,11 @@ pub(crate) const AIRCRAFT_URL: &str = "https://s3.opensky-network.org/data-sampl
 /// Zone outlines from HB9HIL's hamradio-zones-geojson (MIT), downloaded on request, never bundled.
 pub(crate) const CQ_ZONES_URL: &str = "https://raw.githubusercontent.com/HB9HIL/hamradio-zones-geojson/main/cqzones.geojson";
 pub(crate) const ITU_ZONES_URL: &str = "https://raw.githubusercontent.com/HB9HIL/hamradio-zones-geojson/main/ituzones.geojson";
+/// Natural Earth 1:50m land outline (public domain), downloaded on request for the AIS
+/// land-stranding check (`sdr_session::landmask`), never bundled.
+pub(crate) const COASTLINE_URL: &str = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_land.geojson";
+#[cfg(not(target_arch = "wasm32"))]
+const COASTLINE_FILE: &str = "ne_50m_land.geojson";
 /// Current activation spots from the programmes' public APIs, fetched only when the user asks and
 /// kept in memory for the session (never written to disk). Each spot carries the reference's position.
 pub(crate) const POTA_SPOTS_URL: &str = "https://api.pota.app/spot/activator";
@@ -320,14 +326,15 @@ enum Job {
     OpenSky,
     CqZones,
     ItuZones,
+    Coastline,
     Pota,
     Sota,
     Wwff,
 }
 
-/// The airports, aircraft database and zone outlines read from disk.
+/// The airports, aircraft database, zone outlines and coastline read from disk.
 #[cfg(not(target_arch = "wasm32"))]
-type Kept = (Vec<Airport>, HashMap<String, Vec<(String, f64)>>, HashMap<String, String>, Vec<Zone>, Vec<Zone>);
+type Kept = (Vec<Airport>, HashMap<String, Vec<(String, f64)>>, HashMap<String, String>, Vec<Zone>, Vec<Zone>, Option<Arc<sdr_session::landmask::Land>>);
 
 /// The layers, what is on, and downloads under way.
 #[derive(Default)]
@@ -340,6 +347,9 @@ pub(crate) struct MapData {
     pub(crate) traffic: Vec<Traffic>,
     pub(crate) cq_zones: Vec<Zone>,
     pub(crate) itu_zones: Vec<Zone>,
+    /// Coastline for the AIS land-stranding check, downloaded on request. Shared (Arc) with the AIS
+    /// spoof detector, which the app syncs it into each frame.
+    pub(crate) land: Option<Arc<sdr_session::landmask::Land>>,
     /// POTA, SOTA and WWFF activation spots, fetched on request and kept only for the session.
     pub(crate) spots: Vec<ActivationSpot>,
     pub(crate) show_airports: bool,
@@ -388,12 +398,13 @@ impl MapData {
                     let aircraft = read("aircraftDatabase.csv").map(|t| parse_aircraft_db(&t)).unwrap_or_default();
                     let cq = read("cqzones.geojson").map(|t| parse_zones(&t, "cq_zone_number", "cq_zone_name_loc")).unwrap_or_default();
                     let itu = read("ituzones.geojson").map(|t| parse_zones(&t, "itu_zone_number", "itu_zone_name_loc")).unwrap_or_default();
-                    _ = tx.send((airports, freqs, aircraft, cq, itu));
+                    let land = read(COASTLINE_FILE).and_then(|t| sdr_session::landmask::Land::from_geojson(&t).ok()).map(Arc::new);
+                    _ = tx.send((airports, freqs, aircraft, cq, itu, land));
                     ctx.request_repaint();
                 });
                 self.kept = Some(rx);
             }
-            if let Some(Ok((airports, freqs, aircraft, cq, itu))) = self.kept.as_ref().map(|r| r.try_recv()) {
+            if let Some(Ok((airports, freqs, aircraft, cq, itu, land))) = self.kept.as_ref().map(|r| r.try_recv()) {
                 self.kept = None;
                 // A download that finished first wins.
                 if self.airports.is_empty() {
@@ -412,6 +423,9 @@ impl MapData {
                 }
                 if self.itu_zones.is_empty() {
                     self.itu_zones = itu;
+                }
+                if self.land.is_none() {
+                    self.land = land;
                 }
             }
         }
@@ -521,6 +535,15 @@ impl MapData {
                     keep("ituzones.geojson");
                 }
             }
+            Job::Coastline => match sdr_session::landmask::Land::from_geojson(&text) {
+                Ok(l) => {
+                    self.status = Some(format!("Coastline: {} land polygons", l.len()));
+                    self.land = Some(Arc::new(l));
+                    #[cfg(not(target_arch = "wasm32"))]
+                    keep(COASTLINE_FILE);
+                }
+                Err(e) => self.status = Some(format!("Coastline: {e}")),
+            },
             // Spots are never written to disk: they are stale within minutes.
             Job::Pota => self.merge_spots("POTA", parse_pota(&text)),
             Job::Sota => self.merge_spots("SOTA", parse_sota(&text)),
@@ -600,6 +623,15 @@ impl MapData {
             self.start(&ctx, job, url);
         }
         ui.horizontal_wrapped(|ui| {
+            if self.land.is_none() {
+                if ui.add_enabled(!self.busy(Job::Coastline), egui::Button::new("Download coastline")).on_hover_text("Natural Earth 1:50m land outline (about 3 MB, public domain), from the natural-earth-vector dataset, downloaded only when you click; kept in the settings folder, nothing sent. Used for the Ships map's land-stranding warning — AIS targets reporting a position on land.").clicked() {
+                    self.start(&ctx, Job::Coastline, COASTLINE_URL);
+                }
+            } else {
+                ui.label(dim("Coastline loaded (Ships land check)"));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
             let busy = self.busy(Job::Pota) || self.busy(Job::Sota) || self.busy(Job::Wwff);
             let label = if self.spots.is_empty() { "Download POTA/SOTA/WWFF spots" } else { "Refresh spots" };
             if ui.add_enabled(!busy, egui::Button::new(label)).on_hover_text("Current POTA (parks), SOTA (summits) and WWFF (flora/fauna) activations, fetched from their public spot APIs only when you click. Kept in memory for this session, never saved.").clicked() {
@@ -611,7 +643,7 @@ impl MapData {
                 ui.checkbox(&mut self.show_spots, format!("Activations ({})", self.spots.len())).on_hover_text("POTA, SOTA and WWFF activations on the map. Point at one for the callsign, frequency, mode and reference.");
             }
         });
-        if self.jobs.iter().any(|j| matches!(j.0, Job::Airports | Job::AirportFreqs | Job::Aircraft | Job::CqZones | Job::ItuZones | Job::Pota | Job::Sota | Job::Wwff)) {
+        if self.jobs.iter().any(|j| matches!(j.0, Job::Airports | Job::AirportFreqs | Job::Aircraft | Job::CqZones | Job::ItuZones | Job::Coastline | Job::Pota | Job::Sota | Job::Wwff)) {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(dim("Downloading…"));

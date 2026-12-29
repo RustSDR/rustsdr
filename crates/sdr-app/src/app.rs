@@ -4577,6 +4577,8 @@ impl eframe::App for App {
         }
         self.trunk_tick();
         self.narrow_mode_sync();
+        // Keep the AIS land-stranding check pointed at the downloaded coastline (cheap Arc clone).
+        self.rig.dec.ais_spoof.set_land(self.mapdata.land.clone());
         self.sonde_freq_sync();
         for e in sdr_catalog::take_errors() {
             self.error(e);

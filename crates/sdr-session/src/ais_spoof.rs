@@ -3,14 +3,18 @@
 //! When several ships in one area do this at once it is an episode, shown on the map like the ADS-B
 //! one (the Areas machinery is shared with `gnss`).
 //!
-//! Three shapes are read: the impossible jump, a pile-up — many ships reporting the exact same point
-//! (a spoofer forcing every receiver onto one coordinate) — and circling in place (a track that
-//! loops without going anywhere). All open an episode shown on the map the same way. Limits: sitting
-//! on land is not read yet, and neither is a lone glitching receiver — an area needs two ships, a
-//! pile needs five; one ship circling (common for fishing or waiting) only counts with others.
+//! Four shapes are read: the impossible jump, a pile-up — many ships reporting the exact same point
+//! (a spoofer forcing every receiver onto one coordinate) — circling in place (a track that loops
+//! without going anywhere), and sitting on land (from a coarse coastline the app downloads on
+//! request, [`crate::landmask`]). All open an episode shown on the map the same way. Limits: a lone
+//! glitching receiver is not read — an area needs two ships, a pile needs five; one ship circling
+//! (common for fishing or waiting) or near the shore (where the coarse coastline rounds onto land)
+//! only counts with others.
 
 use crate::gnss::{Areas, Episode};
+use crate::landmask::Land;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 /// Faster than this (knots) between two reports is not a real ship — the fastest ferries make ~45.
 const MAX_KN: f64 = 80.0;
@@ -55,12 +59,14 @@ pub struct Spoof {
     pile: BTreeMap<(i64, i64), BTreeSet<u32>>,
     /// MMSI → its recent positions, for the circling check.
     tracks: BTreeMap<u32, VecDeque<(f64, f64)>>,
+    /// Coarse coastline for the land-stranding check; `None` until the app downloads it.
+    land: Option<Arc<Land>>,
     areas: Areas,
 }
 
 impl Default for Spoof {
     fn default() -> Self {
-        Self { last: BTreeMap::new(), pile: BTreeMap::new(), tracks: BTreeMap::new(), areas: Areas::new(MIN_SHIPS) }
+        Self { last: BTreeMap::new(), pile: BTreeMap::new(), tracks: BTreeMap::new(), land: None, areas: Areas::new(MIN_SHIPS) }
     }
 }
 
@@ -151,6 +157,16 @@ impl Spoof {
                 self.areas.flag(&m.to_string(), r.lat, r.lon, r.now);
             }
         }
+        // Land-stranding: a ship reporting a position on land. The two-ship threshold suppresses a
+        // lone near-shore false positive from the coarse coastline.
+        if self.land.as_ref().is_some_and(|l| l.on_land(r.lat, r.lon)) {
+            self.areas.flag(&r.mmsi.to_string(), r.lat, r.lon, r.now);
+        }
+    }
+
+    /// Give the land-stranding check a coastline (or take it away with `None`).
+    pub fn set_land(&mut self, land: Option<Arc<Land>>) {
+        self.land = land;
     }
 
     pub fn tick(&mut self, now: f64) {
@@ -229,6 +245,23 @@ mod tests {
         // A straight line of the same length is not.
         let line: VecDeque<(f64, f64)> = (0..TRACK_LEN).map(|k| (40.0 + k as f64 * 0.001, 10.0)).collect();
         assert!(!circling(&line));
+    }
+
+    #[test]
+    fn ships_reporting_on_land_are_an_episode() {
+        // A land square over 0..10° (lon/lat).
+        let gj = r#"{"type":"FeatureCollection","features":[
+            {"type":"Feature","geometry":{"type":"Polygon","coordinates":[[[0,0],[10,0],[10,10],[0,10],[0,0]]]}}]}"#;
+        let mut s = Spoof::default();
+        s.set_land(Some(std::sync::Arc::new(Land::from_geojson(gj).unwrap())));
+        // One ship on land is not enough (a lone near-shore glitch).
+        s.observe(&r(1, 5.0, 5.0, 0.0));
+        assert!(s.active().is_empty());
+        // A second ship on land in the same area opens an episode; a ship at sea does not.
+        s.observe(&r(2, 5.1, 5.1, 1.0));
+        s.observe(&r(3, 50.0, 50.0, 1.0));
+        assert_eq!(s.active().len(), 1);
+        assert!(s.active()[0].peak >= 2);
     }
 
     #[test]

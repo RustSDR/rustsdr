@@ -703,7 +703,9 @@ impl App {
             self.rig.dec.refresh_wx(ui.ctx());
         }
         let overlay = if sat { self.sat_overlay() } else { None };
-        if kind == MapKind::Aircraft {
+        // The aircraft map drives the shared map data; the ships map also runs it so a kept
+        // coastline loads (and new downloads finish) for the AIS land-stranding check.
+        if kind == MapKind::Aircraft || kind == MapKind::Ships {
             self.mapdata.frame(ui.ctx(), self.now);
         }
         let count = |k: MapKind| all.iter().filter(|s| s.4 == Some(k)).count();
