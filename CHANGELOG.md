@@ -21,9 +21,9 @@ What changed for users, newest first. The git history has the detail.
   carry their frame time, as measurements for the position.
 - GSM tracker: start the web server with `--cells <export.csv>` (a cell export you downloaded) and a
   small tracker you own can report its serving cell to `POST /api/ping`; the cell becomes a position
-  and builds a track you read back as GPX at `GET /api/track.gpx`. Both need the server token, and
-  `--mqtt <broker>` also forwards each ping to your broker on topic `rustsdr/tracker`. A small page
-  at `GET /api/track` draws the path and the battery over time.
+  and builds a track you read back as GPX at `GET /api/track.gpx`, one segment per day. Both need the
+  server token, and `--mqtt <broker>` also forwards each ping to your broker on topic
+  `rustsdr/tracker`. A small page at `GET /api/track` draws the path and the battery over time.
 
 ### Transmit
 - HackRF transmit for learning, behind one gate: conducted, licence-free SRD and amateur modes,
@@ -46,6 +46,10 @@ What changed for users, newest first. The git history has the detail.
   short re-registration timer, accepting very weak phones, or an area code (LAC) unlike the network's
   other cells around you — with the reasons on the GSM page. Read-only and broadcast-only; a prompt
   to be careful, not proof.
+- Paging-channel activity on the GSM page: how busy the serving cell's common channel is, counted as
+  paging requests and immediate assignments across the blocks seen — for telling a quiet cell from a
+  busy one. Only the message type is read; no subscriber identity (IMSI/TMSI) is ever decoded, shown
+  or stored.
 - Cell map from your own scans: scan the mobile cells from a few places and RustSDR estimates each
   cell's tower — the signal-weighted centre of where you heard it — and lists it with its position,
   how many places it was heard and its best level, under the LTE/UMTS/5G scan. Estimated towers show
@@ -133,10 +137,11 @@ What changed for users, newest first. The git history has the detail.
   and groupings only, session codes only — the same privacy stance as the vehicle grouping.
 - Follower warning (opt-in, off by default): turn on "Watch for followers" on the 433/868 MHz
   device list and RustSDR keeps a record of which tyre sensors are heard at your places (your
-  location rounded to about a kilometre) and warns when the same sensor turns up at several of
-  them. Only then are tyre-sensor codes kept stable across sessions (hashed with a salt on your
-  computer); off, a code is new every run. Sightings are kept for a number of days you set and
-  never leave your computer.
+  location rounded to about a kilometre) and warns when the same vehicle turns up at several of
+  them. The warning is grouped by vehicle — a car's tyre sensors heard together are shown as one
+  follower, not several. Only then are tyre-sensor codes kept stable across sessions (hashed with a
+  salt on your computer); off, a code is new every run. Sightings are kept for a number of days you
+  set and never leave your computer.
 - Time signals: JJY (Japan, 40 and 60 kHz) joins the longwave clock decoder beside DCF77, MSF, TDF
   and WWVB; it reads JJY's reversed keying (carrier full at the start of each second) and reports
   Japan Standard Time.
