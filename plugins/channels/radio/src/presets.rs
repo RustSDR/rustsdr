@@ -61,6 +61,7 @@ pub const GROUPS: &[&str] = &[
     "Airband",
     "Marine VHF",
     "PMR446",
+    "FRS",
     "LPD433",
     "ISM & sensors",
     "LoRa mesh",
@@ -292,6 +293,24 @@ pub fn all() -> Vec<Preset> {
             Nfm,
             6_250.0,
             "Digital voice: Decode › Digital voice and speech (calls, IDs and decoded speech)",
+        ));
+    }
+
+    // FRS (US/Canada licence-free, 22 channels at 12.5 kHz): ch 1–7 at 462.5625 MHz up in 25 kHz
+    // steps, ch 8–14 at 467.5625 MHz (shared with GMRS, low power), ch 15–22 at 462.550 MHz.
+    for ch in 1..=22u32 {
+        let mhz = match ch {
+            1..=7 => 462.5625 + (ch - 1) as f64 * 0.025,
+            8..=14 => 467.5625 + (ch - 8) as f64 * 0.025,
+            _ => 462.550 + (ch - 15) as f64 * 0.025,
+        };
+        v.push(p(
+            "FRS",
+            format!("FRS ch {ch}"),
+            mhz,
+            Nfm,
+            12_500.0,
+            "Licence-free walkie-talkies (US/Canada); shared with GMRS",
         ));
     }
 
@@ -964,6 +983,11 @@ mod tests {
         assert_eq!(find("Marine ch 70").hz, 156_525_000.0);
         assert_eq!(find("Marine ch 26 (coast)").hz, 161_900_000.0);
         assert_eq!(find("PMR ch 8").hz, 446_093_750.0);
+        // FRS: ch 1 (462.5625), ch 8 (467.5625, the 467 band), ch 22 (462.725). 22 channels in all.
+        assert_eq!(find("FRS ch 1").hz, 462_562_500.0);
+        assert_eq!(find("FRS ch 8").hz, 467_562_500.0);
+        assert_eq!(find("FRS ch 22").hz, 462_725_000.0);
+        assert_eq!(all().iter().filter(|p| p.group == "FRS").count(), 22);
         assert_eq!(find("LPD ch 69").hz, 434_775_000.0);
         assert_eq!(find("CB ch 23").hz, 27_255_000.0);
         // ICAO 8.33 naming: "118.105" is the 8.33 kHz channel at 118.100 MHz, "118.110" at 118.10833.
