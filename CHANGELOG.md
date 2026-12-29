@@ -245,6 +245,11 @@ What changed for users, newest first. The git history has the detail.
   Jeep tyres already read on the Citroën sensor's alternate pressure (ported from rtl_433, GPL-2.0-or-later).
 
 ### Radios
+- The demo radio now has a signal for every decoder that can be synthesised at its sample rate: added
+  a NOAA Weather Radio SAME/EAS alert (a Required Weekly Test) on 162.550 MHz for the weather-and-
+  emergency-alerts decoder, and the shortwave Buzzer (UVB-76) on 4625 kHz for its radio preset. (DJI
+  DroneID and FreeDV RADE still have none: DroneID needs more bandwidth than the demo radio offers,
+  and no open encoder exists to synthesise a RADE waveform.)
 - ATS-Mini pocket receiver as a source: its headphone audio becomes IQ, RustSDR tunes it and sets
   its mode over USB serial, and band scans, the FM station list and the Band monitor work on it;
   a demo ATS-Mini too.

@@ -4,6 +4,7 @@
 
 - [ ] Work through [docs/open-source-survey.md](docs/open-source-survey.md) § What to do first: every decoder still unchecked on a real recording gets one from the survey's list.
 - [ ] RDS TMC: check quantifiers, supplementary information, length of route and start/stop times against a recording; supplementary codes outside the short own-wording list show as numbers.
+- [ ] Demo signals for the last two decoders: DJI DroneID needs the demo radio's 4 MS/s cap raised to 15.36 MS/s (bigger buffers, heavier span generation) plus a DroneID burst synthesiser; FreeDV RADE has no open encoder to synthesise a lockable waveform (and the decoder is the external librade, built on Install), so it stays uncovered. Every other decoder now has one, checked end to end in the demo tests.
 - [ ] DVB-T single-frequency networks for 🎯 Position TDOA: per-transmitter delays from the channel impulse response (the cell id in TPS identifies no single site), emitted like DAB's `dab_tii`.
 - [ ] DVB-T2 (Denmark uses T2; SDRangel): needs ETSI EN 302 755 first. Watching DVB-T in the app needs a licence-compatible video decoder (openh264 for H.264).
 - [ ] LRPT: the 80k interleaved mode is checked only on synthetic soft bits; it needs a real recording. No openly licensed one was found: SatDump, meteor_decode and meteor_demod ship none, and the public Meteor repos hold only 72k IQ or decoded CADUs.
