@@ -63,6 +63,9 @@ pub struct Info {
     pub speed_kt: Option<f64>,
     pub track_deg: Option<f64>,
     pub vrate_fpm: Option<i32>,
+    /// GNSS height minus barometric altitude, feet (from the velocity message). A large value is a
+    /// GNSS-interference sign.
+    pub gnss_baro_ft: Option<i32>,
     pub heading_deg: Option<f64>,
     pub ias_kt: Option<f64>,
     pub tas_kt: Option<f64>,
@@ -232,6 +235,11 @@ fn extended_squitter(bits: &[u8], info: &mut Info) {
             let vr = field(me, 37, 9) as i32;
             if (1..=4).contains(&sub) && vr > 0 {
                 info.vrate_fpm = Some((vr - 1) * 64 * if me[36] == 1 { -1 } else { 1 });
+            }
+            // GNSS height minus barometric altitude (ME bits 49–56): sign then 7-bit 25 ft steps.
+            let d = field(me, 49, 7) as i32;
+            if (1..=4).contains(&sub) && d > 0 {
+                info.gnss_baro_ft = Some((d - 1) * 25 * if me[48] == 1 { -1 } else { 1 });
             }
         }
         28 => match field(me, 5, 3) {
@@ -613,6 +621,7 @@ mod tests {
         assert!((i.speed_kt.unwrap() - 159.2).abs() < 0.5, "{:?}", i.speed_kt);
         assert!((i.track_deg.unwrap() - 182.88).abs() < 0.1, "{:?}", i.track_deg);
         assert_eq!(i.vrate_fpm, Some(-832));
+        assert_eq!(i.gnss_baro_ft, Some(550));
     }
 
     fn mb(hex: &str) -> Vec<u8> {

@@ -521,10 +521,11 @@ impl App {
                     p.trail.remove(0);
                 }
             }
-            // A low integrity (NIC) or accuracy (NACp) is a degraded GNSS fix: feed the interference map.
+            // A low integrity (NIC) or accuracy (NACp), or a large GNSS-vs-barometric height
+            // difference, is a degraded GNSS fix: feed the interference map.
             self.gnss.set_threshold(self.prefs.gnss_bad_nic.unwrap_or(4));
-            if a.nic.is_some() || a.nac_p.is_some() {
-                self.gnss.observe(&sdr_session::gnss::Report { icao: a.icao.clone(), lat, lon, nic: a.nic.unwrap_or(15), nacp: a.nac_p, now });
+            if a.nic.is_some() || a.nac_p.is_some() || a.gnss_baro_ft.is_some() {
+                self.gnss.observe(&sdr_session::gnss::Report { icao: a.icao.clone(), lat, lon, nic: a.nic.unwrap_or(15), nacp: a.nac_p, baro_gnss_ft: a.gnss_baro_ft, now });
             }
             self.gnss.tick(now);
         }
@@ -1072,6 +1073,9 @@ impl App {
                     rows.push(("Ground speed", opt(a.speed_kt.map(|v| format!("{v:.0} kt ({:.0} km/h)", v * 1.852)))));
                     rows.push(("Track", opt(a.track_deg.map(|v| format!("{v:.0}°")))));
                     rows.push(("Climb", opt(a.vrate_fpm.map(|v| format!("{v:+} ft/min")))));
+                    if let Some(d) = a.gnss_baro_ft {
+                        rows.push(("GNSS − baro height", format!("{d:+} ft")));
+                    }
                     // Mode S EHS / ADS-B extras: only the ones this aircraft sent.
                     let air = [a.ias_kt.map(|v| format!("IAS {v:.0} kt")), a.tas_kt.map(|v| format!("TAS {v:.0} kt")), a.mach.map(|v| format!("Mach {v:.2}"))];
                     let air: Vec<String> = air.into_iter().flatten().collect();

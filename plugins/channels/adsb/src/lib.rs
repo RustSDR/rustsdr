@@ -87,6 +87,9 @@ pub struct Aircraft {
     pub speed_kt: Option<f64>,
     pub track_deg: Option<f64>,
     pub vrate_fpm: Option<i32>,
+    /// GNSS height minus barometric altitude, feet (from the velocity message); a large value is a
+    /// GNSS-interference sign.
+    pub gnss_baro_ft: Option<i32>,
     pub squawk: Option<u16>,
     pub on_ground: bool,
     /// "TIS-B" or "ADS-R" when a ground station relays it; none for the aircraft's own ADS-B.
@@ -394,7 +397,7 @@ impl Adsb {
         macro_rules! keep {
             ($($f:ident),*) => { $( if info.$f.is_some() { a.$f = info.$f.clone(); } )* };
         }
-        keep!(callsign, altitude_ft, squawk, speed_kt, track_deg, vrate_fpm, heading_deg, ias_kt, tas_kt, mach, roll_deg, sel_alt_ft, baro_hpa, sel_heading_deg, autopilot, acas_ra, wind_kt, wind_deg, temp_c, adsb_version, nac_p, sil);
+        keep!(callsign, altitude_ft, squawk, speed_kt, track_deg, vrate_fpm, gnss_baro_ft, heading_deg, ias_kt, tas_kt, mach, roll_deg, sel_alt_ft, baro_hpa, sel_heading_deg, autopilot, acas_ra, wind_kt, wind_deg, temp_c, adsb_version, nac_p, sil);
         if matches!(field(bits, 0, 5), 17 | 18) {
             a.source = info.source.map(Into::into);
         }

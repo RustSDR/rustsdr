@@ -5,9 +5,13 @@
 //! sign of interference. Each run of such readings in one area is an episode, with a start and an
 //! end, to show on the map.
 //!
+//! A third sign is a large GNSS-minus-barometric height difference: if the satellite height is
+//! spoofed while the pressure altitude stays right, the two drift far apart. Several aircraft with a
+//! big difference in one area flag the same way.
+//!
 //! Limits: this catches a position that is still sent but degraded (spoofing, partial jamming).
 //! Full jamming, where the aircraft sends no position at all, shows only as aircraft going quiet,
-//! which this does not measure. NACp (accuracy) is not read yet, only NIC (integrity).
+//! which this does not measure.
 
 use std::collections::BTreeMap;
 
@@ -21,14 +25,17 @@ const MAX_PAST: usize = 200;
 /// Keep at most this many live cells (drops the whole map if a bad feed floods it).
 const MAX_CELLS: usize = 20_000;
 
-/// One aircraft's position-quality reading. A low integrity (NIC) or a low accuracy (NACp) both
-/// mean a degraded GNSS fix.
+/// One aircraft's position-quality reading. A low integrity (NIC) or a low accuracy (NACp) mean a
+/// degraded GNSS fix; a large GNSS-minus-barometric height difference means a spoofed satellite
+/// altitude.
 pub struct Report {
     pub icao: String,
     pub lat: f64,
     pub lon: f64,
     pub nic: u8,
     pub nacp: Option<u8>,
+    /// GNSS height minus barometric altitude, feet (from the ADS-B velocity message), if known.
+    pub baro_gnss_ft: Option<i32>,
     pub now: f64,
 }
 
@@ -121,6 +128,12 @@ impl Areas {
     }
 }
 
+/// A GNSS-minus-barometric height difference beyond this (feet) is taken as a spoofed satellite
+/// altitude. shortcut: a low-pressure day lifts the real difference for every aircraft at once, so
+/// this sits well past any plausible pressure-plus-geoid gap and leans on the several-aircraft
+/// cluster to be the real guard; compare against the area's median difference if false alarms show.
+const DRIFT_FT: i32 = 3000;
+
 /// GNSS interference from ADS-B: an area where several aircraft report a degraded position at once.
 pub struct Interference {
     /// NIC at or below this is a degraded position (from Settings).
@@ -140,10 +153,10 @@ impl Interference {
         self.bad_nic = bad_nic;
     }
 
-    /// Feed one aircraft position-quality reading. Only degraded ones matter — a low integrity (NIC)
-    /// or a low accuracy (NACp).
+    /// Feed one aircraft position-quality reading. Only degraded ones matter — a low integrity (NIC),
+    /// a low accuracy (NACp), or a large GNSS-minus-barometric height difference.
     pub fn observe(&mut self, r: &Report) {
-        if r.nic <= self.bad_nic || r.nacp.is_some_and(|n| n <= self.bad_nic) {
+        if r.nic <= self.bad_nic || r.nacp.is_some_and(|n| n <= self.bad_nic) || r.baro_gnss_ft.is_some_and(|d| d.abs() >= DRIFT_FT) {
             self.areas.flag(&r.icao, r.lat, r.lon, r.now);
         }
     }
@@ -166,7 +179,7 @@ mod tests {
     use super::*;
 
     fn r(icao: &str, lat: f64, lon: f64, nic: u8, now: f64) -> Report {
-        Report { icao: icao.into(), lat, lon, nic, nacp: None, now }
+        Report { icao: icao.into(), lat, lon, nic, nacp: None, baro_gnss_ft: None, now }
     }
 
     #[test]
@@ -198,9 +211,25 @@ mod tests {
         let mut gi = Interference::default();
         // Good integrity but poor accuracy (NACp) still flags.
         for (i, icao) in ["A", "B", "C"].iter().enumerate() {
-            gi.observe(&Report { icao: (*icao).into(), lat: 50.1, lon: 8.1, nic: 9, nacp: Some(1), now: i as f64 });
+            gi.observe(&Report { icao: (*icao).into(), lat: 50.1, lon: 8.1, nic: 9, nacp: Some(1), baro_gnss_ft: None, now: i as f64 });
         }
         assert_eq!(gi.active().len(), 1);
+    }
+
+    #[test]
+    fn a_large_height_drift_also_counts_as_degraded() {
+        let mut gi = Interference::default();
+        // Good NIC/NACp, but the satellite height is far from the barometric altitude.
+        for (i, icao) in ["A", "B", "C"].iter().enumerate() {
+            gi.observe(&Report { icao: (*icao).into(), lat: 50.1, lon: 8.1, nic: 9, nacp: Some(9), baro_gnss_ft: Some(-3500), now: i as f64 });
+        }
+        assert_eq!(gi.active().len(), 1);
+        // A small, ordinary difference does not flag.
+        let mut ok = Interference::default();
+        for (i, icao) in ["A", "B", "C"].iter().enumerate() {
+            ok.observe(&Report { icao: (*icao).into(), lat: 50.1, lon: 8.1, nic: 9, nacp: Some(9), baro_gnss_ft: Some(200), now: i as f64 });
+        }
+        assert!(ok.active().is_empty());
     }
 
     #[test]
