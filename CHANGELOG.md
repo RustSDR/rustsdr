@@ -129,6 +129,14 @@ What changed for users, newest first. The git history has the detail.
 - TETRA neighbour cells: when a base station broadcasts its neighbour list (D-NWRK-BROADCAST), the
   cell panel now lists each neighbour's carrier number and location area — the cells to retune to for
   a stronger signal. Receive-only and unencrypted, like the rest of the TETRA decoder.
+- Watch DVB-T on an RTL-SDR: a stick with an FC0013 tuner can put its own hardware demodulator on a
+  multiplex and play it in your video player (VLC, mpv or ffplay) — the only way to watch broadcast
+  TV on an RTL-SDR, whose live bandwidth is too narrow for the software receiver. The picture plays
+  outside RustSDR, and the SDR pauses while watching.
+- Click a found LTE, UMTS or 5G cell in the scan list to tune the radio to it, like the DVB-T
+  multiplex list.
+- The GSM page's Copy Wireshark command opens Wireshark by name on macOS (`open -a Wireshark`)
+  instead of a fixed `/Applications` path, so a Homebrew install is found too.
 - Phone numbers in messages: pager, ACARS, HFDL and trunked-radio (TETRA, DMR/P25) text now marks
   a 📞 beside any number written in international form (`+` or `00`), showing it in E.164 and a
   grouped national form with its country, offline. The number tells only its country and how it
