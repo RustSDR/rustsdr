@@ -5,7 +5,7 @@
 //! Async so the same code drives nusb natively (blocking wrapper) and WebUSB in the browser.
 
 use crate::calc::{self, XTAL};
-use crate::{e4k, fc0012, fc0013, fc2580};
+use crate::{dvbt, e4k, fc0012, fc0013, fc2580};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -110,6 +110,38 @@ impl<U: Usb> Rtl<U> {
             .await?;
         // §2.3: the demod needs a dummy read after every write.
         self.usb.read(0x0120, 0x000a, 1).await.map(drop)
+    }
+
+    /// Reads `len` demod bytes from (`page`, `addr`), big-endian as the chip stores them.
+    async fn demod_read(&mut self, page: u16, addr: u16, len: u16) -> Result<Vec<u8>> {
+        self.usb.read((addr << 8) | 0x20, page, len).await
+    }
+
+    /// Applies a DVB-T demod register program (`dvbt::Demod`). A field narrower than its byte span is
+    /// read-modified-written so only its own bits change; a full field is a plain write.
+    async fn apply_demod(&mut self, ops: &[dvbt::Demod]) -> Result<()> {
+        for op in ops {
+            match *op {
+                dvbt::Demod::Bytes { page, addr, ref data } => {
+                    self.demod_write(page as u16, addr as u16, data).await?;
+                }
+                dvbt::Demod::Field { page, addr, len, lsb, width, val } => {
+                    let (page, addr, len) = (page as u16, addr as u16, len as usize);
+                    let mask = (((1u64 << width) - 1) << lsb) as u32;
+                    let field = (val << lsb) & mask;
+                    let value = if lsb == 0 && width as usize == 8 * len {
+                        val
+                    } else {
+                        let cur = self.demod_read(page, addr, len as u16).await?;
+                        let cur = cur.iter().fold(0u32, |a, &b| (a << 8) | b as u32);
+                        (cur & !mask) | field
+                    };
+                    let be: Vec<u8> = (0..len).rev().map(|i| (value >> (8 * i)) as u8).collect();
+                    self.demod_write(page, addr, &be).await?;
+                }
+            }
+        }
+        Ok(())
     }
 
     async fn gpio_output(&mut self, n: u8) -> Result<()> {
@@ -480,11 +512,15 @@ impl<U: Usb> Rtl<U> {
     }
 
     /// §13.5 (repeater on). ppm corrects the tuner crystal (it is the RTL's own).
-    async fn fc13_tune(&mut self, f_rf: f64) -> Result<()> {
+    async fn fc13_tune(&mut self, f_rf: f64, bw_bits: u8) -> Result<()> {
         let f = f_rf.round() as u64;
         let xtal = self.xtal_corrected(self.tuner_xtal) as u64;
         // Range check before touching the chip (the reference writes the band first).
         let p = fc0013::pll(f, xtal)?;
+        // Register 6 bits [7:6] carry the channel bandwidth: SDR passes the narrow 0x80 (unchanged),
+        // DVB-T passes the channel's bits. The rest of the PLL is bandwidth-independent.
+        let mut regs = p.regs;
+        regs[5] = (regs[5] & 0x3f) | bw_bits;
         self.fc13_mask(0x1D, 0xE3, fc0013::tracking(f)).await?;
         if f < 300_000_000 {
             self.fc13_mask(0x07, 0xFF, 0x10).await?;
@@ -493,7 +529,7 @@ impl<U: Usb> Rtl<U> {
             self.fc13_mask(0x07, 0xEF, 0x00).await?;
             self.fc13_mask(0x14, 0x1F, 0x40).await?;
         }
-        for (i, v) in p.regs.iter().enumerate() {
+        for (i, v) in regs.iter().enumerate() {
             self.fc13_write(0x01 + i as u8, *v).await?;
         }
         self.fc13_mask(0x11, 0xFB, if p.multiplier == 64 { 0x04 } else { 0x00 })
@@ -503,7 +539,7 @@ impl<U: Usb> Rtl<U> {
             self.fc13_write(0x0E, v).await?;
         }
         let c = self.fc13_read(0x0E).await? & 0x3F;
-        let r06 = p.regs[5];
+        let r06 = regs[5];
         let switch = if p.high_vco && c > 0x3C {
             Some(r06 & !0x08)
         } else if !p.high_vco && c < 0x02 {
@@ -891,7 +927,7 @@ impl<U: Usb> Rtl<U> {
         let r = if self.tuner == Tuner::Fc2580 {
             self.fc_tune(f_rf).await
         } else if self.tuner == Tuner::Fc0013 {
-            self.fc13_tune(f_rf).await
+            self.fc13_tune(f_rf, 0x80).await
         } else if self.tuner == Tuner::E4000 {
             self.e4k_tune(f_rf).await
         } else if self.tuner == Tuner::Fc0012 {
@@ -902,6 +938,29 @@ impl<U: Usb> Rtl<U> {
         self.repeater(false).await?;
         self.freq = if r.is_ok() { f_rf } else { 0.0 };
         r
+    }
+
+    /// Puts the chip into hardware DVB-T mode on channel centre `f_rf` (Hz) at bandwidth `bw`:
+    /// demodulator init + AGC, FC0013 tuning, then the DVB-T front end. After this the bulk endpoint
+    /// streams 188-byte MPEG-TS instead of IQ. FC0013 only (the one tuner whose DVB-T tuning is
+    /// ported); the caller does the USB stream capture.
+    ///
+    /// shortcut: not yet exercised on hardware — the register program and PLL are unit-tested only;
+    /// upgrade once a real stick confirms lock.
+    pub async fn dvbt_configure(&mut self, f_rf: f64, bw: dvbt::Bandwidth) -> Result<()> {
+        if self.tuner != Tuner::Fc0013 {
+            return Err("hardware DVB-T mode needs an FC0013 tuner".into());
+        }
+        self.apply_demod(&dvbt::demod_init()).await?;
+        self.apply_demod(&dvbt::fc0013_demod_agc()).await?;
+        self.repeater(true).await?;
+        self.fc13_init().await?;
+        let r = self.fc13_tune(f_rf, bw.fc0013_reg6_bits()).await;
+        self.repeater(false).await?;
+        r?;
+        self.apply_demod(&dvbt::set_frontend(bw)).await?;
+        self.freq = f_rf;
+        Ok(())
     }
 
     // ---------- §9 gain ----------
@@ -1125,6 +1184,8 @@ pub(crate) mod tests {
         pub writes: Vec<(u16, u16, Vec<u8>)>,
         i2c_ptr: u8,
         pub no_tuner: bool,
+        /// Demod register bytes keyed by (page, addr), so a read-modify-write reads back its writes.
+        pub demod: std::collections::HashMap<(u8, u8), u8>,
     }
 
     impl sdr_usb::Control for FakeUsb {
@@ -1147,7 +1208,15 @@ pub(crate) mod tests {
                         .map(|b| b.reverse_bits())
                         .collect()
                 }
+                (0x0600, 0xC6) => vec![0; len as usize], // FC0013 reads answer 0 (no NAK)
                 (0x0600, _) => return Err("i2c nak".into()),
+                (p, v) if p <= 2 && v & 0xff == 0x20 => {
+                    // Demod read: page = index, addr = value >> 8.
+                    let addr = (v >> 8) as u8;
+                    (0..len as u8)
+                        .map(|i| self.demod.get(&(p as u8, addr + i)).copied().unwrap_or(0))
+                        .collect()
+                }
                 _ => vec![0; len as usize],
             })
         }
@@ -1160,10 +1229,17 @@ pub(crate) mod tests {
             data: &[u8],
         ) -> Result<()> {
             if index == 0x0610 {
-                if value != 0x34 || self.no_tuner {
+                if (value != 0x34 && value != 0xC6) || self.no_tuner {
                     return Err("i2c nak".into());
                 }
                 self.i2c_ptr = data[0];
+            }
+            if index & 0xf0 == 0x10 && index <= 0x12 && value & 0xff == 0x20 {
+                // Demod write: page = index & 0x0f, addr = value >> 8.
+                let (page, addr) = ((index & 0x0f) as u8, (value >> 8) as u8);
+                for (i, b) in data.iter().enumerate() {
+                    self.demod.insert((page, addr + i as u8), *b);
+                }
             }
             self.writes.push((value, index, data.to_vec()));
             Ok(())
@@ -1418,5 +1494,39 @@ pub(crate) mod tests {
         rtl.usb_mut().writes.clear();
         pollster::block_on(rtl.set_bias_tee(false)).unwrap();
         assert!(rtl.usb.writes.contains(&(0x3001, 0x0210, vec![0x00])), "GPIO 0 low: {:x?}", rtl.usb.writes);
+    }
+
+    #[test]
+    fn apply_demod_combines_adjacent_fields() {
+        let mut r = open();
+        pollster::block_on(r.apply_demod(&[
+            dvbt::Demod::Field { page: 1, addr: 0x64, len: 1, lsb: 1, width: 3, val: 0x1 },
+            dvbt::Demod::Field { page: 1, addr: 0x64, len: 1, lsb: 4, width: 3, val: 0x4 },
+        ]))
+        .unwrap();
+        // (0x1 << 1) | (0x4 << 4) = 0x42: the second write keeps the first field's bits.
+        assert_eq!(r.usb.demod.get(&(1, 0x64)), Some(&0x42));
+    }
+
+    #[test]
+    fn set_frontend_packs_overlapping_rsamp_and_cfreq() {
+        let mut r = open();
+        pollster::block_on(r.apply_demod(&dvbt::set_frontend(dvbt::Bandwidth::B8))).unwrap();
+        // RSAMP 0xC99999<<2 (bytes 0x19f..0x1a2) and CFREQ 0xAEBAF<<4 (bytes 0x19d..0x19f) share byte
+        // 0x19f: its high nibble is CFREQ, its low nibble RSAMP, proving the read-modify-write.
+        let b = |a| *r.usb.demod.get(&(1, a)).unwrap();
+        assert_eq!(
+            [b(0x9d), b(0x9e), b(0x9f), b(0xa0), b(0xa1), b(0xa2)],
+            [0xAE, 0xBA, 0xF3, 0x26, 0x66, 0x64]
+        );
+    }
+
+    #[test]
+    fn dvbt_configure_needs_fc0013_then_programs_the_front_end() {
+        let mut r = open(); // detects an R820T
+        assert!(pollster::block_on(r.dvbt_configure(474_000_000.0, dvbt::Bandwidth::B8)).is_err());
+        r.tuner = Tuner::Fc0013;
+        pollster::block_on(r.dvbt_configure(474_000_000.0, dvbt::Bandwidth::B8)).unwrap();
+        assert_eq!(r.usb.demod.get(&(1, 0x9f)), Some(&0xF3)); // the front end's RSAMP/CFREQ landed
     }
 }

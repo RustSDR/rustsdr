@@ -29,6 +29,16 @@ pub enum Bandwidth {
 }
 
 impl Bandwidth {
+    /// FC0013 register 6 bits [7:6] for this bandwidth (fc0013.c `fc0013_set_params`): 6 MHz `0x80`,
+    /// 7 MHz `0x40`, 8 MHz none.
+    pub fn fc0013_reg6_bits(self) -> u8 {
+        match self {
+            Bandwidth::B6 => 0x80,
+            Bandwidth::B7 => 0x40,
+            Bandwidth::B8 => 0x00,
+        }
+    }
+
     /// The demodulator's bandwidth-mode constant (Hz) and its 32-byte coefficient block.
     fn params(self) -> (u64, &'static [u8; 32]) {
         match self {
