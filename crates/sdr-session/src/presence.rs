@@ -9,9 +9,10 @@
 //! - The hashes live only in memory, in the open minute, hour and UTC-day windows, and are dropped
 //!   when their window rolls. Nothing survives midnight.
 //! - The only output is counts: distinct devices per minute and per hour by [`Kind`], how many of
-//!   this hour's devices are new today and how many were heard earlier today, and a 24-slot
-//!   hour-of-day profile per kind (counts of each finished hour's devices, so the daily pattern of
-//!   each device type shows). The profile holds counts only, never an ID or hash.
+//!   this hour's devices are new today and how many were heard earlier today, a 24-slot hour-of-day
+//!   profile per kind and a 4-slot season profile per kind (counts of each finished hour's devices,
+//!   so the daily and the yearly pattern of each device type show). The profiles hold counts only,
+//!   never an ID or hash.
 //! - No raw ID or hash is stored, exported, sent or shown. There is no per-device timeline and no
 //!   way to follow one device: the hash type is private and every public method returns counts.
 
@@ -99,6 +100,33 @@ pub struct Presence {
     history: VecDeque<PerKind>,
     /// Devices per kind summed into each hour of the UTC day (0…23) as hours finish; counts only.
     hourly: [PerKind; 24],
+    /// Devices per kind summed into each season ([`SEASONS`]) as hours finish; counts only. Useful
+    /// only on a receiver left running across months.
+    seasonal: [PerKind; 4],
+}
+
+/// The four season slots, by month, named without a hemisphere.
+pub const SEASONS: [&str; 4] = ["Dec–Feb", "Mar–May", "Jun–Aug", "Sep–Nov"];
+
+/// Calendar month (1…12, UTC) of a day counted from the Unix epoch (Howard Hinnant's civil date).
+fn month_of(day: u64) -> u32 {
+    let z = day as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    (if mp < 10 { mp + 3 } else { mp - 9 }) as u32
+}
+
+/// Which of [`SEASONS`] a day falls in.
+fn season(day: u64) -> usize {
+    match month_of(day) {
+        12 | 1 | 2 => 0,
+        3..=5 => 1,
+        6..=8 => 2,
+        _ => 3,
+    }
 }
 
 impl Presence {
@@ -115,6 +143,7 @@ impl Presence {
             earlier_today: HashSet::new(),
             history: VecDeque::new(),
             hourly: [PerKind::default(); 24],
+            seasonal: [PerKind::default(); 4],
         }
     }
 
@@ -168,6 +197,12 @@ impl Presence {
         &self.hourly
     }
 
+    /// Devices per kind summed into each season ([`SEASONS`]), from the hours that have finished so
+    /// far. Counts only; fills in only on a receiver left running across months.
+    pub fn seasonal_profile(&self) -> &[PerKind; 4] {
+        &self.seasonal
+    }
+
     /// The `presence` event payload: the minute that just finished and this hour, per kind (kinds
     /// with nothing heard are left out), plus new / earlier today. Numbers only.
     pub fn minute_report(&mut self, now: u64) -> Value {
@@ -206,10 +241,13 @@ impl Presence {
         self.minute = minute;
         self.this_minute = HashMap::new();
         if now / 3600 != self.hour {
-            // Add the finished hour's distinct devices to its hour-of-day slot before they are drained.
+            // Add the finished hour's distinct devices to its hour-of-day and season slots before
+            // they are drained.
             let slot = (self.hour % 24) as usize;
+            let season = season(self.hour / 24);
             for k in self.this_hour.values() {
                 self.hourly[slot][*k as usize] = self.hourly[slot][*k as usize].saturating_add(1);
+                self.seasonal[season][*k as usize] = self.seasonal[season][*k as usize].saturating_add(1);
             }
             self.hour = now / 3600;
             let room = MAX_DEVICES.saturating_sub(self.earlier_today.len());
@@ -388,6 +426,27 @@ mod tests {
         p.observe(T0 + 7300, "ism", &weather("3"));
         assert_eq!(p.hourly_profile()[1][Kind::Ship as usize], 1);
         assert_eq!(p.hourly_profile()[0][Kind::Weather as usize], 2);
+    }
+
+    #[test]
+    fn months_and_seasons_map_correctly() {
+        assert_eq!(month_of(0), 1); // the epoch day is in January
+        assert_eq!((season(0), season(T0 / 86_400)), (0, 0)); // January and T0's December both winter
+        // A midsummer timestamp (month 7), to check a non-winter season.
+        let jul = 1_782_950_400_u64 / 86_400;
+        assert_eq!((month_of(jul), season(jul)), (7, 2));
+    }
+
+    #[test]
+    fn season_profile_fills_as_hours_finish() {
+        let (mut p, _) = counter();
+        // Two weather devices in the first hour (December, T0), then an event in the next hour rolls
+        // it: the two devices land in the Dec–Feb season slot.
+        p.observe(T0 + 10, "ism", &weather("1"));
+        p.observe(T0 + 20, "ism", &weather("2"));
+        p.observe(T0 + 3700, "ais", &json!({ "mmsi": 219000001 }));
+        assert_eq!(p.seasonal_profile()[0][Kind::Weather as usize], 2);
+        assert_eq!(p.seasonal_profile()[2][Kind::Weather as usize], 0); // nothing in summer
     }
 
     #[test]

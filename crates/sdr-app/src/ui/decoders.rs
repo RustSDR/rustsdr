@@ -589,6 +589,25 @@ fn hour_strip(ui: &mut egui::Ui, row: &[u32; 24], label: &str, tz: &str) {
     resp.on_hover_text(format!("{label}: busiest around {busiest:02}:00 {tz}"));
 }
 
+/// A 4-cell heat strip of counts by season ([`sdr_session::presence::SEASONS`]), shaded against its
+/// own busiest season. Mirrors [`hour_strip`] for the yearly pattern.
+fn season_strip(ui: &mut egui::Ui, row: &[u32; 4], label: &str) {
+    use sdr_session::presence::SEASONS;
+    let peak = *row.iter().max().unwrap_or(&0);
+    let strip = ui.available_width().clamp(96.0, 360.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(strip, 12.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, theme::PANEL);
+    let w = rect.width() / 4.0;
+    for (s, &n) in row.iter().enumerate() {
+        let a = if peak == 0 { 0 } else { (n as f32 / peak as f32 * 255.0) as u8 };
+        let cell = egui::Rect::from_min_size(egui::pos2(rect.left() + s as f32 * w, rect.top()), Vec2::new(w - 0.5, rect.height()));
+        painter.rect_filled(cell, 0.0, egui::Color32::from_rgba_unmultiplied(theme::ACCENT.r(), theme::ACCENT.g(), theme::ACCENT.b(), a));
+    }
+    let busiest = row.iter().enumerate().max_by_key(|(_, n)| **n).map(|(s, _)| SEASONS[s]).unwrap_or(SEASONS[0]);
+    resp.on_hover_text(format!("{label}: busiest in {busiest} ({})", SEASONS.join(", ")));
+}
+
 /// A row's position: its own fields, or (APRS, mesh) where its sender's station was last heard.
 pub(crate) fn row_pos(p: &Value, stations: &BTreeMap<String, Station>) -> Option<(f64, f64)> {
     for o in [p, &p["position"], &p["gps"], &p["fix"]] {
@@ -2849,7 +2868,8 @@ impl App {
             && !proto.starts_with("tpms_")
             && payload["values"].as_object().is_none_or(|v| v.is_empty())
         {
-            self.rig.dec.remotes.heard(id, self.now);
+            let hour = chrono::Timelike::hour(&crate::platform::local(unix_now())) as u8;
+            self.rig.dec.remotes.heard(id, self.now, hour);
         }
     }
 
@@ -2907,6 +2927,24 @@ impl App {
                         }
                         ui.label(RichText::new(k.label()).small());
                         hour_strip(ui, &row, k.label(), "UTC");
+                        ui.end_row();
+                    }
+                });
+            }
+            // When each kind is usually heard, by season: fills in only across months of running.
+            let seasons = p.seasonal_profile();
+            if seasons.iter().flatten().filter(|&&v| v > 0).count() > 1 {
+                ui.add_space(6.0);
+                ui.label(RichText::new("…and by season:").small().color(theme::TEXT_DIM))
+                    .on_hover_text("Counts of each finished hour's devices summed into its season, so a device type's yearly pattern shows after the receiver has run across months. Counts only, each row shaded against its own busiest season.");
+                egui::Grid::new("presence_seasons").num_columns(2).spacing([8.0, 3.0]).show(ui, |ui| {
+                    for k in Kind::ALL {
+                        let row: [u32; 4] = std::array::from_fn(|s| seasons[s][k as usize]);
+                        if row.iter().all(|&n| n == 0) {
+                            continue;
+                        }
+                        ui.label(RichText::new(k.label()).small());
+                        season_strip(ui, &row, k.label());
                         ui.end_row();
                     }
                 });
@@ -3801,6 +3839,18 @@ impl App {
                         for (n, home) in homes.iter().enumerate() {
                             let ids = home.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(" ");
                             ui.label(RichText::new(format!("Household {} — {} remotes: {ids}", n + 1, home.len())).monospace().small());
+                        }
+                    });
+                }
+                // Remotes with a similar daily rhythm (clustered on their hour-of-day pattern).
+                let rhythms = st.remotes.by_schedule();
+                if !rhythms.is_empty() {
+                    ui.add_space(8.0);
+                    egui::CollapsingHeader::new(format!("Similar daily rhythm ({})", rhythms.len())).show(ui, |ui| {
+                        ui.label(RichText::new("Remotes used at similar times of day, clustered on their hour-of-day pattern. Coarser than households and not a certain group — two separate homes that keep the same hours look alike. IDs are this session's codes only.").small().color(theme::TEXT_DIM));
+                        for (n, grp) in rhythms.iter().enumerate() {
+                            let ids = grp.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(" ");
+                            ui.label(RichText::new(format!("Rhythm {} — {} remotes: {ids}", n + 1, grp.len())).monospace().small());
                         }
                     });
                 }
