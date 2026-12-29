@@ -3819,9 +3819,16 @@ impl App {
                     if cands.is_empty() {
                         ui.label(RichText::new(format!("No follower seen. {} tyre sensors tracked; sightings kept {} days.", self.prefs.followers.len(), self.prefs.tpms_follower_days)).small().color(theme::TEXT_DIM));
                     } else {
-                        ui.label(RichText::new(format!("⚠ {} tyre sensor(s) heard at several of your places:", cands.len())).color(theme::WARN));
-                        for (fid, places) in &cands {
-                            ui.label(RichText::new(format!("#{fid} — {} places", places.len())).monospace().small()).on_hover_text(places.join("   "));
+                        // Group the warning by vehicle: a car's sensors heard together are one follower.
+                        let followers = sdr_session::followers::by_vehicle(&cands, &st.vehicles.groups());
+                        ui.label(RichText::new(format!("⚠ {} vehicle(s) heard at several of your places:", followers.len())).color(theme::WARN));
+                        for f in &followers {
+                            let who = if f.sensors.len() > 1 {
+                                format!("Vehicle: {}", f.sensors.iter().map(|s| format!("#{s}")).collect::<Vec<_>>().join(" "))
+                            } else {
+                                format!("Sensor #{}", f.sensors[0])
+                            };
+                            ui.label(RichText::new(format!("{who} — {} places", f.places.len())).monospace().small()).on_hover_text(f.places.join("   "));
                         }
                     }
                     if self.prefs.location.is_none() {

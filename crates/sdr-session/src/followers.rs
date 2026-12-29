@@ -8,7 +8,7 @@
 //! ~1 km cell.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A position rounded to a ~1 km cell, so a place is coarse. shortcut: 0.01° (~1.1 km N–S); fine
 /// enough to tell home from work, coarse enough not to pin a street. Widen it if that is too fine.
@@ -62,6 +62,35 @@ impl Followers {
     }
 }
 
+/// A follower warning grouped by vehicle: the sensor IDs that travel together and the places their
+/// vehicle was heard at.
+pub struct VehicleFollower {
+    pub sensors: Vec<String>,
+    pub places: Vec<String>,
+}
+
+/// Fold per-sensor follower candidates into per-vehicle warnings using this session's vehicle groups
+/// (sensor IDs heard together — [`crate::vehicles`]). A vehicle that holds any candidate becomes one
+/// warning naming all its sensors, with the union of those candidates' places; a candidate in no
+/// known group stays on its own. Most places first.
+pub fn by_vehicle(candidates: &[(String, Vec<String>)], groups: &[Vec<String>]) -> Vec<VehicleFollower> {
+    let mut by_group: BTreeMap<usize, (BTreeSet<String>, BTreeSet<String>)> = BTreeMap::new();
+    let mut out: Vec<VehicleFollower> = Vec::new();
+    for (sensor, places) in candidates {
+        match groups.iter().position(|g| g.iter().any(|s| s == sensor)) {
+            Some(gi) => {
+                let e = by_group.entry(gi).or_default();
+                e.0.extend(groups[gi].iter().cloned()); // name the whole vehicle, not just the hit
+                e.1.extend(places.iter().cloned());
+            }
+            None => out.push(VehicleFollower { sensors: vec![sensor.clone()], places: places.clone() }),
+        }
+    }
+    out.extend(by_group.into_values().map(|(s, p)| VehicleFollower { sensors: s.into_iter().collect(), places: p.into_iter().collect() }));
+    out.sort_by(|a, b| b.places.len().cmp(&a.places.len()).then_with(|| a.sensors.cmp(&b.sensors)));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,6 +106,25 @@ mod tests {
         // A second reading a few metres away rounds to the same cell, so it is not a new place.
         f.record("ABC", cell(40.001, 10.001), 2.0 * DAY, 90.0 * DAY);
         assert_eq!(f.candidates()[0].1.len(), 2);
+    }
+
+    #[test]
+    fn candidates_group_by_vehicle() {
+        // Two sensors of one car are both followers; a third sensor is a lone follower.
+        let cands = vec![
+            ("a".to_string(), vec![cell(1.0, 1.0), cell(2.0, 2.0)]),
+            ("b".to_string(), vec![cell(2.0, 2.0), cell(3.0, 3.0)]),
+            ("c".to_string(), vec![cell(4.0, 4.0), cell(5.0, 5.0)]),
+        ];
+        let groups = vec![vec!["a".to_string(), "b".to_string(), "d".to_string()]];
+        let v = by_vehicle(&cands, &groups);
+        assert_eq!(v.len(), 2, "one vehicle (a,b,d) and the lone sensor c");
+        // The vehicle names all its sensors and unions the places (three distinct cells).
+        let car = v.iter().find(|f| f.sensors.len() > 1).unwrap();
+        assert_eq!(car.sensors, vec!["a", "b", "d"]);
+        assert_eq!(car.places.len(), 3);
+        // The lone follower stays on its own.
+        assert!(v.iter().any(|f| f.sensors == ["c"]));
     }
 
     #[test]
