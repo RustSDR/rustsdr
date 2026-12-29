@@ -3,6 +3,7 @@
 //! browser through a task that owns the driver and talks WebUSB (`web`).
 
 pub mod calc;
+pub mod dvbt;
 pub mod e4k;
 pub mod fc0012;
 pub mod fc0013;
