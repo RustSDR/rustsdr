@@ -69,8 +69,8 @@ What changed for users, newest first. The git history has the detail.
   AIS ships are watched the same way: the Stations map marks an area in red when several ships report
   a position that jumps far faster than a ship can move, or when five or more ships pile onto one
   exact spot, circle in place without going anywhere, or sit on land — all signs of GNSS spoofing.
-  The land check needs a coastline: download it once from the map's Layers menu (Natural Earth 1:50m,
-  public domain), and two or more ships on land open an area. (ADS-B reads both integrity (NIC) and
+  The land check needs a coastline: download it once from the Stations map's Layers menu (Natural
+  Earth 1:50m, public domain), and two or more ships on land open an area. (ADS-B reads both integrity (NIC) and
   accuracy (NACp); the GNSS-versus-barometric height drift is not read yet.)
 - "What is this signal?" now recognises a swept-chirp jammer — a tone sweeping tens of MHz many
   times a second, the cheap kind sold to block GPS — and says how wide and how fast it sweeps, with
