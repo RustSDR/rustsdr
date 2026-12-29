@@ -216,7 +216,7 @@ impl App {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let mut player: Option<(std::process::Child, std::process::ChildStdin)> = None;
-        let (mut configured, mut buf) = (false, Vec::new());
+        let (mut configured, mut buf, mut lock_waits) = (false, Vec::new(), 0u32);
         let (done, job) = crate::engine::tool(self.ctx.clone(), Some, move |dev, _budget, _| {
             if flag.load(Ordering::Relaxed) {
                 if let Some((mut c, _)) = player.take() {
@@ -251,6 +251,16 @@ impl App {
                             return Some(Some("The video player window was closed.".into()));
                         }
                         moved += n;
+                        lock_waits = 0;
+                    }
+                    // No bytes yet. The hardware demod streams only once it locks to a transmitter,
+                    // which takes a second or two — keep waiting a while before giving up.
+                    Err(e) if e.to_string().contains("stopped sending") => {
+                        lock_waits += 1;
+                        if lock_waits < 6 {
+                            return None;
+                        }
+                        return Some(Some("No DVB-T signal locked on this channel. Connect an antenna and tune to a channel that actually carries a broadcast — the hardware demodulator only streams once it locks onto a transmitter.".into()));
                     }
                     Err(e) => return Some(Some(e.to_string())),
                 }
