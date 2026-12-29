@@ -252,6 +252,8 @@ What changed for users, newest first. The git history has the detail.
   emergency-alerts decoder, and the shortwave Buzzer (UVB-76) on 4625 kHz for its radio preset. (DJI
   DroneID and FreeDV RADE still have none: DroneID needs more bandwidth than the demo radio offers,
   and no open encoder exists to synthesise a RADE waveform.)
+- Presets: the 22 FRS channels (US/Canada licence-free walkie-talkies, 462/467 MHz, shared with
+  GMRS) join the preset list, beside the European PMR446 channels.
 - ATS-Mini pocket receiver as a source: its headphone audio becomes IQ, RustSDR tunes it and sets
   its mode over USB serial, and band scans, the FM station list and the Band monitor work on it;
   a demo ATS-Mini too.
