@@ -1083,6 +1083,37 @@ impl App {
         }
     }
 
+    /// The big frequency dial: centre the dialed frequency and keep the current zoom (span). Pans the
+    /// view when the frequency already fits the window (no retune); only moves the radio when it is
+    /// too near the band edge to centre at this zoom. Never zooms, unlike [`tune_to`](Self::tune_to).
+    pub(crate) fn tune_dialed(&mut self, hz: f64) {
+        let Some(id) = self.rig.selected else { return };
+        if !self.reachable(hz) {
+            return;
+        }
+        let off = hz - self.rig.center_hz;
+        let hardware = self.rig.device.as_ref().is_some_and(|d| d.driver != "file");
+        // So near the span edge the view cannot hold it: on hardware the radio moves instead.
+        let at_edge = off.abs() > 7.0 / 16.0 * self.rig.rate;
+        // A narrow radio (ATS-Mini) hears only its passband: dialed outside it, its dial must move.
+        let beyond = self.narrow().is_some_and(|n| !(n.passband_hz.0..=n.passband_hz.1).contains(&off));
+        if off.abs() < self.rig.rate / 2.0 && !(hardware && at_edge) && !beyond {
+            // In the window: set the VFO offset — the readout updates at once, so typing the next
+            // digit sees the right frequency — and recentre the view on it as far as the span allows.
+            // The span is never changed: the whole point is to not zoom.
+            self.set_offset(id, off);
+            let lim = ((self.rig.rate - self.rig.view.span) / 2.0).max(0.0);
+            self.rig.view.center = off.clamp(-lim, lim);
+        } else if hardware {
+            // Too near the band edge (or a narrow radio beyond its passband): move the radio, VFO centred.
+            self.rig.engine.send(Command::SetFrequency { hz });
+            self.set_offset(id, 0.0);
+            self.rig.view.center = 0.0;
+        } else {
+            self.tune_to(hz); // outside the recording: tune_to reports the range
+        }
+    }
+
     /// Tune to a voice frequency and switch to AM, for the airport tower/ATIS/ground frequencies on
     /// the map (airband is AM voice). Does nothing until a radio channel is open, like any tune.
     pub(crate) fn tune_am(&mut self, hz: f64) {
@@ -2071,7 +2102,7 @@ impl App {
             let (hz, color) = self.selected_channel().map(|c| (self.rig.center_hz + c.offset_hz, *theme::TEXT)).unwrap_or((self.rig.center_hz, *theme::TEXT_DIM));
             let freq_resp = ui.scope(|ui| frequency_display(ui, hz, color, self.rig.selected.is_some()));
             if let Some(new) = freq_resp.inner {
-                self.tune_to(new);
+                self.tune_dialed(new);
             }
             let tip = "Listening frequency. Type a number (433.92, 7074k) and press Enter, or scroll over a digit / click its top or bottom half.".to_string();
             // Who is licensed on the selected receiver's channel (half its filter either side, at least 6.25 kHz).
