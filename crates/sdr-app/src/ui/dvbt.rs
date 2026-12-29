@@ -194,17 +194,32 @@ impl App {
             if stop && let Some(w) = &self.rig.dec.dvbt.watch {
                 w.stop.store(true, std::sync::atomic::Ordering::Relaxed);
             }
-        } else if ui
-            .add_enabled(here > 40e6, egui::Button::new("Watch on the hardware demod"))
-            .on_hover_text("Puts the stick's own DVB-T demodulator on this channel and plays it in your video player (VLC, mpv or ffplay). The SDR pauses while watching and resumes when you stop.")
-            .clicked()
-        {
-            let bw_mhz = match ofdm::channel_of(here).and_then(ofdm::channel_hz).map(|c| c.1 as u32) {
-                Some(6_000_000) => 6,
-                Some(7_000_000) => 7,
-                _ => 8,
-            };
-            self.dvbt_watch_start(here, bw_mhz);
+        } else {
+            // The RTL2832U's built-in demodulator decodes DVB-T only. A DVB-T2 multiplex (its P1
+            // preamble names it in the scan) can never lock, so don't offer to watch it.
+            let is_t2 = self
+                .rig
+                .dec
+                .dvbt
+                .found
+                .values()
+                .find(|p| (p["freq_hz"].as_f64().unwrap_or(0.0) - here).abs() < 1e6)
+                .is_some_and(|p| p["kind"] == "DVB-T2");
+            if is_t2 {
+                ui.label(RichText::new("This multiplex is DVB-T2, which the RTL-SDR's hardware demodulator cannot decode — it does DVB-T only.").small().color(theme::WARN));
+            }
+            if ui
+                .add_enabled(here > 40e6 && !is_t2, egui::Button::new("Watch on the hardware demod"))
+                .on_hover_text("Puts the stick's own DVB-T demodulator on this channel and plays it in your video player (VLC, mpv or ffplay). DVB-T only (not DVB-T2). The SDR pauses while watching and resumes when you stop.")
+                .clicked()
+            {
+                let bw_mhz = match ofdm::channel_of(here).and_then(ofdm::channel_hz).map(|c| c.1 as u32) {
+                    Some(6_000_000) => 6,
+                    Some(7_000_000) => 7,
+                    _ => 8,
+                };
+                self.dvbt_watch_start(here, bw_mhz);
+            }
         }
     }
 
