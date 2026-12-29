@@ -1325,6 +1325,59 @@ fn gsm_cell_broadcast() {
     }
 }
 
+/// The Buzzer (UVB-76) on 4625 kHz: the shortwave-utility radio preset hears a tone buzzing well
+/// above the noise floor in upper sideband.
+#[test]
+fn the_buzzer_on_4625_khz() {
+    let rate = 250e3;
+    let ev = decode(sdr_ch_radio::register, "radio", serde_json::json!({ "mode": "Usb", "bandwidth_hz": 2800.0 }), rate, &tuned(4.625e6, rate, 0.0, 3.0));
+    // The buzz turns on and off, so the channel power swings between the tone and silence.
+    let dbs: Vec<f64> = of_kind(&ev, "level").iter().filter_map(|l| l["db"].as_f64()).collect();
+    let (lo, hi) = dbs.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &d| (lo.min(d), hi.max(d)));
+    assert!(hi - lo > 12.0, "no buzz gating in channel power: {lo}..{hi} dB over {} levels", dbs.len());
+}
+
+/// The NOAA Weather Radio SAME scene decodes: a Required Weekly Test header on 162.550 MHz (WX1).
+#[test]
+fn weather_radio_same_alert() {
+    let rate = 250e3;
+    let ev = decode(sdr_ch_same::register, "same", Value::Null, rate, &tuned(162.55e6, rate, 1.8, 6.0));
+    let a = of_kind(&ev, "same").into_iter().find(|p| p["type"] == "alert").cloned().unwrap_or_default();
+    assert_eq!((a["event"].as_str(), a["event_name"].as_str()), (Some("RWT"), Some("Required Weekly Test")), "{ev:?}");
+}
+
+/// The calibration cell scanner locks the demo GSM C0 carrier on one of its channels (935.2 MHz).
+#[test]
+fn cell_scanner_sees_the_gsm_cell() {
+    let rate = 1.0e6;
+    let ev = decode(sdr_ch_cellscan::register, "cellscan", serde_json::json!({ "freq_hz": 935.2e6 }), rate, &tuned(935.2e6, rate, 0.0, 2.2));
+    let c = of_kind(&ev, "cell").pop().cloned().unwrap_or_else(|| panic!("no cell: {ev:?}"));
+    assert_eq!(c["tech"], "gsm", "{c}");
+    assert!(c["ppm"].as_f64().is_some(), "{c}");
+}
+
+/// The DRM station on 3.965 MHz decodes end to end: the plugin resamples to 12 kHz, syncs the OFDM
+/// and reads the station's service label.
+#[test]
+fn drm_station_decodes() {
+    let rate = 250e3;
+    let ev = decode(sdr_ch_drm::register, "drm", Value::Null, rate, &tuned(3.965e6, rate, 0.0, 4.0));
+    let s = of_kind(&ev, "drm_station").pop().cloned().unwrap_or_else(|| panic!("no station: {ev:?}"));
+    let label = s["services"].as_array().and_then(|a| a.first()).and_then(|v| v["label"].as_str());
+    assert_eq!(label, Some("RustSDR DRM"), "{s}");
+}
+
+/// The Inmarsat STD-C EGC scene decodes: one full 8.64 s frame on 1537.70 MHz carries a NAVAREA
+/// warning. Slow (a whole frame), so run it on demand.
+#[test]
+#[ignore = "slow: one full 8.64 s STD-C frame"]
+fn stdc_egc_message() {
+    let rate = 240e3;
+    let ev = decode(sdr_ch_stdc::register, "stdc", Value::Null, rate, &tuned(1537.70e6, rate, 0.0, 11.0));
+    let m = of_kind(&ev, "stdc").into_iter().find(|p| p["type"] == "message").cloned().unwrap_or_else(|| panic!("no message: {ev:?}"));
+    assert_eq!(m["text"], "NAVAREA I 001/26 NORTH SEA GALE WARNING", "{m}");
+}
+
 /// The TETRA cell decodes through the real session pipeline: device IQ → NCO (cell at band centre)
 /// → integer decimation to the channel input rate → the plugin. Cell info, the unencrypted SDS text
 /// and the encrypted-and-flagged call all come through.

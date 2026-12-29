@@ -300,6 +300,8 @@ pub fn all() -> Vec<Emitter> {
         dpmr446(),
         navtex(),
         dsc_calls(),
+        weather_alert(),
+        the_buzzer(),
         rtty(),
         rtty_contest(),
         psk(14.071e6, 31.25, "CQ CQ de OZ1RST OZ1RST pse k\n"),
@@ -1251,6 +1253,31 @@ fn selcal_call() -> Emitter {
             amp.extend((0..n).map(|i| if a > 0.0 { (PI * (b - a) * i as f64 / rate).cos() as f32 } else { 0.0 }));
         }
         (20.0, vec![(3.0, Track { rate, freq, amp })])
+    })
+}
+
+/// A NOAA Weather Radio alert on 162.550 MHz (WX1): a Required Weekly Test SAME header sent three
+/// times then the end-of-message, as NWR broadcasts it. The other NWR channels get a copy in
+/// [`everywhere`].
+fn weather_alert() -> Emitter {
+    emitter(162.55e6, 8_000.0, 0.08, || {
+        let rate = 24_000.0;
+        let freq = sdr_ch_same::synth::alert_fm("ZCZC-WXR-RWT-039173+0015-1421737-KCLE/NWS-", rate);
+        (20.0, vec![(2.0, Track::fm(rate, freq))])
+    })
+}
+
+/// The Buzzer (UVB-76) on 4625 kHz: a harsh ~810 Hz tone that buzzes on and off around the clock,
+/// for the shortwave-utility radio preset. Upper sideband, so the carrier sits a tone above the dial.
+fn the_buzzer() -> Emitter {
+    emitter(4.625e6 + 810.0, 1_500.0, 0.06, || {
+        let rate = 8_000.0;
+        // ~0.7 s on, ~0.5 s off, with short ramps so there is no click.
+        let (on, off, ramp) = ((0.7 * rate) as usize, (0.5 * rate) as usize, (0.01 * rate) as usize);
+        let amp: Vec<f32> = (0..on + off)
+            .map(|i| if i < on { (i.min(on - i).min(ramp) as f32 / ramp as f32).min(1.0) } else { 0.0 })
+            .collect();
+        looped(Track::am(rate, amp))
     })
 }
 

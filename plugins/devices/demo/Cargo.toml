@@ -47,6 +47,7 @@ sdr-ch-drm = { path = "../../channels/drm" }
 sdr-ch-dvbt = { path = "../../channels/dvbt" }
 sdr-ch-datv = { path = "../../channels/datv" }
 sdr-ch-cellscan = { path = "../../channels/cellscan" }
+sdr-ch-same = { path = "../../channels/same" }
 sdr-ch-gsm = { path = "../../channels/gsm" }
 sdr-vna = { path = "../../../adapters/vna" }
 rustfft = "6"

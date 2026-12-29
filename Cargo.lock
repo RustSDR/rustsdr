@@ -6164,6 +6164,7 @@ dependencies = [
  "sdr-ch-pager",
  "sdr-ch-psk",
  "sdr-ch-radio",
+ "sdr-ch-same",
  "sdr-ch-sarsat",
  "sdr-ch-sonde",
  "sdr-ch-sstv",

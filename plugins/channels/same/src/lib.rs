@@ -344,12 +344,12 @@ fn event_name(code: &str) -> Option<&'static str> {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Building SAME/EAS bursts, for the demo radio and the tests.
+pub mod synth {
+    use super::{BAUD, FM_DEV_HZ, MARK_HZ, PREAMBLE, SPACE_HZ};
 
     /// Phase-continuous SAME AFSK audio (peak 1) for a byte stream, at `rate`.
-    fn modulate(bytes: &[u8], rate: f64) -> Vec<f32> {
+    pub fn modulate(bytes: &[u8], rate: f64) -> Vec<f32> {
         let mut out = Vec::new();
         let mut phase = 0f64;
         let mut t = 0f64;
@@ -368,12 +368,29 @@ mod tests {
         out
     }
 
-    fn burst(header: &str) -> Vec<u8> {
+    /// 16 bytes of preamble, the header, and an end byte.
+    pub fn burst(header: &str) -> Vec<u8> {
         let mut b = vec![PREAMBLE; 16];
         b.extend_from_slice(header.as_bytes());
         b.push(0x00); // a non-SAME byte marks the end of the burst
         b
     }
+
+    /// A whole alert as NBFM frequency-offset samples (Hz) at `rate`: the header burst three times
+    /// then the `NNNN` end-of-message three times, as a receiver hears it on air. For the demo radio.
+    pub fn alert_fm(header: &str, rate: f64) -> Vec<f32> {
+        let mut audio = Vec::new();
+        for h in [header, header, header, "NNNN", "NNNN", "NNNN"] {
+            audio.extend(modulate(&burst(h), rate));
+        }
+        audio.iter().map(|&a| a * FM_DEV_HZ as f32).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::synth::{burst, modulate};
+    use super::*;
 
     #[test]
     fn decodes_a_tornado_warning_header_from_audio() {
