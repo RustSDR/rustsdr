@@ -2799,7 +2799,7 @@ impl App {
     /// Digital voice: speech on/off and which DMR time slot to hear.
     fn speech_controls(&mut self, ui: &mut egui::Ui) {
         let st = &mut self.rig.dec;
-        let before = (st.speech_off, st.slot);
+        let before = (st.speech_off, st.slot, st.color_code);
         ui.horizontal(|ui| {
             let mut on = !st.speech_off;
             ui.checkbox(&mut on, "Play speech")
@@ -2817,7 +2817,21 @@ impl App {
                 }
             });
         });
-        if (st.speech_off, st.slot) != before {
+        // Digital squelch: play only DMR calls on one colour code (one repeater/network).
+        ui.horizontal(|ui| {
+            let mut only = st.color_code.is_some();
+            if ui
+                .checkbox(&mut only, "Only colour code")
+                .on_hover_text("Digital squelch for DMR: play only calls on this colour code, so you hear one repeater or network and not others sharing the channel. Calls on another colour code stay silent; other protocols are unaffected.")
+                .changed()
+            {
+                st.color_code = only.then_some(1);
+            }
+            if let Some(cc) = &mut st.color_code {
+                ui.add(egui::DragValue::new(cc).range(0..=15));
+            }
+        });
+        if (st.speech_off, st.slot, st.color_code) != before {
             self.resend_speech();
         }
     }
