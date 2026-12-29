@@ -564,6 +564,21 @@ impl MapData {
         self.aircraft.get(&icao.to_ascii_lowercase()).map(String::as_str)
     }
 
+    /// The coastline download/loaded row, for the AIS land-stranding check. Shown in the Stations
+    /// map's Layers menu (where the warning appears) as well as inside the aircraft `panel`.
+    pub(crate) fn coastline_panel(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        ui.horizontal_wrapped(|ui| {
+            if self.land.is_none() {
+                if ui.add_enabled(!self.busy(Job::Coastline), egui::Button::new("Download coastline")).on_hover_text("Natural Earth 1:50m land outline (about 3 MB, public domain), from the natural-earth-vector dataset, downloaded only when you click; kept in the settings folder, nothing sent. Used for the Stations map's land-stranding warning — AIS targets reporting a position on land.").clicked() {
+                    self.start(&ctx, Job::Coastline, COASTLINE_URL);
+                }
+            } else {
+                ui.label(RichText::new("Coastline loaded (AIS land check)").small().color(theme::TEXT_DIM));
+            }
+        });
+    }
+
     /// The layer switches and downloads, for the Map's side panel.
     pub(crate) fn panel(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
@@ -622,15 +637,7 @@ impl MapData {
         for (job, url) in pending {
             self.start(&ctx, job, url);
         }
-        ui.horizontal_wrapped(|ui| {
-            if self.land.is_none() {
-                if ui.add_enabled(!self.busy(Job::Coastline), egui::Button::new("Download coastline")).on_hover_text("Natural Earth 1:50m land outline (about 3 MB, public domain), from the natural-earth-vector dataset, downloaded only when you click; kept in the settings folder, nothing sent. Used for the Ships map's land-stranding warning — AIS targets reporting a position on land.").clicked() {
-                    self.start(&ctx, Job::Coastline, COASTLINE_URL);
-                }
-            } else {
-                ui.label(dim("Coastline loaded (Ships land check)"));
-            }
-        });
+        self.coastline_panel(ui);
         ui.horizontal_wrapped(|ui| {
             let busy = self.busy(Job::Pota) || self.busy(Job::Sota) || self.busy(Job::Wwff);
             let label = if self.spots.is_empty() { "Download POTA/SOTA/WWFF spots" } else { "Refresh spots" };

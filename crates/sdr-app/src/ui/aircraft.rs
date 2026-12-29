@@ -703,9 +703,9 @@ impl App {
             self.rig.dec.refresh_wx(ui.ctx());
         }
         let overlay = if sat { self.sat_overlay() } else { None };
-        // The aircraft map drives the shared map data; the ships map also runs it so a kept
-        // coastline loads (and new downloads finish) for the AIS land-stranding check.
-        if kind == MapKind::Aircraft || kind == MapKind::Ships {
+        // The aircraft map drives the shared map data; the Stations map (where AIS spoofing shows)
+        // also runs it so a kept coastline loads and a new download finishes for the land check.
+        if kind == MapKind::Aircraft || kind == MapKind::Stations {
             self.mapdata.frame(ui.ctx(), self.now);
         }
         let count = |k: MapKind| all.iter().filter(|s| s.4 == Some(k)).count();
@@ -830,7 +830,7 @@ impl App {
             switch = Some(picked_kind);
         }
         // What is on this map, then on the right your location and the layers that fit it.
-        let has_layers = kind == MapKind::Aircraft || (kind == MapKind::Stations && heard_n > 0);
+        let has_layers = kind == MapKind::Aircraft || kind == MapKind::Stations;
         let what = match kind {
             MapKind::Aircraft if !planes.is_empty() => {
                 let gi = gnss.active().len();
@@ -878,14 +878,17 @@ impl App {
                                         }
                                     });
                                 }
-                                if kind == MapKind::Stations && heard_n > 0 {
-                                    ui.horizontal(|ui| {
-                                        let mut show = !self.prefs.hide_heard;
-                                        ui.checkbox(&mut show, format!("Where heard ({heard_n})"))
-                                            .on_hover_text("Fixed stations (mobile and TETRA cells, repeaters, VOR beacons, weather sensors, meters) at the place you heard each strongest: your GNSS fix, else your location. Turquoise on the map.");
-                                        self.prefs.hide_heard = !show;
-                                        clear_heard = ui.small_button("Clear").on_hover_text("Forget where every fixed station was heard").clicked();
-                                    });
+                                if kind == MapKind::Stations {
+                                    if heard_n > 0 {
+                                        ui.horizontal(|ui| {
+                                            let mut show = !self.prefs.hide_heard;
+                                            ui.checkbox(&mut show, format!("Where heard ({heard_n})"))
+                                                .on_hover_text("Fixed stations (mobile and TETRA cells, repeaters, VOR beacons, weather sensors, meters) at the place you heard each strongest: your GNSS fix, else your location. Turquoise on the map.");
+                                            self.prefs.hide_heard = !show;
+                                            clear_heard = ui.small_button("Clear").on_hover_text("Forget where every fixed station was heard").clicked();
+                                        });
+                                    }
+                                    md.coastline_panel(ui);
                                 }
                             })
                             .0

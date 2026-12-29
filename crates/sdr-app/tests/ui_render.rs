@@ -3029,6 +3029,30 @@ fn view_on_map_from_a_decoder_row() {
     assert!(back, "the APRS lines did not come back");
 }
 
+/// The coastline download for the AIS land-stranding check is reachable from the Stations map's
+/// Layers menu — that map carries the GNSS-interference overlay — not only the aircraft map.
+#[test]
+fn coastline_download_on_the_stations_map() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()), "demo did not open");
+    h.get_by_label("🗺 Map").click();
+    run_for(&mut h, 200);
+    // Switch to the Stations map, where AIS spoofing (land-stranding included) is shown.
+    h.get_by(|n| n.label().is_some_and(|l| l.starts_with("📻  Stations"))).click();
+    run_for(&mut h, 200);
+    assert!(map_tab_on(&h, "📻  Stations"), "the map did not switch to the stations");
+    assert!(wait_until(&mut h, |h| h.query_by_label("Layers  ⏷").is_some()), "no Layers on the Stations map");
+    h.get_by_label("Layers  ⏷").hover();
+    run_for(&mut h, 20);
+    h.get_by_label("Layers  ⏷").click();
+    let shown = (0..4).any(|_| wait_until(&mut h, |h| h.query_by_label("Download coastline").is_some()));
+    assert!(shown, "no coastline download on the Stations map Layers");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "stations_layers");
+    }
+}
+
 /// NAVTEX lists only its own messages by station, even straight after another decoder ran.
 #[test]
 fn navtex_on_the_demo_after_another_decoder() {
