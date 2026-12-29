@@ -87,6 +87,16 @@ pub trait Device: Send {
     fn stop_sweep(&mut self) -> Result<()> {
         Ok(())
     }
+    /// Hardware DVB-T: switch to the radio's own DVB-T demodulator on channel centre `hz` (Hz) at
+    /// `bw_mhz` MHz (6, 7 or 8). After this the radio yields MPEG-TS bytes through
+    /// [`Device::read_ts`] instead of IQ. Only an RTL2832U with an FC0013 tuner supports it.
+    fn dvbt_configure(&mut self, _hz: f64, _bw_mhz: u8) -> Result<()> {
+        Err(Error::InvalidArgument("this radio has no hardware DVB-T mode".into()))
+    }
+    /// Appends one block of MPEG-TS from hardware DVB-T mode to `out`; returns the bytes added.
+    fn read_ts(&mut self, _out: &mut Vec<u8>) -> Result<usize> {
+        Err(Error::InvalidArgument("this radio has no hardware DVB-T mode".into()))
+    }
 }
 
 /// "4.625 MHz", "12.5 kHz", "300 Hz": as few digits as the value needs.

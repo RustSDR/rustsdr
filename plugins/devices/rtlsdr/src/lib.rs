@@ -427,47 +427,6 @@ pub fn dvbt_capture(
     Ok(total)
 }
 
-/// Live hardware DVB-T: puts the first connected RTL2832U+FC0013 stick into hardware DVB-T mode on
-/// channel centre `f_rf` (Hz) at bandwidth `bw`, then pumps its MPEG-TS into `sink` (e.g. a video
-/// player's stdin) until `stop` is set or the sink/stream errors. The caller hands the stick over
-/// first (the chip can't do IQ and TS at once); this retries the open for a few seconds while that
-/// happens. FC0013 only. HARDWARE-ONLY — untestable without a stick.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn dvbt_stream(
-    f_rf: f64,
-    bw: dvbt::Bandwidth,
-    sink: &mut dyn std::io::Write,
-    stop: &std::sync::atomic::AtomicBool,
-) -> Result<()> {
-    use std::sync::atomic::Ordering;
-    let info = native::list()
-        .into_iter()
-        .next()
-        .map(|(i, _)| i)
-        .ok_or_else(|| Error::NotFound("RTL-SDR not connected".into()))?;
-    let mut dev = None;
-    for _ in 0..25 {
-        if stop.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        match native::open(&info) {
-            Ok(d) => {
-                dev = Some(d);
-                break;
-            }
-            Err(_) => std::thread::sleep(std::time::Duration::from_millis(200)),
-        }
-    }
-    let mut dev = dev.ok_or_else(|| Error::Device("RTL-SDR is busy — stop the SDR, then try again".into()))?;
-    sdr_usb::block_on(dev.rtl.dvbt_configure(f_rf, bw)).map_err(Error::Device)?;
-    sdr_usb::block_on(dev.rtl.reset_buffer()).map_err(Error::Device)?;
-    while !stop.load(Ordering::Relaxed) {
-        let chunk = dev.bulk.next_chunk().map_err(Error::Device)?;
-        sink.write_all(chunk).map_err(|e| Error::Device(e.to_string()))?;
-    }
-    Ok(())
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 impl DevicePlugin for RtlSdrPlugin {
     fn id(&self) -> &'static str {
@@ -697,6 +656,24 @@ impl Device for native::RtlDevice {
             self.pos += take * 2;
         }
         Ok(n)
+    }
+    fn dvbt_configure(&mut self, hz: f64, bw_mhz: u8) -> Result<()> {
+        let bw = match bw_mhz {
+            6 => dvbt::Bandwidth::B6,
+            7 => dvbt::Bandwidth::B7,
+            _ => dvbt::Bandwidth::B8,
+        };
+        sdr_usb::block_on(self.rtl.dvbt_configure(hz, bw)).map_err(Error::Device)
+    }
+    fn read_ts(&mut self, out: &mut Vec<u8>) -> Result<usize> {
+        // Raw transport-stream bytes off the bulk endpoint, without the IQ stuck-detection (TS null
+        // packets repeat, which would trip it).
+        if !self.bulk.is_streaming() {
+            sdr_usb::block_on(self.rtl.reset_buffer()).map_err(Error::Device)?;
+        }
+        let chunk = self.bulk.next_chunk().map_err(Error::Device)?;
+        out.extend_from_slice(chunk);
+        Ok(chunk.len())
     }
     fn frequency_ranges(&self) -> Vec<(f64, f64)> {
         frequency_ranges(&format!("{:?}", self.rtl.tuner), self.rtl.model != rtl::Model::Generic, self.rtl.direct_sampling)

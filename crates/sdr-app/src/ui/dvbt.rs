@@ -28,12 +28,12 @@ pub(crate) struct Dvbt {
     watch: Option<Watch>,
 }
 
-/// A running hardware DVB-T watch: a worker thread pumping the stick's TS into a video player.
+/// A running hardware DVB-T watch: the radio-borrowing job pumps the stick's TS into a video player,
+/// and reports through `done` when it ends (stop, player closed, or an error).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct Watch {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    status: std::sync::Arc<std::sync::Mutex<String>>,
-    _worker: std::thread::JoinHandle<()>,
+    done: std::sync::mpsc::Receiver<Option<String>>,
 }
 
 /// Starts the first available stdin video player for the live transport stream.
@@ -177,62 +177,88 @@ impl App {
     #[cfg(not(target_arch = "wasm32"))]
     fn dvbt_watch_controls(&mut self, ui: &mut egui::Ui) {
         let here = self.rig.center_hz;
+        // The job reports once when it ends (stop pressed, player closed, or an error).
+        if let Some(Ok(end)) = self.rig.dec.dvbt.watch.as_ref().map(|w| w.done.try_recv()) {
+            self.rig.dec.dvbt.watch = None;
+            if let Some(msg) = end {
+                self.toast(msg, true);
+            }
+        }
         if self.rig.dec.dvbt.watch.is_some() {
-            let status = self.rig.dec.dvbt.watch.as_ref().and_then(|w| w.status.lock().ok().map(|s| s.clone())).unwrap_or_default();
             let mut stop = false;
             ui.horizontal(|ui| {
-                if ui.button("■  Stop watching").clicked() {
-                    stop = true;
-                } else {
-                    ui.label(RichText::new(status).small().color(theme::TEXT_DIM));
-                }
+                stop = ui.button("■  Stop watching").clicked();
+                ui.label(RichText::new("Watching — the picture is in your video player.").small().color(theme::TEXT_DIM));
             });
-            ui.ctx().request_repaint(); // keep the status fresh while it streams
-            if stop {
-                if let Some(w) = &self.rig.dec.dvbt.watch {
-                    w.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-                self.rig.dec.dvbt.watch = None;
+            ui.ctx().request_repaint();
+            if stop && let Some(w) = &self.rig.dec.dvbt.watch {
+                w.stop.store(true, std::sync::atomic::Ordering::Relaxed);
             }
         } else if ui
             .add_enabled(here > 40e6, egui::Button::new("Watch on the hardware demod"))
-            .on_hover_text("Puts the stick's own DVB-T demodulator on this channel and plays it in your video player (VLC, mpv or ffplay). Stops the SDR while watching; reselect the radio afterwards.")
+            .on_hover_text("Puts the stick's own DVB-T demodulator on this channel and plays it in your video player (VLC, mpv or ffplay). The SDR pauses while watching and resumes when you stop.")
             .clicked()
         {
-            self.dvbt_watch_start(here);
+            let bw_mhz = match ofdm::channel_of(here).and_then(ofdm::channel_hz).map(|c| c.1 as u32) {
+                Some(6_000_000) => 6,
+                Some(7_000_000) => 7,
+                _ => 8,
+            };
+            self.dvbt_watch_start(here, bw_mhz);
         }
     }
 
+    /// Borrows the radio (like a scan) and pumps its hardware-demod transport stream to a player.
     #[cfg(not(target_arch = "wasm32"))]
-    fn dvbt_watch_start(&mut self, hz: f64) {
-        use std::sync::{Arc, Mutex, atomic::AtomicBool};
-        use sdr_dev_rtlsdr::dvbt::Bandwidth;
-        let bw = match ofdm::channel_of(hz).and_then(ofdm::channel_hz).map(|c| c.1 as u32) {
-            Some(6_000_000) => Bandwidth::B6,
-            Some(7_000_000) => Bandwidth::B7,
-            _ => Bandwidth::B8,
-        };
-        // Hand the stick over: the hardware demod needs the USB to itself.
-        self.rig.engine.send(Command::CloseDevice);
+    fn dvbt_watch_start(&mut self, hz: f64, bw_mhz: u8) {
+        use std::io::Write;
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
         let stop = Arc::new(AtomicBool::new(false));
-        let status = Arc::new(Mutex::new("Starting the hardware demod…".to_string()));
-        let (st, stx) = (stop.clone(), status.clone());
-        let worker = std::thread::spawn(move || {
-            let mut player = match spawn_player() {
-                Some(p) => p,
-                None => {
-                    *stx.lock().unwrap() = "No video player found — install VLC, mpv or ffmpeg.".into();
-                    return;
+        let flag = stop.clone();
+        let mut player: Option<(std::process::Child, std::process::ChildStdin)> = None;
+        let (mut configured, mut buf) = (false, Vec::new());
+        let (done, job) = crate::engine::tool(self.ctx.clone(), Some, move |dev, _budget, _| {
+            if flag.load(Ordering::Relaxed) {
+                if let Some((mut c, _)) = player.take() {
+                    let _ = c.kill();
                 }
-            };
-            let Some(mut stdin) = player.stdin.take() else { return };
-            *stx.lock().unwrap() = "Watching — the picture is in your video player.".into();
-            if let Err(e) = sdr_dev_rtlsdr::dvbt_stream(hz, bw, &mut stdin, &st) {
-                *stx.lock().unwrap() = format!("Stopped: {e}");
+                return Some(None);
             }
-            let _ = player.kill();
+            if !configured {
+                if let Err(e) = dev.dvbt_configure(hz, bw_mhz) {
+                    return Some(Some(e.to_string()));
+                }
+                configured = true;
+            }
+            let stdin = match &mut player {
+                Some((_, stdin)) => stdin,
+                None => match spawn_player() {
+                    Some(mut c) => {
+                        let stdin = c.stdin.take().expect("piped stdin");
+                        &mut player.insert((c, stdin)).1
+                    }
+                    None => return Some(Some("No video player found — install VLC, mpv or ffmpeg.".into())),
+                },
+            };
+            // Pump about a quarter-megabyte of transport stream per step; the player buffers the rest.
+            let mut moved = 0;
+            while moved < 256 * 1024 {
+                buf.clear();
+                match dev.read_ts(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if stdin.write_all(&buf).is_err() {
+                            return Some(Some("The video player window was closed.".into()));
+                        }
+                        moved += n;
+                    }
+                    Err(e) => return Some(Some(e.to_string())),
+                }
+            }
+            None
         });
-        self.rig.dec.dvbt.watch = Some(Watch { stop, status, _worker: worker });
+        self.rig.engine.run_job(job);
+        self.rig.dec.dvbt.watch = Some(Watch { stop, done });
     }
 
     /// The decoded window: this channel's parameters, reception, programmes and recording.
