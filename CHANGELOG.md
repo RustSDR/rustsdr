@@ -135,6 +135,10 @@ What changed for users, newest first. The git history has the detail.
   outside RustSDR, and the SDR pauses while watching.
 - Click a found LTE, UMTS or 5G cell in the scan list to tune the radio to it, like the DVB-T
   multiplex list.
+- Squelch for NFM (PMR446, marine, business radio) is all in one place: the CTCSS/DCS tone squelch
+  now sits in the Squelch panel beside the carrier, noise and delta squelch.
+- Digital voice: a colour-code squelch — play only DMR calls on one colour code (one repeater or
+  network) and keep the others silent, the digital counterpart of a CTCSS tone squelch.
 - The GSM page's Copy Wireshark command opens Wireshark by name on macOS (`open -a Wireshark`)
   instead of a fixed `/Applications` path, so a Homebrew install is found too.
 - Phone numbers in messages: pager, ACARS, HFDL and trunked-radio (TETRA, DMR/P25) text now marks
