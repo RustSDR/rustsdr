@@ -124,6 +124,8 @@ What changed for users, newest first. The git history has the detail.
 
 ### Decoders improved- AM broadcast: C-QUAM AM stereo decoding (automatic, on the 25 Hz pilot, mono otherwise) beside
   the synchronous detector, and selectable AM de-emphasis (75 or 50 µs, off by default so airband and shortwave AM are unchanged).
+- JS8 call activity: a station seen relaying a message through itself gets a relay mark (↪), and a
+  "Clear all activity" button forgets every heard station, on all bands, and the heard graph.
 - Phone numbers in messages: pager, ACARS, HFDL and trunked-radio (TETRA, DMR/P25) text now marks
   a 📞 beside any number written in international form (`+` or `00`), showing it in E.164 and a
   grouped national form with its country, offline. The number tells only its country and how it
