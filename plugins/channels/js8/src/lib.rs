@@ -612,6 +612,39 @@ mod tests {
     }
 
     #[test]
+    fn a_two_frame_message_round_trips_through_noise() {
+        // The frame decoder is tested at low SNR per submode; this checks a whole multi-frame
+        // message still reassembles once Gaussian noise well above the signal is added (TODO 5.1).
+        let mode = Submode::Turbo;
+        let rate = 16_000.0;
+        let frames = js8::build_frames("W9XYZ MSG HELLO THERE", "K1ABC", "FN42", None, mode);
+        assert_eq!(frames.len(), 2);
+        let t_start = 1_700_000_100.0 - 2.5;
+        let mut input = iq(&[(&frames, mode, 1_500.0)], rate, t_start, 2.5 + 2.0 * 6.0 + 0.5);
+        // Deterministic complex Gaussian noise (Box–Muller), σ above the 0.05 signal amplitude.
+        let mut x = 0x1234_5678u64;
+        let mut g = move || {
+            let mut uni = || {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 11) as f64 / (1u64 << 53) as f64
+            };
+            (-2.0 * uni().max(1e-300).ln()).sqrt() * (TAU * uni()).cos()
+        };
+        for c in &mut input {
+            *c += Complex32::new((0.06 * g()) as f32, (0.06 * g()) as f32);
+        }
+        let events = run(Settings { submode: mode, ..Default::default() }, &input, rate, t_start, 1);
+        let p = events
+            .iter()
+            .find(|e| e.kind == "js8" && e.payload["from"] == "K1ABC")
+            .map(|e| e.payload.clone())
+            .unwrap_or_else(|| panic!("message not decoded: {events:?}"));
+        assert_eq!((p["to"].as_str(), p["cmd"].as_str(), p["text"].as_str()), (Some("W9XYZ"), Some("MSG"), Some("HELLO THERE")));
+    }
+
+    #[test]
     fn multi_decodes_two_speeds_at_once() {
         let rate = 16_000.0;
         let fast = js8::build_frames("W9XYZ SNR?", "K1ABC", "FN42", None, Submode::Fast);

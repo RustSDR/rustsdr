@@ -27,6 +27,8 @@ pub(crate) struct Heard {
     /// UTC of its last CQ, and of its last message to you (it hears you).
     pub cq_utc: f64,
     pub ack_utc: f64,
+    /// UTC it was last seen relaying a message through itself (a non-empty relay path).
+    pub relay_utc: f64,
     /// The heard graph: whom it sent to or said it hears, and who sent to it.
     pub hearing: BTreeSet<String>,
     pub heard_by: BTreeSet<String>,
@@ -68,6 +70,9 @@ pub(crate) fn note_heard(act: &mut Activity, dial: f64, p: &Value, me: &str) {
     }
     if !me.is_empty() && sdr_ch_js8::js8::directed::is_to_me(to, &me) {
         h.ack_utc = h.utc;
+    }
+    if p["record"]["path"].as_str().is_some_and(|s| !s.is_empty()) {
+        h.relay_utc = h.utc;
     }
     let mut link = |a: &str, b: &str| {
         band.entry(a.to_string()).or_default().hearing.insert(b.to_string());
@@ -132,6 +137,8 @@ pub(crate) fn icon(h: &Heard, blocked: bool, unread: bool, now: f64) -> Option<(
         Some(("★", "It hears you: it sent you a message"))
     } else if h.cq_utc > 0.0 && now - h.cq_utc < CQ_ICON_S {
         Some(("☎", "Calling CQ"))
+    } else if h.relay_utc > 0.0 {
+        Some(("↪", "Relays messages through itself"))
     } else {
         None
     }
@@ -350,10 +357,14 @@ impl App {
         let unread: BTreeSet<String> = self.js8.inbox.entries.iter().filter(|e| !e.read).map(|e| e.from.clone()).collect();
         let mut pick: Option<(String, i32, f64)> = None;
         let mut block: Option<String> = None;
+        let mut clear = false;
         egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt("js8_activity").show(ui, |ui| {
             if rows.is_empty() {
                 ui.label(RichText::new(format!("Nobody heard on {} yet.", fmt_hz(dial))).color(theme::TEXT_DIM));
                 return;
+            }
+            if ui.button("Clear all activity").on_hover_text("Forget every heard station, on this band and all others, and the heard graph.").clicked() {
+                clear = true;
             }
             egui::ScrollArea::vertical().id_salt("js8_activity_list").max_height(220.0).show(ui, |ui| {
                 egui::Grid::new("js8_activity_grid").striped(true).num_columns(8).show(ui, |ui| {
@@ -411,6 +422,10 @@ impl App {
         }
         if let Some(c) = block {
             self.prefs.js8.rx_block.push(c);
+        }
+        if clear {
+            self.js8.activity.clear();
+            self.js8_save_activity();
         }
     }
 
@@ -548,6 +563,22 @@ mod tests {
         // Kept as JSON across restarts.
         let back: Activity = serde_json::from_str(&serde_json::to_string(&act).unwrap()).unwrap();
         assert_eq!(back, act);
+    }
+
+    #[test]
+    fn relay_icon_marks_a_relaying_station() {
+        let mut act = Activity::new();
+        let dial = 7_078_000.0;
+        // A message that reached us relayed through K2DEF (a non-empty route back).
+        note_heard(&mut act, dial, &json!({ "from": "K2DEF", "to": "K1ABC", "utc": 1000.0, "record": { "path": "K2DEF>W9XYZ" } }), "K1ABC");
+        note_heard(&mut act, dial, &json!({ "from": "W9XYZ", "to": "K1ABC", "utc": 1000.0 }), "K1ABC");
+        let band = &act[&band_of(dial)];
+        assert!(band["K2DEF"].relay_utc > 0.0 && band["W9XYZ"].relay_utc == 0.0);
+        // Its message to us (★) outranks the relay mark; a station only relaying shows ↪.
+        assert_eq!(icon(&band["K2DEF"], false, false, 2000.0).map(|i| i.0), Some("★"));
+        let mut only_relay = band["K2DEF"].clone();
+        only_relay.ack_utc = 0.0;
+        assert_eq!(icon(&only_relay, false, false, 2000.0).map(|i| i.0), Some("↪"));
     }
 
     #[test]
