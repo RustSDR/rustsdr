@@ -34,7 +34,7 @@ pub(crate) struct Gsm {
 
 /// Opens Wireshark capturing the loopback, only the GSMTAP port, decoded as GSMTAP.
 #[cfg(target_os = "macos")]
-const WIRESHARK: &str = r#"/Applications/Wireshark.app/Contents/MacOS/Wireshark -k -i lo0 -f "udp port 4729" -Y gsmtap"#;
+const WIRESHARK: &str = r#"open -a Wireshark --args -k -i lo0 -f "udp port 4729" -Y gsmtap"#;
 #[cfg(target_os = "windows")]
 const WIRESHARK: &str = r#""C:\Program Files\Wireshark\Wireshark.exe" -k -i "Adapter for loopback traffic capture" -f "udp port 4729" -Y gsmtap"#;
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_arch = "wasm32")))]
