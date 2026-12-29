@@ -501,11 +501,16 @@ impl App {
             self.sigid_mine_row(ui);
         });
         ui.separator();
+        // The true half-width, from the outer ui: nested scroll areas with auto_shrink off report
+        // available_width too wide, so content (wrapped text, the measured card) would otherwise
+        // bleed across into the other column. Pin each column's content to this.
+        let col_w = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.0).max(1.0);
         ui.columns(2, |cols| {
             egui::ScrollArea::vertical()
                 .id_salt("sigid-left")
                 .auto_shrink([false, false])
                 .show(&mut cols[0], |ui| {
+                    ui.set_max_width(col_w);
                     self.sigid_measured_card(ui);
                     self.sigid_filters(ui);
                     self.sigid_results(ui);
@@ -516,6 +521,7 @@ impl App {
                 .id_salt("sigid-right")
                 .auto_shrink([false, false])
                 .show(&mut cols[1], |ui| {
+                    ui.set_max_width(col_w);
                     if self.sigid.draft.is_some() {
                         self.sigid_editor(ui);
                     } else {
