@@ -492,6 +492,8 @@ impl RxChannel for Channel {
                             let data: String = m.iter().map(|b| format!("{b:02x}")).collect();
                             out.events.push(event("gsm_block", json!({"arfcn": band.map(|b| b.1), "band": band.map(|b| b.0), "fn": fn_, "ts": 0, "channel": "bcch", "data": data})));
                         }
+                        // The calibration scanner does not report paging-channel activity.
+                        gsm::Found::Ccch(..) => {}
                     }
                 }
             }

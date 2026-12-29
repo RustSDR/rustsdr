@@ -10,9 +10,12 @@
 //! - **Broadcast/signalling only.** No voice, no SMS, no dedicated channels, no A5 — there is no
 //!   TCH/speech path in this crate at all.
 //! - **No subscriber identities.** The broadcast path carries no IMSI/TMSI, so the decoder never
-//!   sees one. The [`privacy`] module salted-hashes or drops any Mobile Identity that a future
-//!   CCCH-statistics path might parse, and [`export::exportable`] refuses to write any paging (PCH)
-//!   frame to pcap or the loopback. A self-check test asserts no cleartext identity reaches output.
+//!   sees one. The optional CCCH-statistics path counts paging-channel activity by RR *message
+//!   class* only (how many paging requests and immediate assignments) and never reads the identity
+//!   octets a paging request carries; the [`privacy`] module stays ready to salted-hash or drop any
+//!   Mobile Identity should that ever change, and [`export::exportable`] refuses to write any paging
+//!   (PCH) frame to pcap or the loopback. A self-check test asserts no cleartext identity reaches
+//!   output.
 //!
 //! The GSM physical layer, channel coding and MCC/MNC/LAC/CI parse are reused from the clean-room
 //! implementation in `cellscan` (`sdr_ch_cellscan::gsm`); this crate adds the extra SI parsing
@@ -20,8 +23,9 @@
 //!
 //! Events: `gsm` (one merged cell record, refreshed, with `power_dbfs` and `rx_time_us`: the start
 //! of the last SCH's frame by the receive clock, samples since the channel started over the rate,
-//! modulo the 4.615 ms frame; `rx_at_s` unwrapped) and `gsm_block` (each decoded BCCH block as
-//! hex, for GSMTAP export by the host).
+//! modulo the 4.615 ms frame; `rx_at_s` unwrapped; and, once any CCCH block is seen, the
+//! `paging`/`immediate_assignment`/`ccch_blocks` activity counts) and `gsm_block` (each decoded
+//! BCCH block as hex, for GSMTAP export by the host).
 
 pub mod export;
 pub mod privacy;
@@ -98,7 +102,7 @@ impl RxChannelPlugin for GsmPlugin {
 
     fn create(&self, settings: Value, input_rate: f64) -> Result<Box<dyn RxChannel>> {
         let settings: Settings = serde_json::from_value(settings).unwrap_or_default();
-        Ok(Box::new(Channel { settings, front: Front::new(input_rate), x: Vec::new(), rx: gsm::GsmRx::default(), cell: Map::new(), sch: None, sch_at: None, power: (0.0, 0), blocks: 0 }))
+        Ok(Box::new(Channel { settings, front: Front::new(input_rate), x: Vec::new(), rx: gsm::GsmRx::default(), cell: Map::new(), sch: None, sch_at: None, power: (0.0, 0), blocks: 0, ccch: Default::default() }))
     }
 }
 
@@ -115,6 +119,9 @@ struct Channel {
     /// (sum of |x|², count) for the power readout.
     power: (f64, usize),
     blocks: u32,
+    /// Paging-channel activity: (paging requests, immediate assignments, CCCH blocks seen). Counts
+    /// of RR message classes only — never any subscriber identity (see [`privacy`]).
+    ccch: (u32, u32, u32),
 }
 
 fn event(kind: &str, payload: Value) -> PluginEvent {
@@ -172,6 +179,12 @@ impl Channel {
             c.insert("power_db".into(), json!(db(self.power.0 / self.power.1 as f64)));
             c.insert("power_dbfs".into(), json!(db(self.power.0 / self.power.1 as f64)));
         }
+        let (paging, assign, ccch_blocks) = self.ccch;
+        if ccch_blocks > 0 {
+            c.insert("ccch_blocks".into(), json!(ccch_blocks));
+            c.insert("paging".into(), json!(paging));
+            c.insert("immediate_assignment".into(), json!(assign));
+        }
         Value::Object(c)
     }
 }
@@ -189,6 +202,15 @@ impl RxChannel for Channel {
             match f {
                 gsm::Found::Fcch(_) => {}
                 gsm::Found::Sch(s, at) => (self.sch, self.sch_at) = (Some(s), Some(at)),
+                // Paging-channel activity: count the RR message class, never an identity (§0).
+                gsm::Found::Ccch(kind, _) => {
+                    self.ccch.2 += 1;
+                    match kind {
+                        gsm::Ccch::Paging => self.ccch.0 += 1,
+                        gsm::Ccch::Assignment => self.ccch.1 += 1,
+                        gsm::Ccch::Other => {}
+                    }
+                }
                 gsm::Found::Block(m, fn_) => {
                     self.blocks += 1;
                     self.merge_si(&m);
@@ -265,6 +287,10 @@ mod tests {
         assert!(cell["power_db"].as_f64().is_some());
         assert_eq!(cell["power_dbfs"], cell["power_db"]);
         assert!((0.0..4615.4).contains(&cell["rx_time_us"].as_f64().unwrap()), "{cell}");
+        // The CCCH carried Paging Request Type 1s: counted as paging activity, no identity read.
+        assert!(cell["paging"].as_u64().unwrap() >= 1, "paging activity counted: {cell}");
+        assert!(cell["ccch_blocks"].as_u64().unwrap() >= 1);
+        assert_eq!(cell["immediate_assignment"], 0);
 
         // Privacy self-check: no cleartext subscriber identity anywhere in the output.
         for e in &ev {

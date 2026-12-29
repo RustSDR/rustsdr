@@ -224,6 +224,34 @@ pub fn parse_si(m: &[u8; 23]) -> Option<SysInfo> {
     Some(SysInfo { mcc, mnc, lac: u16::from_be_bytes([lai[3], lai[4]]), cid })
 }
 
+/// What a CCCH downlink block carries, by its RR message type (TS 44.018 §10.4). Only the message
+/// *class* is ever read — never the Mobile Identities (IMSI/TMSI) a paging request carries — so no
+/// subscriber identity leaves this module: [`Found::Ccch`] reports the class alone, never the octets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ccch {
+    /// Paging Request (type 1/2/3): the network looking for a phone.
+    Paging,
+    /// Immediate Assignment (plain, extended or reject): a phone moved to a dedicated channel.
+    Assignment,
+    /// Any other RR message on the common channel.
+    Other,
+}
+
+/// The class of a decoded CCCH block, or `None` if it is not an RR message (an L2 fill frame).
+/// Reads only the protocol-discriminator and message-type octets, never the identity payload.
+/// shortcut: an idle "Paging Request Type 1" fill frame counts as paging; a page-mode read would
+/// tell true pages from idle fill.
+pub fn ccch_kind(m: &[u8; 23]) -> Option<Ccch> {
+    if m[1] & 0x0F != 0x06 {
+        return None; // not RR (e.g. an L2 fill frame): no activity to count
+    }
+    Some(match m[2] {
+        0x21 | 0x22 | 0x24 => Ccch::Paging,
+        0x3F | 0x39 | 0x3A => Ccch::Assignment,
+        _ => Ccch::Other,
+    })
+}
+
 /// Burst found by its training sequence: 148 soft symbols (> 0 means bit 0) and how clean it was.
 pub struct Burst {
     pub soft: [f32; 148],
@@ -278,11 +306,15 @@ pub enum Found {
     Sch(Sch, f64),
     /// A BCCH block (frames 2–5) and the frame number of its first burst.
     Block([u8; 23], u32),
+    /// A CCCH block (frames 6–9) by its RR message class, and the frame number of its first burst.
+    /// Carries only the class — never the block's octets, which may hold a Mobile Identity.
+    Ccch(Ccch, u32),
 }
 
 enum Job {
     Sch { start: f64, offset: f64 },
     Bcch { start: f64, offset: f64, bcc: u8, fn_: u32 },
+    Ccch { start: f64, offset: f64, bcc: u8, fn_: u32 },
 }
 
 /// FCCH sliding window, in samples (the burst is 296).
@@ -369,7 +401,7 @@ impl GsmRx {
         // Room for the running sums and the FCCH refinement around a burst found ~250 samples ago.
         let mut keep = self.end().saturating_sub(1024);
         for j in &self.jobs {
-            let (Job::Sch { start, .. } | Job::Bcch { start, .. }) = j;
+            let (Job::Sch { start, .. } | Job::Bcch { start, .. } | Job::Ccch { start, .. }) = j;
             keep = keep.min((*start as u64).saturating_sub(64));
         }
         let drop = (keep.max(self.base) - self.base) as usize;
@@ -392,13 +424,30 @@ impl GsmRx {
         (offset_hz.abs() < MAX_OFFSET_HZ).then_some(Fcch { center: c, offset_hz })
     }
 
+    /// Decode the 4-burst CS-1 block whose first burst starts at `start` (its frames are 2·FRAME
+    /// apart), using the BCC training sequence. The 23 octets if the fire code checks. Shared by the
+    /// BCCH and CCCH jobs.
+    fn read_block(&self, start: f64, offset: f64, bcc: u8) -> Option<[u8; 23]> {
+        const SEARCH: isize = 6;
+        let mut soft = [[0f32; 114]; 4];
+        for (k, s) in soft.iter_mut().enumerate() {
+            let st = start + (2 * FRAME * k) as f64;
+            let from = (st as u64).saturating_sub(SEARCH as u64 + 2).max(self.base);
+            let d = self.corrected(from, (st as u64 + 300 + SEARCH as u64).min(self.end()), offset);
+            let b = find_burst(&d, (st - from as f64) as isize, SEARCH, &TSC[bcc as usize], 61)?;
+            s[..57].copy_from_slice(&b.soft[3..60]);
+            s[57..].copy_from_slice(&b.soft[88..145]);
+        }
+        block_decode(&soft)
+    }
+
     fn run_jobs(&mut self, found: &mut Vec<Found>) {
         let end = self.end() as f64;
         let mut i = 0;
         while i < self.jobs.len() {
             let ready = match &self.jobs[i] {
                 Job::Sch { start, .. } => start + 340.0 < end,
-                Job::Bcch { start, .. } => start + 3.0 * 2.0 * FRAME as f64 + 320.0 < end,
+                Job::Bcch { start, .. } | Job::Ccch { start, .. } => start + 3.0 * 2.0 * FRAME as f64 + 320.0 < end,
             };
             if !ready {
                 i += 1;
@@ -414,28 +463,25 @@ impl GsmRx {
                     if let Some(s) = sch_decode(&soft) {
                         found.push(Found::Sch(s, from as f64 + b.start));
                         if s.t3p == 0 {
-                            self.jobs.push(Job::Bcch { start: from as f64 + b.start + 2.0 * FRAME as f64, offset, bcc: s.bsic & 7, fn_: s.frame_number() + 1 });
+                            // The BCCH block (frames 2–5) and, 4 frames on, the first CCCH block
+                            // (frames 6–9) that follows it in this multiframe quarter.
+                            let bcch = from as f64 + b.start + 2.0 * FRAME as f64;
+                            let (bcc, fn_) = (s.bsic & 7, s.frame_number() + 1);
+                            self.jobs.push(Job::Bcch { start: bcch, offset, bcc, fn_ });
+                            self.jobs.push(Job::Ccch { start: bcch + 4.0 * 2.0 * FRAME as f64, offset, bcc, fn_: fn_ + 4 });
                         }
                     }
                 }
                 Job::Bcch { start, offset, bcc, fn_ } => {
-                    const SEARCH: isize = 6;
-                    let mut soft = [[0f32; 114]; 4];
-                    let mut ok = true;
-                    for (k, s) in soft.iter_mut().enumerate() {
-                        let st = start + (2 * FRAME * k) as f64;
-                        let from = (st as u64).saturating_sub(SEARCH as u64 + 2).max(self.base);
-                        let d = self.corrected(from, (st as u64 + 300 + SEARCH as u64).min(self.end()), offset);
-                        match find_burst(&d, (st - from as f64) as isize, SEARCH, &TSC[bcc as usize], 61) {
-                            Some(b) => {
-                                s[..57].copy_from_slice(&b.soft[3..60]);
-                                s[57..].copy_from_slice(&b.soft[88..145]);
-                            }
-                            None => ok = false,
-                        }
-                    }
-                    if ok && let Some(m) = block_decode(&soft) {
+                    if let Some(m) = self.read_block(start, offset, bcc) {
                         found.push(Found::Block(m, fn_));
+                    }
+                }
+                Job::Ccch { start, offset, bcc, fn_ } => {
+                    // Classify the block's RR message type only; its octets (which may hold an
+                    // identity) are dropped here and never leave this module.
+                    if let Some(kind) = self.read_block(start, offset, bcc).as_ref().and_then(ccch_kind) {
+                        found.push(Found::Ccch(kind, fn_));
                     }
                 }
             }
@@ -548,6 +594,23 @@ pub(crate) mod tests {
         assert_eq!(block_decode(&soft), Some(m));
         soft[3] = soft[3].map(|v| -v);
         assert_eq!(block_decode(&soft), None);
+    }
+
+    #[test]
+    fn ccch_blocks_classify_by_message_type() {
+        let mk = |pd: u8, mtype: u8| {
+            let mut m = [0x2Bu8; 23];
+            (m[1], m[2]) = (pd, mtype);
+            m
+        };
+        // RR protocol discriminator (low nibble 6) + message type (TS 44.018 §10.4).
+        assert_eq!(ccch_kind(&mk(0x06, 0x21)), Some(Ccch::Paging)); // Paging Request Type 1
+        assert_eq!(ccch_kind(&mk(0x06, 0x22)), Some(Ccch::Paging)); // Type 2
+        assert_eq!(ccch_kind(&mk(0x06, 0x24)), Some(Ccch::Paging)); // Type 3
+        assert_eq!(ccch_kind(&mk(0x06, 0x3F)), Some(Ccch::Assignment)); // Immediate Assignment
+        assert_eq!(ccch_kind(&mk(0x06, 0x3A)), Some(Ccch::Assignment)); // Reject
+        assert_eq!(ccch_kind(&mk(0x06, 0x13)), Some(Ccch::Other));
+        assert_eq!(ccch_kind(&mk(0x03, 0x21)), None); // an L2 fill frame is not RR
     }
 
     #[test]

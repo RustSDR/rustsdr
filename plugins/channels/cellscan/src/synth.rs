@@ -72,8 +72,19 @@ fn normal(data: &[u8], tsc: &[u8; 26]) -> Vec<u8> {
     [&[0, 0, 0][..], &data[..58], tsc, &data[58..], &[0, 0, 0]].concat()
 }
 
+/// A Paging Request Type 1 the generated C0 sends on the CCCH (frames 6–9), so the paging-activity
+/// decode has something to find. Only the RR header (protocol discriminator + message type); no
+/// Mobile Identity is ever synthesised.
+const CCCH_PAGING: [u8; 23] = {
+    let mut m = [0x2Bu8; 23];
+    m[1] = 0x06; // RR protocol discriminator
+    m[2] = 0x21; // Paging Request Type 1
+    m
+};
+
 /// Bits of a C0 carrier: `frames` TDMA frames from `first_fn`, timeslot 0 per the 51-multiframe
-/// (FCCH, SCH, BCCH carrying `si` in turn), everything else random normal bursts.
+/// (FCCH, SCH, BCCH carrying `si` in turn, a Paging Request on the first CCCH block), everything
+/// else random normal bursts.
 pub fn c0_bits(bsic: u8, si: &[[u8; 23]], first_fn: u32, frames: u32, rng: &mut Rng) -> Vec<u8> {
     let tsc = &gsm::TSC[(bsic & 7) as usize];
     let mut out = Vec::new();
@@ -89,6 +100,10 @@ pub fn c0_bits(bsic: u8, si: &[[u8; 23]], first_fn: u32, frames: u32, rng: &mut 
                 }
                 (0, 2..=5) => {
                     let b = gsm::block_encode(&si[(f / 51) as usize % si.len()])[(t3 - 2) as usize];
+                    normal(&[&b[..57], &[1], &[1], &b[57..]].concat(), tsc)
+                }
+                (0, 6..=9) => {
+                    let b = gsm::block_encode(&CCCH_PAGING)[(t3 - 6) as usize];
                     normal(&[&b[..57], &[1], &[1], &b[57..]].concat(), tsc)
                 }
                 _ => normal(&random(116), tsc),

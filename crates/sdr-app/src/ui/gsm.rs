@@ -181,6 +181,14 @@ impl App {
                     Some(false) => "non-combined".into(),
                     None => "–".into(),
                 });
+                row("Paging-channel activity", match p["ccch_blocks"].as_u64() {
+                    Some(b) if b > 0 => format!(
+                        "{} paging · {} assignments / {b} blocks",
+                        p["paging"].as_u64().unwrap_or(0),
+                        p["immediate_assignment"].as_u64().unwrap_or(0),
+                    ),
+                    _ => "–".into(),
+                });
                 row("Neighbours (ARFCN)", match p["neighbours"].as_array() {
                     Some(a) if !a.is_empty() => a.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(", "),
                     _ => "–".into(),
