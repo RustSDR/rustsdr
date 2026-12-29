@@ -801,19 +801,26 @@ mod tests {
         assert!(power > 1e-5, "all zeros?");
     }
 
-    /// Run with an RTL2832U + FC0013 stick on a live DVB-T transmitter:
-    /// `cargo test -p sdr-dev-rtlsdr dvbt_capture_to_file -- --ignored --nocapture`. Edit the centre
-    /// frequency to a channel in your area, then play the written `.ts` in VLC.
+    /// Run with an RTL2832U + FC0013 stick on a live DVB-T transmitter, picking a multiplex in your
+    /// area (defaults to 474 MHz / 8 MHz):
+    /// `RUSTSDR_DVBT_HZ=482000000 RUSTSDR_DVBT_BW=8 cargo test -p sdr-dev-rtlsdr dvbt_capture_to_file -- --ignored --nocapture`.
+    /// Then play the written `.ts` in VLC.
     #[test]
     #[ignore]
     fn dvbt_capture_to_file() {
         use sdr_plugin_api::DevicePlugin;
+        let hz = std::env::var("RUSTSDR_DVBT_HZ").ok().and_then(|s| s.parse().ok()).unwrap_or(474e6);
+        let bw = match std::env::var("RUSTSDR_DVBT_BW").as_deref() {
+            Ok("6") => super::dvbt::Bandwidth::B6,
+            Ok("7") => super::dvbt::Bandwidth::B7,
+            _ => super::dvbt::Bandwidth::B8,
+        };
         let list = super::RtlSdrPlugin.enumerate();
         let info = list.first().expect("plug in an RTL-SDR (FC0013)");
         let path = std::env::temp_dir().join("rustsdr-dvbt.ts");
-        // ~474 MHz (UHF channel 21), 8 MHz — change to a live multiplex near you.
-        let n = super::dvbt_capture(info, 474e6, super::dvbt::Bandwidth::B8, &path, 4 << 20).unwrap();
-        println!("wrote {n} bytes to {}", path.display());
+        println!("capturing {hz} Hz, {bw:?} -> {}", path.display());
+        let n = super::dvbt_capture(info, hz, bw, &path, 4 << 20).unwrap();
+        println!("wrote {n} bytes");
         let data = std::fs::read(&path).unwrap();
         assert!(data.contains(&0x47), "no MPEG-TS sync byte (0x47) — no lock?");
     }
