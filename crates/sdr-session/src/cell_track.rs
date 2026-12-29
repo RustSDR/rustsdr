@@ -98,13 +98,22 @@ impl Track {
         self.points.is_empty()
     }
 
-    /// The whole track as a GPX 1.1 document. Signal (dBm) and battery (%) ride in each point's
-    /// `<extensions>`.
+    /// The whole track as a GPX 1.1 document, one `<trkseg>` per UTC day so a long track reads as
+    /// separate day segments. Signal (dBm) and battery (%) ride in each point's `<extensions>`.
     pub fn gpx(&self) -> String {
         let mut s = String::from(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<gpx version=\"1.1\" creator=\"RustSDR\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n<trk><name>tracker</name><trkseg>\n",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<gpx version=\"1.1\" creator=\"RustSDR\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n<trk><name>tracker</name>\n",
         );
+        let mut day: Option<i64> = None;
         for p in &self.points {
+            let d = (p.t as i64).div_euclid(86_400);
+            if day != Some(d) {
+                if day.is_some() {
+                    s.push_str("</trkseg>\n");
+                }
+                s.push_str("<trkseg>\n");
+                day = Some(d);
+            }
             let _ = write!(s, "<trkpt lat=\"{:.6}\" lon=\"{:.6}\"><time>{}</time>", p.lat, p.lon, iso8601(p.t));
             if p.signal.is_some() || p.battery.is_some() {
                 s.push_str("<extensions>");
@@ -118,7 +127,10 @@ impl Track {
             }
             s.push_str("</trkpt>\n");
         }
-        s.push_str("</trkseg></trk>\n</gpx>\n");
+        if day.is_some() {
+            s.push_str("</trkseg>\n");
+        }
+        s.push_str("</trk>\n</gpx>\n");
         s
     }
 }
@@ -162,6 +174,19 @@ mod tests {
         assert!(gpx.contains("<trkpt lat=\"55.700000\" lon=\"12.500000\">"), "{gpx}");
         assert!(gpx.contains("<time>1970-01-01T00:00:00Z</time>"), "{gpx}");
         assert!(gpx.contains("<signal_dbm>-91</signal_dbm>") && gpx.contains("<battery_pct>80</battery_pct>"));
+    }
+
+    #[test]
+    fn the_gpx_starts_a_new_segment_each_day() {
+        let mut t = Track::default();
+        // Two points on day 0, one on day 1 (just past 86 400 s).
+        t.push(Point { lat: 1.0, lon: 1.0, t: 10.0, signal: None, battery: None });
+        t.push(Point { lat: 2.0, lon: 2.0, t: 3600.0, signal: None, battery: None });
+        t.push(Point { lat: 3.0, lon: 3.0, t: 90_000.0, signal: None, battery: None });
+        let gpx = t.gpx();
+        assert_eq!(gpx.matches("<trkseg>").count(), 2, "two days, two segments: {gpx}");
+        assert_eq!(gpx.matches("</trkseg>").count(), 2);
+        assert_eq!(gpx.matches("<trkpt").count(), 3);
     }
 
     #[test]
