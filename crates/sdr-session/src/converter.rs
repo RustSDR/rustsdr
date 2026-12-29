@@ -149,6 +149,13 @@ impl Device for Converter {
         self.pending.drain(..n);
         Ok(n)
     }
+    fn dvbt_configure(&mut self, hz: f64, bw_mhz: u8) -> Result<()> {
+        // Hardware DVB-T bypasses the IQ-domain conversion: tune the chip straight to the channel.
+        self.inner.dvbt_configure(hz, bw_mhz)
+    }
+    fn read_ts(&mut self, out: &mut Vec<u8>) -> Result<usize> {
+        self.inner.read_ts(out)
+    }
     fn sample_rates(&self) -> Vec<f64> {
         self.inner.sample_rates().into_iter().map(|r| r * self.k() / self.d() as f64).collect()
     }

@@ -202,6 +202,12 @@ impl Device for InRange {
     fn read(&mut self, buf: &mut [Complex32]) -> Result<usize> {
         self.0.read(buf)
     }
+    fn dvbt_configure(&mut self, hz: f64, bw_mhz: u8) -> Result<()> {
+        self.0.dvbt_configure(hz, bw_mhz)
+    }
+    fn read_ts(&mut self, out: &mut Vec<u8>) -> Result<usize> {
+        self.0.read_ts(out)
+    }
     fn sample_rates(&self) -> Vec<f64> {
         self.0.sample_rates()
     }
