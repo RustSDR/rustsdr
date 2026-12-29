@@ -62,7 +62,8 @@ What changed for users, newest first. The git history has the detail.
   All from the once-a-second satellite snapshot. The page also plots mean signal strength over time,
   so a rising noise floor (a jammer warming up) shows as a steady fall before any fix is lost.
 - GNSS interference map: aircraft flying through a jammed or spoofed area report a degraded position
-  (a low navigation integrity category or accuracy), so when several aircraft in one area report one at once the
+  (a low navigation integrity category or accuracy, or a satellite height far from its barometric
+  altitude), so when several aircraft in one area report one at once the
   Map marks that area with a red ⚠ and the aircraft list header says how many such areas are live.
   Each area is an episode with a start and an end; ended ones fade. Built only from ADS-B you already
   decode, with the sensitivity (how low a position quality to flag) set in the Map's Layers menu.
@@ -71,7 +72,8 @@ What changed for users, newest first. The git history has the detail.
   exact spot, circle in place without going anywhere, or sit on land — all signs of GNSS spoofing.
   The land check needs a coastline: download it once from the Stations map's Layers menu (Natural
   Earth 1:50m, public domain), and two or more ships on land open an area. (ADS-B reads both integrity (NIC) and
-  accuracy (NACp); the GNSS-versus-barometric height drift is not read yet.)
+  accuracy (NACp), and the GNSS-minus-barometric height difference from the velocity message, shown
+  on each aircraft's details.)
 - "What is this signal?" now recognises a swept-chirp jammer — a tone sweeping tens of MHz many
   times a second, the cheap kind sold to block GPS — and says how wide and how fast it sweeps, with
   a louder warning when it sits on a GNSS band (around 1575, 1227 or 1176 MHz). Point the analyser at
@@ -131,11 +133,15 @@ What changed for users, newest first. The git history has the detail.
   only shows as signed. ECDSA (secp256r1) over the stream, per M17 specification 2.1.0. Desktop
   only — the browser build shows a stream as signed but cannot run the check.
 - Tyre sensors grouped into vehicles: on the 433/868 MHz device list, TPMS tyre-pressure sensors
-  heard together again and again are grouped as one vehicle. This session only — the IDs are the
-  session's codes, so a vehicle cannot be followed from one session to the next.
+  heard together again and again are grouped as one vehicle. A sensor pair now also has to be heard
+  together a large share of the times either is heard at all, so two cars that briefly pass on a busy
+  road are no longer merged. This session only — the IDs are the session's codes, so a vehicle cannot
+  be followed from one session to the next.
 - Remote controls grouped into households: keys, doorbells and switches whose button presses fall
-  around the same times again and again are grouped as one household, under the device list. Counts
-  and groupings only, session codes only — the same privacy stance as the vehicle grouping.
+  around the same times again and again are grouped as one household, under the device list. A second
+  view groups remotes used at similar times of day (clustered on their hour-of-day pattern) as a
+  coarser "similar daily rhythm". Counts and groupings only, session codes only — the same privacy
+  stance as the vehicle grouping.
 - Follower warning (opt-in, off by default): turn on "Watch for followers" on the 433/868 MHz
   device list and RustSDR keeps a record of which tyre sensors are heard at your places (your
   location rounded to about a kilometre) and warns when the same vehicle turns up at several of
@@ -272,9 +278,9 @@ What changed for users, newest first. The git history has the detail.
   measures how well the screen locks, and settles on the strongest, instead of trying each by hand.
 - Presence counter now shows, under the live sparkline, when each kind of device is usually heard by
   hour of day (UTC) as a small heat strip per kind — tyre sensors, weather sensors, other ISM, ships,
-  aircraft — so a daily rhythm stands out. It stays counts only: each finished hour's device count is
-  summed into its hour-of-day slot, no ID or hash is kept, and each row is shaded against its own
-  busiest hour.
+  aircraft — so a daily rhythm stands out, and by season once the receiver has run across months. It
+  stays counts only: each finished hour's device count is summed into its hour-of-day and season
+  slots, no ID or hash is kept, and each row is shaded against its own busiest hour or season.
 - "What your own devices give away": star your own 433/868 MHz device (a remote, alarm sensor, tyre
   sensor or meter) and a panel under the list shows how often and at which hours of the day its fixed
   ID is heard — what a receiver nearby could log about you. Only starred devices are kept, by their

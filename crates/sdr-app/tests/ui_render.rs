@@ -3033,7 +3033,7 @@ fn view_on_map_from_a_decoder_row() {
 /// Layers menu — that map carries the GNSS-interference overlay — not only the aircraft map.
 #[test]
 fn coastline_download_on_the_stations_map() {
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
     let mut h = harness(Some("demo"));
     assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()), "demo did not open");
     h.get_by_label("🗺 Map").click();
