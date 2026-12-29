@@ -23,6 +23,39 @@ pub(crate) struct Dvbt {
     pub(crate) recording: Option<(u16, String)>,
     scan: Option<scan::Run>,
     note: String,
+    /// A live hardware-demod "watch" session piping TS to an external player.
+    #[cfg(not(target_arch = "wasm32"))]
+    watch: Option<Watch>,
+}
+
+/// A running hardware DVB-T watch: a worker thread pumping the stick's TS into a video player.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct Watch {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    status: std::sync::Arc<std::sync::Mutex<String>>,
+    _worker: std::thread::JoinHandle<()>,
+}
+
+/// Starts the first available stdin video player for the live transport stream.
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_player() -> Option<std::process::Child> {
+    use std::process::{Command as Proc, Stdio};
+    for (cmd, args) in [
+        ("ffplay", &["-loglevel", "warning", "-i", "-"][..]),
+        ("mpv", &["-"][..]),
+        ("vlc", &["-"][..]),
+    ] {
+        if let Ok(c) = Proc::new(cmd)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            return Some(c);
+        }
+    }
+    None
 }
 
 impl Dvbt {
@@ -106,6 +139,10 @@ impl App {
             "This radio sees about 2 MHz of a 7.6 MHz channel: enough to find multiplexes and read their settings. Watching or recording a programme needs a wideband radio such as a HackRF (9.2 MS/s or more)."
         };
         ui.add(egui::Label::new(RichText::new(why).small().color(theme::TEXT_DIM)).wrap());
+        #[cfg(not(target_arch = "wasm32"))]
+        if hw && self.rig.dev_settings["tuner"] == "Fc0013" {
+            self.dvbt_watch_controls(ui);
+        }
         let scanning = self.rig.dec.dvbt.scan.is_some();
         ui.horizontal(|ui| {
             if scanning {
@@ -134,6 +171,68 @@ impl App {
                 self.start_decoder("dvbt");
             }
         }
+    }
+
+    /// FC0013 hardware-demod watch: tune to a multiplex, then play it in an external video player.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn dvbt_watch_controls(&mut self, ui: &mut egui::Ui) {
+        let here = self.rig.center_hz;
+        if self.rig.dec.dvbt.watch.is_some() {
+            let status = self.rig.dec.dvbt.watch.as_ref().and_then(|w| w.status.lock().ok().map(|s| s.clone())).unwrap_or_default();
+            let mut stop = false;
+            ui.horizontal(|ui| {
+                if ui.button("■  Stop watching").clicked() {
+                    stop = true;
+                } else {
+                    ui.label(RichText::new(status).small().color(theme::TEXT_DIM));
+                }
+            });
+            ui.ctx().request_repaint(); // keep the status fresh while it streams
+            if stop {
+                if let Some(w) = &self.rig.dec.dvbt.watch {
+                    w.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                self.rig.dec.dvbt.watch = None;
+            }
+        } else if ui
+            .add_enabled(here > 40e6, egui::Button::new("Watch on the hardware demod"))
+            .on_hover_text("Puts the stick's own DVB-T demodulator on this channel and plays it in your video player (VLC, mpv or ffplay). Stops the SDR while watching; reselect the radio afterwards.")
+            .clicked()
+        {
+            self.dvbt_watch_start(here);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn dvbt_watch_start(&mut self, hz: f64) {
+        use std::sync::{Arc, Mutex, atomic::AtomicBool};
+        use sdr_dev_rtlsdr::dvbt::Bandwidth;
+        let bw = match ofdm::channel_of(hz).and_then(ofdm::channel_hz).map(|c| c.1 as u32) {
+            Some(6_000_000) => Bandwidth::B6,
+            Some(7_000_000) => Bandwidth::B7,
+            _ => Bandwidth::B8,
+        };
+        // Hand the stick over: the hardware demod needs the USB to itself.
+        self.rig.engine.send(Command::CloseDevice);
+        let stop = Arc::new(AtomicBool::new(false));
+        let status = Arc::new(Mutex::new("Starting the hardware demod…".to_string()));
+        let (st, stx) = (stop.clone(), status.clone());
+        let worker = std::thread::spawn(move || {
+            let mut player = match spawn_player() {
+                Some(p) => p,
+                None => {
+                    *stx.lock().unwrap() = "No video player found — install VLC, mpv or ffmpeg.".into();
+                    return;
+                }
+            };
+            let Some(mut stdin) = player.stdin.take() else { return };
+            *stx.lock().unwrap() = "Watching — the picture is in your video player.".into();
+            if let Err(e) = sdr_dev_rtlsdr::dvbt_stream(hz, bw, &mut stdin, &st) {
+                *stx.lock().unwrap() = format!("Stopped: {e}");
+            }
+            let _ = player.kill();
+        });
+        self.rig.dec.dvbt.watch = Some(Watch { stop, status, _worker: worker });
     }
 
     /// The decoded window: this channel's parameters, reception, programmes and recording.
