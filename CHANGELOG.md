@@ -132,9 +132,13 @@ What changed for users, newest first. The git history has the detail.
 - Watch DVB-T on an RTL-SDR: a stick with an FC0013 tuner can put its own hardware demodulator on a
   multiplex and play it in your video player (VLC, mpv or ffplay) — the only way to watch broadcast
   TV on an RTL-SDR, whose live bandwidth is too narrow for the software receiver. The picture plays
-  outside RustSDR, and the SDR pauses while watching.
+  outside RustSDR, and the SDR pauses while watching. On a DVB-T2 multiplex (the scan names it from
+  its P1 preamble) the Watch button is disabled: the RTL-SDR's hardware demodulator decodes DVB-T
+  only, so it could never lock onto DVB-T2.
 - Click a found LTE, UMTS or 5G cell in the scan list to tune the radio to it, like the DVB-T
   multiplex list.
+- Typing a frequency on the big dial now recentres the spectrum on it and keeps your zoom, instead
+  of zooming in and leaving the frequency off to the side.
 - Squelch for NFM (PMR446, marine, business radio) is all in one place: the CTCSS/DCS tone squelch
   now sits in the Squelch panel beside the carrier, noise and delta squelch.
 - Digital voice: a colour-code squelch — play only DMR calls on one colour code (one repeater or
