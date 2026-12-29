@@ -100,8 +100,14 @@ impl App {
             }
             ui.label(RichText::new(&self.rig.dec.cells.note).small().color(theme::TEXT_DIM));
         });
-        for p in self.rig.dec.cells.found.values() {
-            ui.label(RichText::new(line(p)).monospace().color(theme::GOOD));
+        let cells: Vec<Value> = self.rig.dec.cells.found.values().cloned().collect();
+        for p in &cells {
+            let resp = ui.add(egui::Label::new(RichText::new(line(p)).monospace().color(theme::GOOD)).sense(egui::Sense::click()));
+            if resp.on_hover_text("Click to tune the radio here").clicked()
+                && let Some(hz) = p["freq_hz"].as_f64()
+            {
+                self.tune_centred(hz);
+            }
         }
         self.cell_towers_ui(ui);
     }
