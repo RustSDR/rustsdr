@@ -359,17 +359,13 @@ pub(crate) fn controls(ui: &mut egui::Ui, s: &mut Settings) {
                 });
         }
         Mode::Nfm => {
-            if theme::fold(ui, "FM", "How far this transmitter swings its frequency, and an optional tone that only opens the sound for one group of users.") {
+            if theme::fold(ui, "FM", "How far this transmitter swings its frequency. The tone squelch (CTCSS/DCS) is under Squelch.") {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut s.nfm_deviation_hz, 5000.0, "Normal (5 kHz)")
                     .on_hover_text("For 25 kHz and most 12.5 kHz channels: marine, PMR446, amateur, business radio.");
                 ui.selectable_value(&mut s.nfm_deviation_hz, 2500.0, "Narrow (2.5 kHz)")
                     .on_hover_text("For narrow 12.5 / 6.25 kHz channels. Use it when voices sound very quiet.");
             });
-            tone_squelch(ui, &mut s.tone_squelch);
-            ui.checkbox(&mut s.ctcss_notch, "Remove the tone from the sound").on_hover_text(
-                "Cuts the low hidden CTCSS/DCS tone (below 300 Hz) out of what you hear, so it does not hum.",
-            );
             fm_nr(ui, &mut s.fm_nr);
             }
         }
@@ -676,7 +672,7 @@ fn sideband(ui: &mut egui::Ui, sb: &mut Sideband, both: bool, tip: &str) {
     });
 }
 
-fn tone_squelch(ui: &mut egui::Ui, t: &mut ToneSquelch) {
+pub(crate) fn tone_squelch(ui: &mut egui::Ui, t: &mut ToneSquelch) {
     let text = match t {
         ToneSquelch::None => "Off".to_string(),
         ToneSquelch::Ctcss(f) => format!("CTCSS {f:.1} Hz"),

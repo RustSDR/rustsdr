@@ -2431,6 +2431,9 @@ impl App {
                 )
                 .on_hover_text("Sound plays only while the signal is stronger than this. Set it just above the noise (watch the signal meter at the top, or click the meter to set it there). Too high and weak stations stay silent; too low and the hiss comes back.");
             }
+            if s.mode == Mode::Nfm {
+                crate::ui::sound::tone_squelch(ui, &mut s.tone_squelch);
+            }
             let heard = self.selected_channel().map(|c| (c.heard.noise_db, c.digital));
             theme::more(ui, "squelch settings", |ui| {
                 ui.add(egui::Slider::new(&mut s.squelch_gate_ms, 0.0..=500.0).suffix(" ms").text("gate"))
@@ -2454,6 +2457,9 @@ impl App {
                     if s.mute_digital && heard.is_some_and(|h| h.1) {
                         ui.label(RichText::new("Muted: digital voice on this frequency").small().color(theme::WARN));
                     }
+                    ui.checkbox(&mut s.ctcss_notch, "Remove the tone from the sound").on_hover_text(
+                        "Cuts the low hidden CTCSS/DCS tone (below 300 Hz) out of what you hear, so it does not hum.",
+                    );
                 }
             });
 
