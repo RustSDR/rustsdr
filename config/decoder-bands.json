@@ -184,6 +184,29 @@
   ]
  },
  {
+  "decoder": "wifi_beacon",
+  "bands": [
+   {
+    "label": "Channel 1 · 2412 MHz",
+    "hz": 2412000000,
+    "about": "802.11b/g/n channel 1",
+    "sample_rate_hz": 20000000
+   },
+   {
+    "label": "Channel 6 · 2437 MHz",
+    "hz": 2437000000,
+    "about": "802.11b/g/n channel 6",
+    "sample_rate_hz": 20000000
+   },
+   {
+    "label": "Channel 11 · 2462 MHz",
+    "hz": 2462000000,
+    "about": "802.11b/g/n channel 11",
+    "sample_rate_hz": 20000000
+   }
+  ]
+ },
+ {
   "decoder": "sigfox",
   "bands": [
    {

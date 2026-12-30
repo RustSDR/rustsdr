@@ -4,7 +4,7 @@
 //! a DMR repeater, dPMR446, ISM devices, Z-Wave and wM-Bus meters (868 MHz), ADS-B, ACARS and VDL2, AIS, Meshtastic, NOAA APT, an amateur-TV test card at 1255 MHz, drone links (analog FPV video on 5658 MHz, an OFDM block on 5.8 GHz, an FHSS control link near 2.44 GHz, a LoRa control link on 867.5 MHz), DVB-T and DVB-T2 multiplexes on UHF channels 30 and 38, SSTV on 14.230 MHz,
 //! a test screen's pixel-clock harmonic on 300 MHz (for Survey › This computer › Screen),
 //! trunked radio (a DMR Tier III site with an LRRP position report, a Capacity Plus site and a P25 site near 438.65, 455.02 and 851.1 MHz),
-//! a weather-fax chart on 7.880 MHz, a DAB ensemble on block 5A (174.928 MHz), a drone sending Remote ID on 2.402 GHz, a DJI drone sending DroneID on 2414.5 and 5741.5 MHz, a Zigbee switch on 906 MHz (802.15.4 BPSK), a Z-Wave Long Range sensor on 912 and 920 MHz, a Sigfox sensor on 868.13 MHz, two DECT bases on 1888.704 / 1890.432 MHz and an
+//! a weather-fax chart on 7.880 MHz, a DAB ensemble on block 5A (174.928 MHz), a drone sending Remote ID on 2.402 GHz, a DJI drone sending DroneID on 2414.5 and 5741.5 MHz, a Zigbee switch on 906 MHz (802.15.4 BPSK), a Z-Wave Long Range sensor on 912 and 920 MHz, a Sigfox sensor on 868.13 MHz, Wi-Fi access points' beacons on 2.4 GHz channels 1 and 11, two DECT bases on 1888.704 / 1890.432 MHz and an
 //! unknown FSK burst for the analyser. Every band of every decoder card has a signal of its kind
 //! too ([`scenes::everywhere`]).
 //!

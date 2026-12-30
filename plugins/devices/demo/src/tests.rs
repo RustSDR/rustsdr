@@ -826,6 +826,17 @@ fn sigfox_sensor() {
     assert!(s[0]["id"] == "002BEEF1" && s[0]["seq"] == 1234 && s[0]["payload"] == "DEADBEEF", "{s:?}");
 }
 
+/// The Wi-Fi access points' beacons on channels 1 and 11, at the demo's fastest rate.
+#[test]
+fn wifi_beacons() {
+    let rate = 15.36e6;
+    for (ch, hz) in [(1, 2412e6), (11, 2462e6)] {
+        let ev = decode(sdr_ch_packets::register, "wifi_beacon", Value::Null, rate, &tuned(hz, rate, 0.0, 0.12));
+        let b = of_kind(&ev, "wifi_beacon");
+        assert!(b.len() >= 3 && b.iter().all(|p| p["ssid"] == format!("RustSDR demo ch {ch}") && p["channel"] == ch), "{ch}: {} of 3, {ev:?}", b.len());
+    }
+}
+
 /// The MAX! thermostat and the Homematic weather sensor on 868.3 MHz, addresses as device numbers.
 #[test]
 fn home_automation_868() {

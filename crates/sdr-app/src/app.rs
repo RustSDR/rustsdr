@@ -1701,6 +1701,7 @@ impl App {
                         | "zigbee_subghz"
                         | "zwave_lr"
                         | "sigfox"
+                        | "wifi_beacon"
                         | "falcon9"
                         | "dect_base"
                         | "dect_occupancy"

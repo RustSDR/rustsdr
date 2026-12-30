@@ -392,6 +392,30 @@ pub fn all() -> Vec<Preset> {
             2_000_000.0,
             "HackRF only (decoder: Decode tab, Bluetooth LE adverts)",
         ),
+        p(
+            "ISM & sensors",
+            "2.4 GHz Wi-Fi ch 1",
+            2412.0,
+            Nfm,
+            20_000_000.0,
+            "HackRF only (decoder: Decode tab, Wi-Fi beacons)",
+        ),
+        p(
+            "ISM & sensors",
+            "2.4 GHz Wi-Fi ch 6",
+            2437.0,
+            Nfm,
+            20_000_000.0,
+            "HackRF only (decoder: Decode tab, Wi-Fi beacons)",
+        ),
+        p(
+            "ISM & sensors",
+            "2.4 GHz Wi-Fi ch 11",
+            2462.0,
+            Nfm,
+            20_000_000.0,
+            "HackRF only (decoder: Decode tab, Wi-Fi beacons)",
+        ),
     ]);
 
     // LoRa mesh networks: default frequencies of the common presets (communities sometimes pick others).

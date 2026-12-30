@@ -1207,6 +1207,18 @@
   "listen": {"mode": "Wfm", "bandwidth_hz": 200000.0}
  },
  {
+  "id": "wifi_dsss",
+  "name": "Wi-Fi beacons (802.11b DSSS)",
+  "group": "2.4 GHz",
+  "about": "Access points' beacons at 1 Mbit/s DSSS (11-chip Barker code, 11 Mchip/s, about 22 MHz wide) on channels 1–14 (2412–2484 MHz), every 102.4 ms.",
+  "ranges_hz": [[2401000000, 2495000000]],
+  "width_hz": [11000000.0, 22000000.0],
+  "modulation": "DBPSK",
+  "symbol_rate": [1000000],
+  "listen": {"mode": "Nfm", "bandwidth_hz": 20000000.0},
+  "decode": [{"id": "wifi_beacon"}]
+ },
+ {
   "id": "gsm_900_dl",
   "name": "GSM/LTE 900 downlink (masts)",
   "group": "Mobile networks",

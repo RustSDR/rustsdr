@@ -127,6 +127,9 @@ What changed for users, newest first. The git history has the detail.
   you know to lower the gain.
 
 ### New decoders
+- Wi-Fi beacons from IQ: the networks around on 2.4 GHz (SSID, channel, signal level; the access
+  point's address only as a number) from the beacons access points send at 1 Mbit/s with 802.11b
+  DSSS; channel 1, 6 and 11 presets and demo access points on channels 1 and 11. OFDM (802.11g/n/ac/ax) is not decoded.
 - Sigfox sensors on 868.13 MHz: each message's device ID, sequence number, payload bytes and MAC
   (shown, not checked), found anywhere in the 192 kHz band and its three copies counted as one;
   payloads are not decrypted. With a demo sensor.

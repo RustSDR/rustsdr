@@ -20,6 +20,7 @@
 //!   only `remote_id` events (`ble_adv` sends them too, next to its own).
 //! - `droneid`: DJI DroneID bursts (OFDM, 15.36 MS/s) as `remote_id` events; opt-in.
 //! - `sigfox`: Sigfox uplink (868.034–868.226 MHz, 100 bit/s D-BPSK, ~100 Hz wide bursts).
+//! - `wifi_beacon`: Wi-Fi beacons sent with 802.11b DSSS at 1 Mbit/s (2.4 GHz, 11 MS/s or more).
 //!
 //! Each sends events of its own kind with at least `{protocol, id, crc_ok, summary}`; frames whose
 //! check fails are reported with `crc_ok: false` and no decoded content. Written from the public
@@ -52,6 +53,7 @@ pub mod phy;
 pub mod sigfox;
 pub mod wmbus;
 pub mod thread;
+pub mod wifi;
 pub mod wisun;
 pub mod zigbee;
 pub mod zigbee_subghz;
@@ -80,6 +82,7 @@ pub fn register(reg: &mut Registry) {
         Proto::ZigbeeSubGhz,
         Proto::ZWaveLr,
         Proto::Sigfox,
+        Proto::WifiBeacon,
     ] {
         reg.add_rx_channel(Plugin(p));
     }
@@ -101,6 +104,7 @@ enum Proto {
     ZigbeeSubGhz,
     ZWaveLr,
     Sigfox,
+    WifiBeacon,
 }
 
 struct Plugin(Proto);
@@ -162,6 +166,7 @@ impl RxChannelPlugin for Plugin {
             ),
             Proto::ZWaveLr => ("zwave_lr", "Z-Wave Long Range (912 / 920 MHz)", zwave_lr::MIN_RATE),
             Proto::Sigfox => ("sigfox", "Sigfox sensors (868.13 MHz)", sigfox::MIN_RATE),
+            Proto::WifiBeacon => ("wifi_beacon", "Wi-Fi beacons, 802.11b DSSS (2.4 GHz)", wifi::MIN_RATE),
         };
         ChannelDescriptor {
             id,
@@ -219,6 +224,7 @@ impl RxChannelPlugin for Plugin {
             Proto::ZigbeeSubGhz => Box::new(zigbee_subghz::Rx::new(rate)),
             Proto::ZWaveLr => Box::new(zwave_lr::Rx::new(rate)),
             Proto::Sigfox => Box::new(sigfox::Rx::new(rate)),
+            Proto::WifiBeacon => Box::new(wifi::Rx::new(rate)),
         })
     }
 }
@@ -276,7 +282,7 @@ mod tests {
     fn conformance() {
         let mut reg = Registry::default();
         register(&mut reg);
-        assert_eq!(reg.rx_channels().len(), 14);
+        assert_eq!(reg.rx_channels().len(), 15);
         for p in reg.rx_channels() {
             sdr_plugin_api::test_rx_channel(p.as_ref());
         }

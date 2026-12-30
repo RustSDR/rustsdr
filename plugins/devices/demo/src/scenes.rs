@@ -2351,7 +2351,7 @@ pub struct IqEmitter {
 }
 
 pub fn iq_all() -> Vec<IqEmitter> {
-    vec![dab_ensemble(), drm_station(), gnss_l1(), stdc_egc(), aero_p_channel(), sgb_beacon(), qpsk31(), mondrian_station(), test_screen(), qo100_beacon(), zigbee_915(), zwave_lr(912e6), zwave_lr(920e6), dji_drone(2414.5e6), dji_drone(5741.5e6), sigfox(868.0688e6, || sigfox_copy(1)), sigfox(868.1423e6, || sigfox_copy(2)), sigfox(868.2015e6, || sigfox_copy(3))]
+    vec![dab_ensemble(), drm_station(), gnss_l1(), stdc_egc(), aero_p_channel(), sgb_beacon(), qpsk31(), mondrian_station(), test_screen(), qo100_beacon(), zigbee_915(), zwave_lr(912e6), zwave_lr(920e6), dji_drone(2414.5e6), dji_drone(5741.5e6), sigfox(868.0688e6, || sigfox_copy(1)), sigfox(868.1423e6, || sigfox_copy(2)), sigfox(868.2015e6, || sigfox_copy(3)), wifi_ap(2412e6, || wifi_beacons(1)), wifi_ap(2462e6, || wifi_beacons(11))]
 }
 
 /// A Zigbee switch on 906 MHz (IEEE 802.15.4 channel 1, BPSK at 600 kchip/s, 40 kbit/s): an
@@ -2389,6 +2389,24 @@ fn sigfox_copy(copy: u8) -> (f64, Vec<Complex32>) {
     let mut iq = vec![Complex32::default(); (0.2 * rate + 1.7 * rate * (copy - 1) as f64) as usize];
     iq.extend(synth::iq(&synth::frame(0x002B_EEF1, 1234, &[0xDE, 0xAD, 0xBE, 0xEF], copy, &[]), rate, 0.0));
     iq.resize((8.0 * rate) as usize, Complex32::default());
+    (rate, iq)
+}
+
+/// A Wi-Fi access point on 2.4 GHz channel 1 or 11 (`hz`), sending its beacon at 1 Mbit/s DSSS
+/// (none on channel 6: the drone control link hops there).
+fn wifi_ap(hz: f64, build: fn() -> (f64, Vec<Complex32>)) -> IqEmitter {
+    IqEmitter { hz, half_bw: 11e6, level: 0.1, build, built: None, phase: 0 }
+}
+
+/// [`wifi_ap`]'s beacons, network "RustSDR demo ch N", every 51.2 ms (real ones: every 102.4 ms),
+/// 7 ms into each period: clear of the other 2.4 GHz demo bursts, which come on whole 50 ms steps.
+fn wifi_beacons(channel: u8) -> (f64, Vec<Complex32>) {
+    use sdr_ch_packets::wifi::synth;
+    let rate = 22e6;
+    let mpdu = synth::beacon([0x02, 0x5D, 0x52, 0x00, 0x00, channel], &format!("RustSDR demo ch {channel}"), channel);
+    let mut iq = vec![Complex32::default(); (0.007 * rate) as usize];
+    iq.extend(synth::iq(&synth::ppdu_bits(&mpdu), rate, 0.0));
+    iq.resize((0.0512 * rate) as usize, Complex32::default());
     (rate, iq)
 }
 

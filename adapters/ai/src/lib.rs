@@ -219,7 +219,7 @@ pub fn bit_frames(p: &[u64]) -> Value {
 /// What RustSDR can switch to, so the model's suggestion is actionable.
 pub const DECODERS: &[&str] = &[
     "none", "nfm", "wfm", "am", "usb", "lsb", "cw", "adsb", "ism", "lora", "js8", "raw",
-    "zwave", "wmbus", "ble_adv", "remote_id", "droneid", "zigbee", "nrf24", "ant", "badger_orion", "homeauto", "wisun", "zigbee_subghz", "zwave_lr", "sigfox", "dect", "aprs", "ft8", "wspr", "rtty", "psk", "skimmer", "timesig", "wxsat", "cubesat", "falcon9",
+    "zwave", "wmbus", "ble_adv", "remote_id", "droneid", "zigbee", "nrf24", "ant", "badger_orion", "homeauto", "wisun", "zigbee_subghz", "zwave_lr", "sigfox", "wifi_beacon", "dect", "aprs", "ft8", "wspr", "rtty", "psk", "skimmer", "timesig", "wxsat", "cubesat", "falcon9",
     "sstv", "atv", "ais", "sonde", "sarsat", "same", "iridium", "tetra", "stdc", "acars", "hfdl", "uat", "vor", "navtex", "dsc", "pager", "tones",
     "digital", "cellscan", "gsm", "dvbt", "datv", "dab", "drm", "gnss", "freedv",
 ];

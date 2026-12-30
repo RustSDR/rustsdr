@@ -95,6 +95,7 @@ const DOCS: &[(&str, &str)] = &[
     ("zwave", include_str!("../../../../docs/decoders/zwave.md")),
     ("zwave_lr", include_str!("../../../../docs/decoders/zwave_lr.md")),
     ("sigfox", include_str!("../../../../docs/decoders/sigfox.md")),
+    ("wifi_beacon", include_str!("../../../../docs/decoders/wifi_beacon.md")),
 ];
 
 /// The tab key of the decoder page.
@@ -185,7 +186,7 @@ impl Card {
             "aprs" | "ft8" | "wspr" | "js8" | "rtty" | "psk" | "skimmer" | "cw" | "sstv" => "Amateur radio",
             "digital" | "tetra" | "dect" | "freedv" => "Digital voice",
             "dab" | "dvbt" | "datv" | "drm" | "atv" | "timesig" => "Broadcast and TV",
-            "ism" | "zwave" | "wmbus" | "zigbee" | "ble_adv" | "nrf24" | "ant" | "badger_orion" | "homeauto" | "wisun" | "zigbee_subghz" | "zwave_lr" | "sigfox" | "lora" => "Smart home, meters and mesh radio",
+            "ism" | "zwave" | "wmbus" | "zigbee" | "ble_adv" | "nrf24" | "ant" | "badger_orion" | "homeauto" | "wisun" | "zigbee_subghz" | "zwave_lr" | "sigfox" | "wifi_beacon" | "lora" => "Smart home, meters and mesh radio",
             "wxsat" | "cubesat" | "falcon9" | "sonde" | "gnss" | "iridium" | "same" => "Weather and satellites",
             "pager" | "tones" => "Pagers and tones",
             "remote_id" | "droneid" => "Drones",
