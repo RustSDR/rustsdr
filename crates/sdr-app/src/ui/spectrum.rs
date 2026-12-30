@@ -109,7 +109,7 @@ impl Waterfall {
         Some((rgba, (c1 - c0) as u32, self.rows as u32))
     }
 
-    fn texture(&mut self, ctx: &egui::Context) -> Option<&TextureHandle> {
+    pub(crate) fn texture(&mut self, ctx: &egui::Context) -> Option<&TextureHandle> {
         if self.width == 0 {
             return None;
         }

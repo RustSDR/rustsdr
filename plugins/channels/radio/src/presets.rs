@@ -71,6 +71,7 @@ pub const GROUPS: &[&str] = &[
     "Shortwave utility",
     "CB",
     "Satellites",
+    "Radio astronomy",
     "Broadcast",
 ];
 
@@ -650,6 +651,33 @@ pub fn all() -> Vec<Preset> {
 
     v.extend([
         p(
+            "Radio astronomy",
+            "Hydrogen line (21 cm)",
+            1_420.405_751,
+            Usb,
+            10_000.0,
+            "Hydrogen gas in the Milky Way: Decode › Radio astronomy has the spectrometer. Needs a dish or horn and a low-noise amplifier",
+        ),
+        p(
+            "Radio astronomy",
+            "Radio JOVE (Jupiter, the Sun)",
+            20.1,
+            Am,
+            10_000.0,
+            "Jupiter's and the Sun's radio bursts on a quiet channel. A 20 MHz dipole; watch them in Decode › Radio astronomy",
+        ),
+        p(
+            "Radio astronomy",
+            "VLF sferics and whistlers",
+            0.000_3,
+            Usb,
+            11_000.0,
+            "Lightning clicks and whistlers at 0.3–11 kHz. Needs a radio that tunes down to VLF (or an up-converter) and a site far from mains wiring",
+        ),
+    ]);
+
+    v.extend([
+        p(
             "Broadcast",
             "FM broadcast band",
             98.0,
@@ -990,6 +1018,8 @@ mod tests {
         assert_eq!(all().iter().filter(|p| p.group == "FRS").count(), 22);
         assert_eq!(find("LPD ch 69").hz, 434_775_000.0);
         assert_eq!(find("CB ch 23").hz, 27_255_000.0);
+        assert_eq!(find("Hydrogen line (21 cm)").hz, 1_420_405_751.0);
+        assert_eq!(find("VLF sferics and whistlers").hz, 300.0);
         // ICAO 8.33 naming: "118.105" is the 8.33 kHz channel at 118.100 MHz, "118.110" at 118.10833.
         assert_eq!(find("118.105  (8.33 kHz)").hz, 118_100_000.0);
         assert_eq!(find("118.110  (8.33 kHz)").hz, 118_108_333.0);

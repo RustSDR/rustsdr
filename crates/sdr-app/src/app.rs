@@ -313,6 +313,7 @@ pub struct App {
     pub(crate) audio_output: Option<String>,
     /// The notification sounds' own output, when the user picked one: (device, stream).
     pub(crate) notify_out: Option<(String, sdr_audio::AudioOut, sdr_audio::Producer<f32>)>,
+    pub(crate) astro: crate::ui::astro::Astro,
     /// Remembered between runs; see [`Prefs`].
     pub(crate) prefs: Prefs,
     pub(crate) win: crate::ui::window::WindowState,
@@ -594,6 +595,7 @@ impl App {
             disclaimer: config_dir().filter(|_| opts.audio).and_then(|d| crate::ui::disclaimer::pending(d.join("disclaimer.log"))),
             audio_output: prefs.audio_output.clone(),
             notify_out: None,
+            astro: Default::default(),
             prefs,
             win: Default::default(),
             confirm_reset: false,
@@ -1516,6 +1518,7 @@ impl App {
                 self.rig.center_hz = center_hz;
                 self.rig.rate = sample_rate;
                 self.calibrate_feed(center_hz, sample_rate, &db);
+                self.astro_feed(center_hz, sample_rate, &db);
                 self.sweep_feed(center_hz, sample_rate, &db);
                 self.fox_feed(center_hz, sample_rate, &db);
                 #[cfg(not(target_arch = "wasm32"))]
@@ -2942,7 +2945,7 @@ impl App {
         }
     }
 
-    fn apply_preset(&mut self, preset: &sdr_ch_radio::presets::Preset) {
+    pub(crate) fn apply_preset(&mut self, preset: &sdr_ch_radio::presets::Preset) {
         if preset.name.contains("ADS-B") {
             self.start_adsb();
             return;
@@ -4456,6 +4459,8 @@ pub(crate) struct Prefs {
     pub(crate) window: crate::ui::window::WindowPrefs,
     /// The callbook a right-click on a callsign opens (`ui::calllookup`).
     pub(crate) call_lookup: crate::ui::calllookup::CallLookup,
+    /// The noise source's ENR table for the noise-figure measurement (`MHz dB` per line).
+    pub(crate) enr_table: String,
     /// Events that play a sound with their notice, and the output they play through (`None`: the sound output).
     pub(crate) sounds: crate::ui::settings::Sounds,
     pub(crate) notify_output: Option<String>,
@@ -4871,6 +4876,7 @@ impl eframe::App for App {
         }
         self.decoded_window(&ctx);
         self.antenna_frame(&ctx);
+        self.astro_frame(&ctx);
         self.fox_frame(&ctx);
         self.vna_frame(&ctx);
         self.sky_frame(&ctx);

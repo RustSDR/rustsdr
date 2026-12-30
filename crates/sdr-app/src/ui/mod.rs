@@ -3,6 +3,7 @@ pub mod disclaimer;
 pub mod jobs;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod assistants;
+pub mod astro;
 pub mod aircraft;
 pub mod analysis;
 #[cfg(not(target_arch = "wasm32"))]

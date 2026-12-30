@@ -810,6 +810,37 @@ station's carrier (850, 900, 1800 or 1900 MHz downlink), the reference channel i
 clean transmitted carrier from its demodulated bits, so echoes and neighbouring carriers the
 reference antenna also hears stay out of the map. Notes: [docs/specs/radar.md](specs/radar.md).
 
+### Radio astronomy and noise figure
+
+The Decode tab's *Radio astronomy and noise figure* card opens a tab with three tools, all fed by the
+spectrum (so they also work on a recording, and in the browser). Receive only. Notes:
+[docs/specs/radio-astronomy.md](docs/specs/radio-astronomy.md).
+
+- **Hydrogen line (21 cm):** hydrogen gas in the Milky Way at 1420.405751 MHz. You need a dish or horn
+  (a 1 m dish or a can feed is enough to see the Milky Way), a low-noise amplifier at the feed (powered
+  through the bias tee) and an RTL-SDR, HackRF or similar. *Tune to the hydrogen line*, pick the
+  resolution and how long to average, and a baseline: *frequency switching* steps the radio off the line
+  and back every 5 s and divides the two, so the receiver's ripple cancels; a *reference spectrum* is
+  one you record with the antenna on empty sky (or a 50 Ω load). The plot shows the line above the
+  baseline in % against radial velocity (radio convention, positive moving away) or frequency, with the
+  strongest line's velocity. Tick *Correct to the local standard of rest* (needs your location on the
+  Map, and the antenna's azimuth and elevation) to compare with sky surveys. *Save as CSV* writes every
+  bin: frequency, velocity, velocity to the LSR, value.
+- **Long spectrogram (Radio JOVE, VLF):** the selected receiver's band over up to 30 minutes, newest at
+  the top, with its power as a strip chart. *Radio JOVE* tunes 20.1 MHz AM: Jupiter's bursts (mostly at
+  night, with a 20 MHz dipole) and the Sun's (in the day). *VLF sferics and whistlers* tunes 0.3 kHz USB
+  with 11 kHz bandwidth: lightning clicks and falling whistles. VLF needs a radio that tunes down to a
+  few kHz (for example an SDRplay through SoapySDR) or an up-converter whose input reaches VLF (pick it
+  under converters), an antenna well away from mains wiring, and patience; an RTL-SDR in direct-sampling
+  mode stops near 500 kHz. A sound card works too: open `soundiq://NAME` with a VLF antenna on its line
+  input (one channel gives a spectrum mirrored around 0 Hz). The same presets are in
+  the channel list under *Radio astronomy*.
+- **Noise figure (Y factor):** connect a noise source of known ENR to the radio's input and type its ENR
+  table (`MHz dB`, one per line; kept between runs). With the gain fixed (automatic gain off), click
+  *Measure: source off*, power the source, click *Measure: source on*. The table gives Y, NF =
+  ENR − 10·log10(Y − 1) and the noise temperature at 16 points across the view. RustSDR does not switch
+  the source; the source's off state is taken as 290 K.
+
 ### Bluetooth and Wi-Fi
 
 The 📶 Band monitor can also listen with this computer's Bluetooth: each advertising device is a

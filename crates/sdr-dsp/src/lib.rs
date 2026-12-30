@@ -1,6 +1,7 @@
 //! Leaf DSP library. Depends on nothing in the app.
 
 pub mod acf;
+pub mod astro;
 pub mod audio;
 pub mod baud;
 pub mod carrier;
@@ -18,6 +19,7 @@ pub mod filter;
 pub mod fsk;
 pub mod geo;
 pub mod ldpc;
+pub mod noisefig;
 pub mod modulate;
 pub mod ncdxf;
 pub mod overload;

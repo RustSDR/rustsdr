@@ -14,6 +14,7 @@ pub(crate) enum Card {
     Adsb,
     Cw,
     What,
+    Astro,
     Activity,
     #[cfg(not(target_arch = "wasm32"))]
     Radar,
@@ -104,7 +105,7 @@ impl PartialEq for Card {
 impl Card {
     /// All cards, sorted by title.
     pub(crate) fn all() -> Vec<Card> {
-        let mut v = vec![Card::Adsb, Card::Cw, Card::What];
+        let mut v = vec![Card::Adsb, Card::Cw, Card::What, Card::Astro];
         v.push(Card::Activity);
         #[cfg(not(target_arch = "wasm32"))]
         v.push(Card::Radar);
@@ -119,6 +120,7 @@ impl Card {
             Card::Adsb => "adsb",
             Card::Cw => "cw",
             Card::What => "analysis",
+            Card::Astro => "astro",
             Card::Activity => "activity",
             #[cfg(not(target_arch = "wasm32"))]
             Card::Radar => "radar",
@@ -132,6 +134,7 @@ impl Card {
             Card::Adsb => "Aircraft (ADS-B)",
             Card::Cw => "Morse (CW)",
             Card::What => "What is this signal?",
+            Card::Astro => "Radio astronomy and noise figure",
             Card::Activity => "Band monitor",
             #[cfg(not(target_arch = "wasm32"))]
             Card::Radar => "Passive radar",
@@ -144,6 +147,7 @@ impl Card {
             Card::Adsb => "Shows planes around you on a map. Retunes this radio to 1090 MHz; an antenna made for 1090 MHz works best.",
             Card::Cw => "Turns Morse code into text in a panel at the bottom. Switches the selected receiver to CW; tune so the tone sits in the middle of the filter.",
             Card::What => "Waits for the signal under the selected receiver to come on (up to 2 minutes), records it and measures it (bandwidth, pulses, FSK tones, symbol rate). It matches it against your own signals and the Signal Identification Wiki database (downloaded once, about 300 MB) and, if set up in Settings, asks an AI model what it probably is. Save it to My signals with its recording and waterfall to classify it yourself.",
+            Card::Astro => "A hydrogen-line spectrometer (the Milky Way at 1420 MHz, with radial velocities), a long spectrogram for Jupiter and the Sun (Radio JOVE, 20.1 MHz) and for VLF lightning sferics and whistlers, and a noise-figure meter for a noise source of known ENR (Y factor). Opens in a tab. Receive only.",
             Card::Activity => "Watches a frequency range and logs when and where signals appear, with how long they lasted. A range wider than the radio sees at once is swept, which needs the radio to itself: the spectrum and receivers pause meanwhile.",
             #[cfg(not(target_arch = "wasm32"))]
             Card::Radar => "Finds aircraft, cars and ships live by the echoes of a broadcast transmitter (FM, DAB, DVB-T). Full radar needs two receivers sharing a clock (a KrakenSDR or two RTL-SDRs); one radio can test that echoes come in. Can also play a recording. Receive only.",
@@ -155,6 +159,7 @@ impl Card {
     fn freqs(self) -> Vec<f64> {
         match self {
             Card::Adsb => vec![1_090e6],
+            Card::Astro => vec![sdr_dsp::astro::HI_REST_HZ, 20.1e6],
             Card::Dec(d) => d.bands().iter().map(|b| b.1).filter(|&f| f > 0.0).collect(),
             _ => Vec::new(),
         }
@@ -221,6 +226,7 @@ impl App {
             Card::Adsb => self.rig.adsb.is_some() || self.rig.adsb_pending,
             Card::Cw => self.rig.channels.iter().any(|c| c.settings.mode == Mode::Cw),
             Card::What => self.show_analysis,
+            Card::Astro => self.astro.open,
             // Running means using the radio now (as the status bar says), not just an open tab.
             Card::Activity => self.rig.sweep.watching() || self.activity_running(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -276,6 +282,7 @@ impl App {
                     self.start_analysis();
                 }
             }
+            Card::Astro => self.astro.open = !on,
             Card::Activity => {
                 if on {
                     self.stop_monitors();

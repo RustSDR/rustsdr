@@ -5340,3 +5340,31 @@ fn sonde_scan_steps_through_the_band() {
     // After its 12 s (nothing learned yet): the second segment, 20 kHz below its centre this time.
     assert!(wait_until(&mut h, |h| h.state().centre_and_offset().0 == 402_230_000.0), "did not move on: {:?}", h.state().centre_and_offset());
 }
+
+/// The Radio astronomy tab on the demo radio: opened from its Decode page, a reference spectrum
+/// averaged and stopped early, a noise measurement with the source off, the long spectrogram.
+#[test]
+fn radio_astronomy_tab() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness_sized(Some("demo"), (1440.0, 1400.0));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()), "demo did not open");
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    open_page(&mut h, "Radio astronomy and noise figure");
+    h.get_by_label("Start Radio astronomy and noise figure").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Record reference").is_some()), "the tab did not open");
+    h.get_by_label("Record reference").scroll_to_me();
+    run_for(&mut h, 100);
+    h.get_by_label("Record reference").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Radial velocity").is_some()), "no spectrum while averaging: {:?}", on_screen(&h));
+    h.get_by_label("■  Stop averaging").scroll_to_me();
+    run_for(&mut h, 100);
+    h.get_by_label("■  Stop averaging").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("reference: ").is_some()), "reference not kept");
+    h.get_by_label("Measure: source off").scroll_to_me();
+    run_for(&mut h, 100);
+    h.get_by_label("Measure: source off").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Measure: source off  ✔").is_some()), "noise measurement did not finish");
+    assert!(h.query_by_label("Waiting for the first rows…").is_none(), "no spectrogram rows");
+    save(&mut h, "radio_astronomy");
+}
