@@ -775,11 +775,12 @@ worth a look, listens on each and lists what it found as it goes, then gives the
 it was. The FM station list (📻 Listen in broadcast FM, *Scan FM band*) sweeps 87.5–108 MHz,
 looking 0.1 s at each part so a station in a quiet moment is not missed, and
 lists each station with its RDS name and stereo. The pager, ACARS & VDL2, 433/868 MHz, Z-Wave,
-Wireless M-Bus, LoRa, Bluetooth LE and Zigbee cards have *Scan bands*: they listen on every band of
+Wireless M-Bus, LoRa, Bluetooth LE, Zigbee and nRF24 cards have *Scan bands*: they listen on every band of
 the card (bands close together at once, such as the three European ACARS channels or the VDL2
 channels) and list the bands where something was decoded; click one to start the decoder there.
 The LoRa scan also counts the eight LoRaWAN channels of EU868 (867.1–868.5 MHz, SF7; counted only,
-click one to tune there), and the Zigbee scan visits all sixteen channels, 11 to 26. Bluetooth and
+click one to tune there), the Zigbee scan visits all sixteen channels, 11 to 26, and the nRF24 scan all 126 channels, 0 to 125
+(2400–2525 MHz), at the speed of the band picked on the card. Bluetooth and
 Zigbee need 4 MS/s (a HackRF). On the FT8, WSPR, JS8, RTTY, SSTV, NAVTEX and DSC cards the scan
 hops: it goes round the card's dial frequencies, a dwell on each (32 s for FT8 and JS8, 4 minutes for
 a whole WSPR slot, 2 minutes for an SSTV picture), until you stop it, and the list keeps each band's

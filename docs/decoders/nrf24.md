@@ -27,7 +27,7 @@ Each device as "device #N", with its speed, address length, checksum type and ch
 
 ## Scan
 
-There is no stepping scan yet: pick a channel and speed on the card. Each device found shows its channel.
+*🔍 Scan bands* on the card steps the radio over all 126 nRF24 channels, 0 to 125 (2400–2525 MHz), 2 s on each: the card's own bands at their speeds, every other channel at the speed of the band picked on the card. It lists the channels where frames were heard; click one to tune there. It only receives, and takes about four and a half minutes; the radio is busy until it is done. A HackRF runs it at 8 MS/s, so every speed decodes; a slower radio hears 250 kbit/s. Each device found while the decoder runs shows its channel too.
 
 ## Nothing decodes?
 

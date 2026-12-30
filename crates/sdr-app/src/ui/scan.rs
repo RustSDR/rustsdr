@@ -721,7 +721,7 @@ impl BandScan {
 /// Decoders whose card has a band scan, and how long it listens on each band (s): long enough for
 /// the usual repeat interval of what is sent there (whole FT8 and JS8 periods, a whole WSPR slot,
 /// a whole SSTV picture).
-pub(crate) const BAND_SCANS: [(&str, f64); 15] = [
+pub(crate) const BAND_SCANS: [(&str, f64); 16] = [
     ("pager", 12.0),
     ("acars", 21.0),
     ("ism", 20.0),
@@ -730,6 +730,7 @@ pub(crate) const BAND_SCANS: [(&str, f64); 15] = [
     ("lora", 30.0),
     ("ble_adv", 3.0),
     ("zigbee", 8.0),
+    ("nrf24", 2.0),
     ("ft8", 32.0),
     ("wspr", 242.0),
     ("js8", 32.0),
@@ -743,21 +744,26 @@ pub(crate) const BAND_SCANS: [(&str, f64); 15] = [
 const HOPPING: [&str; 7] = ["ft8", "wspr", "js8", "rtty", "sstv", "navtex", "dsc"];
 
 /// Channels a card's band scan visits besides the card's bands: LoRaWAN's eight EU868 channels
-/// (SF7, the public sync word; frame headers only) and the Zigbee channels the card leaves out.
+/// (SF7, the public sync word; frame headers only), and the Zigbee and nRF24 (0–125, 2400–2525
+/// MHz; at the rate of the band picked on the card, see [`App::band_scan`]) channels the card
+/// leaves out.
 fn extra_bands(id: &str) -> &'static [sdr_catalog::DecoderBand] {
-    static EXTRA: std::sync::OnceLock<[Vec<sdr_catalog::DecoderBand>; 2]> = std::sync::OnceLock::new();
-    let [lora, zigbee] = EXTRA.get_or_init(|| {
+    static EXTRA: std::sync::OnceLock<[Vec<sdr_catalog::DecoderBand>; 3]> = std::sync::OnceLock::new();
+    let [lora, zigbee, nrf24] = EXTRA.get_or_init(|| {
         let band = |label: String, hz: f64, settings: Option<Value>| sdr_catalog::DecoderBand { label, hz, about: String::new(), preset: String::new(), mode: None, bandwidth_hz: None, sample_rate_hz: None, settings };
         let lorawan = json!({ "preset": null, "sf": 7, "bw_hz": 125e3, "sync_word": 0x34 });
-        let card: Vec<f64> = super::decoders::def("zigbee").map(|d| d.bands().iter().map(|b| b.1).collect()).unwrap_or_default();
+        let card = |id| -> Vec<f64> { super::decoders::def(id).map(|d| d.bands().iter().map(|b| b.1).collect()).unwrap_or_default() };
+        let (card, nrf) = (card("zigbee"), card("nrf24"));
         [
             (0..8).map(|k| 867.1e6 + k as f64 * 200e3).map(|hz| band(format!("LoRaWAN EU868 · {:.1} MHz", hz / 1e6), hz, Some(lorawan.clone()))).collect(),
             (11..=26).map(|c| (c, 2405e6 + (c - 11) as f64 * 5e6)).filter(|(_, hz)| !card.contains(hz)).map(|(c, hz)| band(format!("Channel {c} · {:.0} MHz", hz / 1e6), hz, None)).collect(),
+            (0..=125).map(|c| (c, 2400e6 + c as f64 * 1e6)).filter(|(_, hz)| !nrf.contains(hz)).map(|(c, hz)| band(format!("Channel {c} · {:.0} MHz", hz / 1e6), hz, None)).collect(),
         ]
     });
     match id {
         "lora" => lora,
         "zigbee" => zigbee,
+        "nrf24" => nrf24,
         _ => &[],
     }
 }
@@ -831,6 +837,13 @@ fn band_groups(id: &str) -> Vec<Vec<(usize, &'static sdr_catalog::DecoderBand)>>
     groups
 }
 
+/// The nRF24 scan's channels beyond the card's `card` bands at the rate `preset` picked on the card.
+fn nrf24_rate(settings: &mut [Value], card: usize, preset: &str) {
+    for s in settings.iter_mut().skip(card) {
+        s["preset"] = json!(preset);
+    }
+}
+
 /// A card's bands, then its [`extra_bands`].
 fn scan_bands(id: &str) -> Vec<&'static sdr_catalog::DecoderBand> {
     let Some(d) = super::decoders::def(id) else { return Vec::new() };
@@ -883,11 +896,20 @@ impl App {
 
     /// A decoder card's band scan: every band of the card, listening on the bands close together at once.
     fn band_scan(&mut self, id: &'static str) {
-        let settings = scan_bands(id).into_iter().map(|b| self.scan_settings(id, b)).collect();
+        let mut settings: Vec<Value> = scan_bands(id).into_iter().map(|b| self.scan_settings(id, b)).collect();
+        let mut rate = crate::plugins::min_rate(id).max(1e6);
+        if id == "nrf24"
+            && let Some(d) = super::decoders::def(id)
+        {
+            let picked = d.band(*self.rig.dec.band.get(id).unwrap_or(&0));
+            nrf24_rate(&mut settings, d.bands().len(), &picked.preset);
+            // 8 MS/s for the card's 2 Mbit/s bands when the radio has it.
+            rate = d.bands().iter().enumerate().filter_map(|(i, _)| d.band(i).sample_rate_hz).fold(rate, f64::max);
+        }
         // Room for a group of channels beside the centre spike, and the decoder's own rate
         // (Bluetooth and Zigbee: 4 MS/s, a HackRF). A narrow radio's rate is its own.
         if self.narrow().is_none() {
-            self.scan_rate(crate::plugins::min_rate(id).max(1e6));
+            self.scan_rate(rate);
         }
         self.run_scan(id, ScanSpec::Band(id.into(), settings));
     }
@@ -990,6 +1012,7 @@ impl App {
         let more = match id {
             "lora" => " and the eight LoRaWAN channels of EU868 (frame headers only)",
             "zigbee" => " and every other Zigbee channel, 11 to 26",
+            "nrf24" => " and every other nRF24 channel, 0 to 125 (2400–2525 MHz), at the rate of the band picked above",
             _ => "",
         };
         let note = if HOPPING.contains(&id) {
@@ -1095,6 +1118,39 @@ mod tests {
         }
         assert!(!z.repeat && !plan("lora").repeat && !plan("pager").repeat);
         assert!(extra_bands("pager").is_empty());
+    }
+
+    /// The nRF24 scan steps the radio over channels 0–125 one at a time (the card's own bands at
+    /// their rates, the rest at the rate picked), and lists a channel where frames were heard.
+    #[test]
+    fn nrf24_scan_steps_every_channel() {
+        let card = super::super::decoders::def("nrf24").unwrap().bands().len();
+        let mut hz: Vec<f64> = scan_bands("nrf24").iter().map(|b| b.hz).collect();
+        hz.sort_by(f64::total_cmp);
+        hz.dedup();
+        assert_eq!(hz, (0..=125).map(|c| 2400e6 + c as f64 * 1e6).collect::<Vec<_>>());
+        // As the card's scan settings: each card band its own rate, the other channels none yet.
+        let mut settings: Vec<Value> = scan_bands("nrf24").iter().map(|b| json!({ "preset": b.preset })).collect();
+        nrf24_rate(&mut settings, card, "1M");
+        assert_eq!((&settings[0]["preset"], &settings[card]["preset"]), (&json!("250k"), &json!("1M")));
+        let mut plan = ScanSpec::Band("nrf24".into(), settings).plan();
+        assert_eq!(plan.segments.len(), scan_bands("nrf24").len(), "one channel a step");
+        assert!(!plan.repeat);
+        // Channel 76 at 250 kbit/s (the card's first band): the demo's MySensors node every 4 s.
+        let seg = plan.segments.iter().find(|s| s.channels[0].label.starts_with("Channel 76 · 2476 MHz · 250")).unwrap();
+        let ch = Channel { label: seg.channels[0].label.clone(), fc: seg.channels[0].fc, bw: seg.channels[0].bw };
+        let rate = 2e6;
+        let mut dev = sdr_dev_demo::DemoDevice::at(1.0);
+        dev.set_sample_rate(rate).unwrap();
+        dev.set_frequency(ch.fc).unwrap();
+        let mut look = (plan.detect)(rate, &ch);
+        let mut buf = vec![Complex32::default(); 20_000];
+        for _ in 0..(4.5 * rate / buf.len() as f64) as usize {
+            dev.read(&mut buf).unwrap();
+            look.feed(&buf);
+        }
+        let found = look.done();
+        assert!(found.iter().any(|f| f["label"].as_str().unwrap().starts_with("Channel 76") && f["count"].as_u64() >= Some(1) && f["names"][0] == "MySensors"), "{found:?}");
     }
 
     /// Answers at 50 MHz and fails to tune anywhere else; reads silence.

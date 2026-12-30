@@ -140,6 +140,8 @@ What changed for users, newest first. The git history has the detail.
   issued and the sending station, plus the end of message; the three copies of a burst show once.
 
 ### Decoders improved
+- nRF24: *Scan bands* steps the radio over all 126 channels (2400–2525 MHz), 2 s each, and lists
+  the channels where frames were heard; receive only.
 - Zigbee, Zigbee on 868 / 915 MHz and Wi-SUN: a network map under the device table lists, per
   network, which devices exchange frames over one radio hop and how many.
 - Bluetooth LE adverts on the 2 Mbit/s and long-range (Coded, 500 and 125 kbit/s) modes, and
