@@ -5400,3 +5400,19 @@ fn radio_astronomy_tab() {
     assert!(h.query_by_label("Waiting for the first rows…").is_none(), "no spectrogram rows");
     save(&mut h, "radio_astronomy");
 }
+
+/// The big frequency display opens from the menu as a tab and shows the receiver's frequency.
+#[test]
+fn big_frequency_display() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("📻 Listen").is_some()));
+    run_for(&mut h, 500);
+    h.get_by_label("Menu").click();
+    run_for(&mut h, 200);
+    h.get_by_label_contains("Big frequency display").click();
+    run_for(&mut h, 300);
+    assert!(h.query_by_label("MHz").is_some(), "no unit beside the digits");
+    assert!(h.query_by_label_contains("Speak the frequency").is_some(), "no speech option");
+    save(&mut h, "big_frequency");
+}

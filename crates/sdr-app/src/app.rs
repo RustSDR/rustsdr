@@ -487,6 +487,7 @@ pub struct App {
     pub(crate) scpi: crate::ui::scpi::Scpi,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) jog: Option<crate::ui::jog::Jog>,
+    pub(crate) bigfreq: crate::ui::bigfreq::BigFreq,
 }
 
 /// (label, what it is for, bandwidth presets in Hz, tuning step in Hz)
@@ -741,6 +742,7 @@ impl App {
             scpi: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             jog: None,
+            bigfreq: Default::default(),
             ai_keys: if opts.audio {
                 crate::ui::analysis::load_keys()
             } else {
@@ -4860,6 +4862,7 @@ impl eframe::App for App {
             self.tabs.active = Some("aircraft");
         }
         self.aircraft_window(&ctx);
+        self.bigfreq_window(&ctx);
         self.instruments_window(&ctx);
         self.identify_window(&ctx);
         self.picks_frame();

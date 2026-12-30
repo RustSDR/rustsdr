@@ -476,6 +476,11 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   receiver's frequency) and `POW` (the level set beside it), leaving the generator's RF output as it
   is; *Read the spectrum analyser's marker* asks `CALC:MARK:X?` and `CALC:MARK:Y?`. Each click opens
   a connection and closes it afterwards; nothing connects until you click.
+- **🔢 Big frequency display** (☰ menu): the selected receiver's frequency in big digits as a
+  tab, readable across the room, with its mode and filter. On the desktop, *Speak the frequency
+  when it settles* says it aloud (e.g. "145.5 megahertz") once it has stayed put for a second, with
+  the computer's own speech: `say` on macOS, System.Speech on Windows, `spd-say` or `espeak` on
+  Linux if installed. It keeps speaking while the tab is closed.
 - **Stations:** the list of stations a decoder heard belongs to that decoder: starting another clears
   it, and it keeps the 2000 heard most recently.
 - **When something breaks:** a decoder that crashes is removed with an error, and the radio carries

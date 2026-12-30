@@ -185,6 +185,14 @@ impl App {
                 self.show_map();
                 ui.close();
             }
+            if ui
+                .add(egui::Button::new("🔢  Big frequency display").min_size(Vec2::new(250.0, 0.0)))
+                .on_hover_text("The selected receiver's frequency in big digits, readable across the room; on the desktop it can also speak it")
+                .clicked()
+            {
+                self.bigfreq.show = true;
+                ui.close();
+            }
             #[cfg(not(target_arch = "wasm32"))]
             {
                 if ui

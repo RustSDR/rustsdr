@@ -12,6 +12,7 @@ pub mod bandopen;
 pub mod decodewatch;
 pub mod antenna;
 pub mod antenna_calc;
+pub mod bigfreq;
 pub mod location;
 pub mod mapdata;
 pub mod keys;
