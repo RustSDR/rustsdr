@@ -3627,6 +3627,7 @@ impl App {
         }
         // A JS8/FT8 line clicked: reply to that station.
         let mut picked: Option<Value> = None;
+        let lookup = self.prefs.call_lookup.clone();
         let mut open_keys = false;
         let mut key_change = None;
         let mut own_toggle: Option<String> = None;
@@ -4074,13 +4075,22 @@ impl App {
                         if pickable {
                             text = text.sense(egui::Sense::click());
                         }
+                        let calls = if matches!(id, "ft8" | "js8" | "wspr" | "aprs" | "skimmer" | "psk" | "rtty" | "freedv") { super::calllookup::calls_in(raw) } else { Vec::new() };
+                        let calls = if super::calllookup::url(&lookup, "").is_some() { calls } else { Vec::new() };
                         let tip = |ui: &mut egui::Ui| {
                             if pickable {
                                 ui.label("Click to reply to this station");
                             }
+                            if !calls.is_empty() {
+                                ui.label("Right-click to look up the callsign");
+                            }
                             ui.label(serde_json::to_string_pretty(raw).unwrap_or_default());
                         };
-                        if ui.add(text).on_hover_ui(tip).clicked() {
+                        let r = ui.add(text).on_hover_ui(tip);
+                        if !calls.is_empty() {
+                            r.context_menu(|ui| super::calllookup::menu(ui, &lookup, &calls));
+                        }
+                        if r.clicked() {
                             picked = Some(raw.clone());
                             st.tab = DecTab::Send;
                         }

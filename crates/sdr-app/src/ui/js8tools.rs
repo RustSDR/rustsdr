@@ -484,6 +484,7 @@ impl App {
                                 ui.ctx().copy_text(call.clone());
                                 ui.close();
                             }
+                            super::calllookup::menu(ui, &self.prefs.call_lookup, &super::calllookup::calls_in(&json!({ "call": call })));
                             if ui.button("Hide this station (RX block list)").clicked() {
                                 block = Some(call.clone());
                                 ui.close();

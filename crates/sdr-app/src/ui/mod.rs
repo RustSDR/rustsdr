@@ -17,6 +17,7 @@ pub mod keys;
 pub mod calibrate;
 pub mod channel_lists;
 pub mod chanscan;
+pub mod calllookup;
 pub mod dab;
 pub mod decoders;
 pub mod decode_rate;

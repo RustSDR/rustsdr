@@ -4434,6 +4434,8 @@ pub(crate) struct Prefs {
     pub(crate) profiles: std::collections::BTreeMap<String, RadioSettings>,
     /// Theme, scale, keys and layout (Settings › Window).
     pub(crate) window: crate::ui::window::WindowPrefs,
+    /// The callbook a right-click on a callsign opens (`ui::calllookup`).
+    pub(crate) call_lookup: crate::ui::calllookup::CallLookup,
     /// Events that play a sound with their notice, and the output they play through (`None`: the sound output).
     pub(crate) sounds: crate::ui::settings::Sounds,
     pub(crate) notify_output: Option<String>,

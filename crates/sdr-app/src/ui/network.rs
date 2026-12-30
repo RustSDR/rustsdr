@@ -242,12 +242,33 @@ impl App {
             }
             NetTab::Programs => self.program_links(ui),
             NetTab::Ham => {
+                self.call_lookup_settings(ui);
                 self.spots_settings(ui);
                 self.sondehub_settings(ui);
                 self.dx_settings(ui);
                 self.igate_settings(ui);
             }
         }
+    }
+
+    /// Which callbook a right-click on a callsign opens.
+    fn call_lookup_settings(&mut self, ui: &mut egui::Ui) {
+        use super::calllookup::{CallLookup, SITES};
+        if !theme::fold(ui, "Callsign lookup", "Right-click a callsign in the FT8, JS8, WSPR, APRS, CW, PSK and RTTY decodes or the JS8 call activity to open its callbook page in your browser. Nothing is sent until you click.") {
+            return;
+        }
+        let t = &mut self.prefs.call_lookup;
+        let name = SITES.iter().find(|s| s.1 == t.0).map_or(if t.0.is_empty() { "Off" } else { "Your own" }, |s| s.0);
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_label("Callbook").selected_text(name).show_ui(ui, |ui| {
+                for (n, u) in SITES {
+                    ui.selectable_value(t, CallLookup(u.into()), n);
+                }
+                ui.selectable_value(t, CallLookup(String::new()), "Off");
+            });
+            ui.add(egui::TextEdit::singleline(&mut t.0).hint_text("https://…/{call}").desired_width(260.0))
+                .on_hover_text("Or your own: the page address with {call} where the callsign goes");
+        });
     }
 
     /// rigctl, UDP audio, the JS8Call API and log, and where the radio itself is shared.

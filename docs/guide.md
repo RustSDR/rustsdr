@@ -409,6 +409,10 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
 - **Panadapter for your rig:** Settings › Transmit › Radio control › *Follow the rig's dial*
   (desktop) reads the rig's frequency from rigctld four times a second; whenever the dial moves,
   the radio tunes there with the selected receiver in the middle. It only reads the rig.
+- **Callsign lookup:** right-click a callsign in the FT8, JS8, WSPR, APRS, CW, PSK or RTTY decodes,
+  or in the JS8 call activity, and pick *Look up* to open its callbook page in your browser (QRZ.com
+  by default; HamQTH, HamCall, your own page address or off in Settings › Network › Ham networks).
+  Nothing is sent until you click.
 - **Spot reporting (PSK Reporter, WSPRnet, JS8NET, APRS-IS):** Settings › Network › *Report what
   you hear* (each off by default, desktop) uploads the stations your FT8, FT4 and JS8 decoders hear
   to PSK Reporter (one UDP report every five minutes, each callsign once an hour), your WSPR decodes
