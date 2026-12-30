@@ -5431,3 +5431,54 @@ fn packet_error_rate_tab() {
     assert!(h.query_by_label("▶  Start").is_some(), "no Start button");
     save(&mut h, "packet_error_rate");
 }
+
+/// A ground station's MAVLink over UDP: once started in the drone controls, the craft appears
+/// in the telemetry panel with its state, battery and height.
+#[test]
+fn mavlink_telemetry_from_a_ground_station() {
+    use egui_kittest::kittest::Queryable;
+    fn crc(data: &[u8], mut c: u16) -> u16 {
+        for &b in data {
+            let mut t = b ^ (c as u8);
+            t ^= t << 4;
+            c = (c >> 8) ^ (u16::from(t) << 8) ^ (u16::from(t) << 3) ^ (u16::from(t) >> 4);
+        }
+        c
+    }
+    // MAVLink v1: HEARTBEAT (id 0, CRC_EXTRA 50), SYS_STATUS (1, 124), GLOBAL_POSITION_INT (33, 104).
+    let frame = |id: u8, extra: u8, p: &[u8]| {
+        let mut f = vec![0xFE, p.len() as u8, 0, 7, 1, id];
+        f.extend_from_slice(p);
+        let c = crc(&[extra], crc(&f[1..], 0xFFFF));
+        f.extend_from_slice(&c.to_le_bytes());
+        f
+    };
+    let mut sys = vec![0u8; 31];
+    sys[14..16].copy_from_slice(&12_600u16.to_le_bytes());
+    sys[30] = 80;
+    let mut pos = vec![0u8; 28];
+    pos[4..8].copy_from_slice(&556_000_000i32.to_le_bytes());
+    pos[8..12].copy_from_slice(&125_000_000i32.to_le_bytes());
+    pos[16..20].copy_from_slice(&42_000i32.to_le_bytes());
+    let mut d = frame(0, 50, &[0, 0, 0, 0, 2, 3, 0x81, 4, 3]);
+    d.extend(frame(1, 124, &sys));
+    d.extend(frame(33, 104, &pos));
+
+    let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut h = harness_sized(Some("demo"), (1440.0, 1400.0));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()), "demo did not open");
+    h.state_mut().set_mavlink_port(port);
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    open_page(&mut h, "Drones (Remote ID)");
+    let tick = "MAVLink telemetry from a ground station on UDP port";
+    h.get_by_label(tick).scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label(tick).click();
+    run_for(&mut h, 200);
+    let tx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    tx.send_to(&d, ("127.0.0.1", port)).unwrap();
+    assert!(wait_until(&mut h, |h| h.query_by_label("12.60 V, 80 %").is_some()), "no battery in the telemetry panel");
+    assert!(h.query_by_label("armed").is_some() && h.query_by_label("42.0 m").is_some(), "state or height missing");
+    save(&mut h, "mavlink_telemetry");
+}

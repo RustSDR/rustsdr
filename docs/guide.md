@@ -1122,6 +1122,16 @@ circle over Copenhagen. Build notes: Linux needs `libdbus-1-dev` (Bluetooth) and
 (Wi-Fi); a macOS app bundle needs `NSBluetoothAlwaysUsageDescription` in its `Info.plist` (there
 is no bundle yet: `cargo run` from a terminal uses the terminal's Bluetooth permission).
 
+**Digital FPV from a ground station** (desktop): digital FPV links cannot be decoded off the air,
+but a ground station (wfb-ng, OpenIPC, a telemetry router) can forward what it receives. In the
+drone controls, *MAVLink telemetry from a ground station on UDP port* (default 14550) listens for
+MAVLink v1/v2 heartbeat, position, attitude, battery and GPS messages, checks each frame's
+checksum, and puts the craft in the drone list and on the map, with a small telemetry panel
+(state, battery, GPS fix, height, speed, climb, attitude). *Save the RTP H.264 video from UDP
+port* (default 5600) writes the video stream to a `.h264` file in `~/RustSDR/Recordings`; RustSDR
+has no H.264 decoder, so open the file in VLC or ffplay. Both listen on every network interface
+only while ticked and never send anything back. See `docs/specs/mavlink.md`.
+
 ## Satellites and passes
 
 The 🗺 Map's 🌍 Satellites view tracks satellites (`sdr-sat`: TLE parsing, SGP4 propagation, look angles, pass

@@ -83,6 +83,8 @@ pub mod sky;
 pub mod catalogue;
 pub mod cells;
 pub mod mark;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod mavlink;
 pub mod record;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod emissions;

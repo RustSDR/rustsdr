@@ -108,6 +108,8 @@ pub(crate) struct Drones {
     iface: String,
     #[cfg(target_os = "linux")]
     band: usize,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) gcs: super::mavlink::GroundStation,
 }
 
 impl Drones {
@@ -263,6 +265,9 @@ impl App {
         if let Some(s) = &self.drones.wifi {
             events.extend(s.poll());
         }
+        for p in self.drones.gcs.poll() {
+            self.drones_event(&p);
+        }
         let now = self.now;
         for ev in events {
             let d = &mut self.drones;
@@ -403,6 +408,8 @@ impl App {
                 }
             });
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.ground_station_controls(ui);
         #[cfg(not(target_os = "linux"))]
         ui.label(RichText::new("Wi-Fi drone sensing needs Linux.").small().color(theme::TEXT_DIM))
             .on_hover_text("Wi-Fi (Remote ID beacons, FPV links) needs Linux and a dongle in monitor mode. Run RustSDR on a Linux PC or the Raspberry Pi node for that.");
@@ -589,6 +596,9 @@ fn details(x: &Drone, exact: bool) -> String {
         ("category", "EU category"),
         ("class", "EU class"),
         ("transport", "Heard over"),
+        ("battery", "Battery"),
+        ("gps", "GPS"),
+        ("attitude", "Attitude"),
     ] {
         if let Some(v) = x.f.get(k).and_then(Value::as_str) {
             l.push(format!("{label}: {v}"));
