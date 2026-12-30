@@ -184,3 +184,38 @@ fn dvbs2_apsk_normal_frames_with_other_ring_scale() {
         assert!(got.iter().enumerate().all(|(k, (p, ok))| *ok && *p == test_packet(first + k as u64)), "{pls:?}");
     }
 }
+
+#[test]
+fn dvbs2_two_streams_one_of_them_gse() {
+    // ISI 5: the test transport stream; ISI 9: GSE carrying IPv4 PDUs, in turn, QPSK 2/3 short.
+    let pls = Pls { modcod: 6, short: true, pilots: false };
+    let mut tx = s2::Tx::new(pls);
+    let len = tx.kbch() / 8;
+    let mut framer = crate::bb::Framer::default();
+    let mut next = synth::packets();
+    let pdu = |n: u8| crate::gse::Pdu { protocol: 0x0800, label: vec![0xA, 0xB, 0xC], data: [vec![0x45, 0, 0, 0, 0, 0, 0, 0, 0, 17, 0, 0, 10, 1, 1, n, 224, 0, 0, 9], vec![n; 200]].concat() };
+    let mut sym = Vec::new();
+    for n in 0..24u8 {
+        let mut f = framer.frame(len * 8, &mut next);
+        f[0] &= !0x20;
+        f[1] = 5;
+        f[9] = crate::bb::crc8(&f[..9]);
+        sym.extend(tx.encode(f));
+        let data = crate::gse::encapsulate(&pdu(n), 0, 4096).concat();
+        let mut f = crate::bb::header([0x40, 9], 0, (data.len() * 8) as u16, 0, 0);
+        f.extend(data);
+        f.resize(len, 0);
+        sym.extend(tx.encode(f));
+    }
+    let iq = channel(&synth::shape(&sym, 4, false), 4, 0.002, 8.0, 3);
+    let ev = run(json!({ "symbol_rate": 500_000.0, "isi": 9 }), 2e6, &iq);
+    let st = last(&ev, "datv_status");
+    assert_eq!((st["isi"].as_u64(), st["stream"].as_str(), &st["isis"]), (Some(9), Some("GSE"), &json!([5, 9])), "{st}");
+    let gse: Vec<&Value> = ev.iter().filter(|e| e.0 == "datv_gse").map(|e| &e.1).collect();
+    assert!(gse.len() > 10, "{}", gse.len());
+    let g = gse.last().unwrap();
+    assert_eq!((g["protocol"].as_str(), g["label"].as_str(), g["length"].as_u64(), g["dst"].as_str(), g["isi"].as_u64()), (Some("IPv4"), Some("0a0b0c"), Some(220), Some("224.0.0.9"), Some(9)), "{g}");
+    assert!(g["src"].as_str().unwrap().starts_with("10.1.1."));
+    // Only the GSE stream is followed: no transport stream packets, no services.
+    assert!(names(&ev).is_empty());
+}

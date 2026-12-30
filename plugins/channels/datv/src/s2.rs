@@ -1,10 +1,10 @@
 //! DVB-S2 (EN 302 307-1) for amateur TV: QPSK, 8PSK, 16APSK and 32APSK in short and normal
-//! frames, with or without pilots, single transport stream. Frame sync on the SOF and PLS code by
+//! frames, with or without pilots; one input stream of several, as a transport stream or GSE. Frame sync on the SOF and PLS code by
 //! differential correlation; the header gives the phase and level, the data its own ring scale, a
 //! decision-directed loop (pilots and header as known symbols) follows the phase through the
-//! frame; then LDPC, BCH, BB descrambling and the TS deframer.
+//! frame; then LDPC, BCH, BB descrambling and the stream's deframer.
 
-use crate::bb::{self, Deframer, Framer};
+use crate::bb::{self, Framer, Streams};
 use crate::bch::Bch;
 use crate::ldpc::Code;
 use crate::pl::{self, Pls, SLOT};
@@ -62,9 +62,20 @@ impl Tx {
     }
 
     pub fn frame(&mut self, next: &mut dyn FnMut() -> [u8; TS]) -> Vec<Complex32> {
+        let kbch = self.kbch();
+        let bytes = self.framer.frame(kbch, next);
+        self.encode(bytes)
+    }
+
+    /// Bytes in a BBFRAME (header included) times 8.
+    pub fn kbch(&mut self) -> usize {
+        self.codes.get(self.pls).expect("a MODCOD with a code").kbch
+    }
+
+    /// One BBFRAME of `kbch / 8` unscrambled bytes → its PLFRAME.
+    pub fn encode(&mut self, mut bytes: Vec<u8>) -> Vec<Complex32> {
         let pls = self.pls;
         let fec = self.codes.get(pls).expect("a MODCOD with a code");
-        let mut bytes = self.framer.frame(fec.kbch, next);
         bb::scramble(&mut bytes);
         let mut bits: Vec<u8> = bytes.iter().flat_map(|b| (0..8).rev().map(move |i| b >> i & 1)).collect();
         bits.extend(fec.bch.encode(&bits));
@@ -93,7 +104,8 @@ pub struct Rx {
     freq: f32,
     gains: (f32, f32),
     codes: Codes,
-    deframer: Deframer,
+    /// The input streams, the one followed and its packets or PDUs.
+    pub bb: Streams,
     /// The pilot-bit-0 differential of each PLS symbol pair (the PLS code cancels out).
     pair_ref: [Complex32; 32],
     sof_ref: [Complex32; 25],
@@ -110,7 +122,7 @@ impl Default for Rx {
             freq: 0.0,
             gains: loop_gains(0.004),
             codes: Codes::default(),
-            deframer: Deframer::default(),
+            bb: Streams::default(),
             pair_ref: std::array::from_fn(|i| h[27 + 2 * i] * h[26 + 2 * i].conj()),
             sof_ref: std::array::from_fn(|n| h[n + 1] * h[n].conj()),
             stats: Stats::default(),
@@ -303,7 +315,7 @@ impl Rx {
         bb::scramble(&mut bytes);
         let st = &mut self.stats;
         st.locked = true;
-        if !self.deframer.push(&bytes, &mut |p, ok| {
+        if !self.bb.push(&bytes, &mut |p, ok| {
             st.packets += 1;
             st.errors += u64::from(!ok);
             out(p, ok)

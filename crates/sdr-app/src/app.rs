@@ -1677,6 +1677,7 @@ impl App {
                         | "dvbt_services"
                         | "datv_status"
                         | "datv_services"
+                        | "datv_gse"
                         | "wxsat_line"
                         | "wxsat_file"
                         | "wxsat_soft"

@@ -1,5 +1,5 @@
-//! The amateur digital TV (DVB-S/S2) card's decoded window: what is received, the services and
-//! the recording of the whole transport stream.
+//! The amateur digital TV (DVB-S/S2) card's decoded window: what is received, the input stream
+//! followed, the services or GSE packets and the recording of the whole transport stream.
 
 use super::theme;
 use crate::app::App;
@@ -16,6 +16,10 @@ pub(crate) struct Datv {
     pub(crate) services: Vec<Value>,
     /// The .ts file being written.
     pub(crate) recording: Option<String>,
+    /// The input stream asked for (`None`: the first one seen).
+    pub(crate) isi: Option<u8>,
+    /// The latest GSE PDUs, oldest first.
+    pub(crate) gse: Vec<Value>,
 }
 
 impl Datv {
@@ -23,6 +27,12 @@ impl Datv {
         match kind {
             "datv_status" => self.status = p,
             "datv_services" => self.services = p["services"].as_array().cloned().unwrap_or_default(),
+            "datv_gse" => {
+                self.gse.push(p);
+                if self.gse.len() > 50 {
+                    self.gse.remove(0);
+                }
+            }
             _ => {}
         }
     }
@@ -31,6 +41,12 @@ impl Datv {
 /// "DVB-S2 · QPSK 4/5 · short, pilots · 1500 kS/s · MER 9.1 dB · +1.2 kHz".
 pub(crate) fn line(s: &Value) -> String {
     let mut parts: Vec<String> = [&s["standard"], &s["modulation"], &s["frame"]].iter().filter_map(|v| v.as_str().map(String::from)).collect();
+    if let Some(i) = s["isi"].as_u64() {
+        parts.push(format!("stream {i}"));
+    }
+    if s["stream"] == "GSE" {
+        parts.push("GSE".into());
+    }
     parts.push(format!("{:.0} kS/s", s["symbol_rate"].as_f64().unwrap_or(0.0) / 1e3));
     if let Some(m) = s["mer_db"].as_f64() {
         parts.push(format!("MER {m:.1} dB"));
@@ -76,6 +92,41 @@ impl App {
         if let Some(e) = s["error"].as_str() {
             ui.label(RichText::new(e).color(theme::BAD));
         }
+        let isis: Vec<u64> = s["isis"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
+        let mut isi = None;
+        if !isis.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label("Stream");
+                let shown = st.isi.map_or("first seen".to_string(), |i| i.to_string());
+                egui::ComboBox::from_id_salt("datv_isi").selected_text(shown).show_ui(ui, |ui| {
+                    if ui.selectable_label(st.isi.is_none(), "first seen").clicked() {
+                        isi = Some(None);
+                    }
+                    for &i in &isis {
+                        if ui.selectable_label(st.isi == Some(i as u8), i.to_string()).clicked() {
+                            isi = Some(Some(i as u8));
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("This signal carries several input streams, each with its number (ISI). Only the one picked is decoded.");
+            });
+        }
+        if !st.gse.is_empty() && theme::fold(ui, "GSE packets", "") {
+            ui.label(RichText::new(format!("{} PDUs in all", s["pdus"].as_u64().unwrap_or(0))).color(theme::TEXT_DIM));
+            egui::Grid::new("datv_gse").striped(true).num_columns(4).spacing([12.0, 4.0]).show(ui, |ui| {
+                for g in st.gse.iter().rev().take(20) {
+                    ui.label(RichText::new(g["protocol"].as_str().unwrap_or("")).strong());
+                    ui.label(g["label"].as_str().unwrap_or("broadcast"));
+                    ui.label(format!("{} bytes", g["length"].as_u64().unwrap_or(0)));
+                    ui.label(match (g["src"].as_str(), g["dst"].as_str()) {
+                        (Some(a), Some(b)) => format!("{a} → {b}"),
+                        _ => String::new(),
+                    });
+                    ui.end_row();
+                }
+            });
+        }
         if theme::fold(ui, "Services", "") {
         if st.services.is_empty() {
             ui.label(RichText::new("The list appears once the service tables have been received.").color(theme::TEXT_DIM));
@@ -107,7 +158,10 @@ impl App {
                 }
             }
         }
-        if pick.is_some() || record.is_some() {
+        if let Some(i) = isi {
+            self.rig.dec.datv.isi = i;
+        }
+        if pick.is_some() || record.is_some() || isi.is_some() {
             self.datv_settings(pick.unwrap_or(rate), record);
         }
     }
@@ -129,7 +183,7 @@ impl App {
             }
             None => {}
         }
-        self.rig.engine.send(Command::SetChannelSettings { id: ch, settings: json!({ "symbol_rate": rate, "record": path }) });
+        self.rig.engine.send(Command::SetChannelSettings { id: ch, settings: json!({ "symbol_rate": rate, "record": path, "isi": self.rig.dec.datv.isi }) });
         if record == Some(true)
             && let Some(p) = &path
         {

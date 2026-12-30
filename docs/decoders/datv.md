@@ -21,6 +21,8 @@ RustSDR receives both standards. It finds by itself whether a signal is DVB-S or
 
 ## What you will see in RustSDR
 
+A DVB-S2 signal can carry several input streams, each with its number (ISI); RustSDR lists them, follows the first one it sees, and lets you pick another under Stream. A stream can also carry data instead of TV: GSE (Generic Stream Encapsulation), which packs IP packets. RustSDR then lists the latest packets under GSE packets with their protocol, label, length and, for IPv4 and IPv6, the source and destination address; it does not pass the packets on to your computer's network.
+
 The standard, MODCOD and frame type ("DVB-S2 · QPSK 4/5 · short, pilots"), the symbol rate, the signal quality (MER) and the carrier offset; how many transport stream packets came through and how many were damaged; the services with their name, provider and codecs; and a button that records the transport stream to Movies/RustSDR. The demo radio has the QO-100 beacon at 741.5 MHz.
 
 ## Nothing decodes?
@@ -29,7 +31,7 @@ The standard, MODCOD and frame type ("DVB-S2 · QPSK 4/5 · short, pilots"), the
 - Look at the spectrum: the signal should be a flat-topped block about 1.35 times the symbol rate wide, in the middle of the view.
 - An LNB's oscillator can be off by a few hundred kilohertz: tune onto the block you see.
 - MER under about 4 dB (QPSK), 8 dB (8PSK), 11 dB (16APSK) or 14 dB (32APSK) is too weak: point the dish more carefully or use a bigger one.
-- DVB-S2X, several streams in one signal and GSE are not received.
+- DVB-S2X is not received, nor transport streams with ISSY or null-packet deletion (used in broadcasting, not by hams), nor generic streams of fixed-length packets.
 
 ## Legal and privacy
 
@@ -39,5 +41,6 @@ Amateur TV is sent for anyone to receive. Recordings are for your own use. This 
 
 - [ETSI EN 300 421](https://www.etsi.org/deliver/etsi_en/300400_300499/300421/01.01.02_60/en_300421v010102p.pdf): the DVB-S standard.
 - [ETSI EN 302 307-1](https://www.etsi.org/deliver/etsi_en/302300_302399/30230701/01.04.01_60/en_30230701v010401p.pdf): the DVB-S2 standard.
+- ETSI TS 102 606-1: Generic Stream Encapsulation (GSE).
 - [AMSAT-DL: QO-100](https://amsat-dl.org/en/p4-a-nb-transponder-bandplan-and-operating-guidelines/): band plan and operating guidelines.
 - [BATC: QO-100 wideband](https://wiki.batc.org.uk/QO-100_WB_Bandplan): the wideband transponder's band plan.

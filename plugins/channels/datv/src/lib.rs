@@ -9,14 +9,20 @@
 //! `sdr_ch_dvbt::ts`) and, when asked, the whole stream written to a .ts file. Pictures and sound
 //! are not decoded (H.264/H.265 need a licence-compatible decoder).
 //!
+//! A DVB-S2 signal can carry several input streams (MIS): the setting `isi` picks one, else the
+//! first seen is followed. A generic stream carrying GSE gives its PDUs as events instead of TS.
+//!
 //! Events: `datv_status` {standard, locked, symbol_rate, modulation, frame, frames, bad_frames,
-//! packets, errors, mer_db, offset_hz, recording, recorded_bytes, error} four times a second, and
-//! `datv_services` {services: [{id, name, provider, type, pmt_pid, streams}]} when it changes.
+//! packets, errors, mer_db, offset_hz, isi, isis, stream, pdus, recording, recorded_bytes, error}
+//! four times a second, `datv_services` {services: [{id, name, provider, type, pmt_pid, streams}]}
+//! when it changes, and `datv_gse` {isi, protocol, protocol_type, label, length, src, dst} for
+//! each GSE PDU.
 
 pub mod bb;
 pub mod bch;
 pub mod demod;
 pub mod dvbs;
+pub mod gse;
 pub mod ldpc;
 mod ldpc_tables;
 pub mod pl;
@@ -39,6 +45,8 @@ pub fn register(reg: &mut Registry) {
 
 /// Symbols per second when the settings give none (a common QO-100 rate).
 pub const DEFAULT_SYMBOL_RATE: f64 = 333_000.0;
+/// GSE PDU events per block of input at most (an IP stream can carry hundreds a second).
+const GSE_EVENTS: usize = 32;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -47,6 +55,8 @@ pub struct Settings {
     pub symbol_rate: f64,
     /// File to write the transport stream to (native builds only); `None` = not recording.
     pub record: Option<String>,
+    /// The input stream to follow when a DVB-S2 signal carries several; `None` = the first seen.
+    pub isi: Option<u8>,
 }
 
 impl Settings {
@@ -116,6 +126,7 @@ impl Channel {
     fn restart(&mut self, sr: f64) {
         self.front = demod::Front::new(self.input_rate, sr);
         (self.s2, self.dvbs, self.demux) = (Box::default(), Box::new(dvbs::Rx::new(sr, None)), ts::Demux::default());
+        self.s2.bb.set_wanted(self.s.isi);
         self.error = self.front.is_none().then(|| format!("{:.0} kS/s needs the radio at {:.2} MS/s or more", sr / 1e3, 1.5 * sr / 1e6));
     }
 
@@ -124,6 +135,7 @@ impl Channel {
         if s.symbol_rate() != self.s.symbol_rate() {
             self.restart(s.symbol_rate());
         }
+        self.s2.bb.set_wanted(s.isi);
         if s.record != self.s.record {
             self.recorded = 0;
             #[cfg(not(target_arch = "wasm32"))]
@@ -168,6 +180,14 @@ impl Channel {
             "errors": errors,
             "mer_db": mer.map(|m| (m * 10.0).round() / 10.0),
             "offset_hz": offset.map(|w| (w as f64 * self.s.symbol_rate() / std::f64::consts::TAU).round()),
+            "isi": self.s2.bb.isi,
+            "isis": self.s2.bb.isis,
+            "stream": match standard {
+                Some("DVB-S2") => self.s2.bb.kind,
+                Some(_) => Some("TS"),
+                None => None,
+            },
+            "pdus": self.s2.bb.pdu_count,
             "recording": self.s.record.is_some() && self.error.is_none(),
             "recorded_bytes": self.recorded,
             "error": self.error,
@@ -204,6 +224,12 @@ impl RxChannel for Channel {
             self.dvbs.push(&self.syms, &mut |p, _| pkts.push(*p));
         }
         pkts.iter().for_each(|p| self.packet(p));
+        let isi = self.s2.bb.isi;
+        for pdu in self.s2.bb.pdus.drain(..).take(GSE_EVENTS) {
+            let mut j = pdu.json();
+            j["isi"] = json!(isi);
+            out.events.push(event("datv_gse", j));
+        }
         if std::mem::take(&mut self.demux.changed) {
             let list: Vec<Value> = self.demux.services.values().map(|s| s.json()).collect();
             out.events.push(event("datv_services", json!({ "services": list })));

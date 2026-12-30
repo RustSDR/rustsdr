@@ -1750,7 +1750,7 @@ impl App {
         let st = &mut self.rig.dec;
         match kind {
             "dvbt_channel" | "dvbt_status" | "dvbt_services" => st.dvbt.on_event(kind, p),
-            "datv_status" | "datv_services" => st.datv.on_event(kind, p),
+            "datv_status" | "datv_services" | "datv_gse" => st.datv.on_event(kind, p),
             "dect_base" | "dect_occupancy" => st.dect.on_event(kind, p, now),
             "lora_heard" => st.lora = p,
             "vor" => st.vor = (now, p),
