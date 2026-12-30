@@ -536,3 +536,137 @@ fn polar_decodes_the_pbch_code() {
     let spec = BlockSpec { id: "p".into(), kind: "polar".into(), params: [("k".to_string(), json!(200))].into(), pos: [0.0; 2] };
     assert!(blocks::make(&spec, 48e3).err().unwrap().contains("no polar code"));
 }
+
+// The opened graphs on real recordings (testdata/golden.sh downloads them; `--ignored` runs them).
+
+/// A 16-bit mono WAV's rate and samples (±1), from the path in `var`.
+fn wav_audio(var: &str) -> (f64, Vec<f32>) {
+    let wav = std::fs::read(std::env::var(var).unwrap_or_else(|_| panic!("{var}"))).unwrap();
+    let rate = u32::from_le_bytes(wav[24..28].try_into().unwrap()) as f64;
+    let data = &wav[wav.windows(4).position(|w| w == b"data").unwrap() + 8..];
+    (rate, data.as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b) as f32 / 32768.0).collect())
+}
+
+/// `RUSTSDR_FLOW_MIN`, else 1.
+fn least() -> usize {
+    std::env::var("RUSTSDR_FLOW_MIN").map_or(1, |v| v.parse().unwrap())
+}
+
+/// Frames whose CRC checks that the APRS decoder's demodulator reads from audio at `rate`.
+fn afsk_frames(audio: &[f32], rate: f64) -> usize {
+    let mut d = sdr_ch_aprs::Afsk::new(rate);
+    audio.chunks(4096).map(|c| d.process(c).len()).sum()
+}
+
+/// handiko/gr-APRS's FM-demodulated audio (`RUSTSDR_APRS_WAV`), FM-modulated again at 48 kS/s
+/// with 3 kHz deviation at full scale. The opened APRS graph decodes at least `RUSTSDR_FLOW_MIN`
+/// packets and within 5 % of what the APRS decoder decodes from the same IQ. The NFM, AM and USB
+/// receiver graphs, each given the audio its way, play it at a sane level (RMS −30 to −3 dBFS,
+/// under 0.1 % of samples past full scale), and the APRS demodulator reads within 5 % as many
+/// frames from what they play as from the recording itself.
+/// `RUSTSDR_APRS_WAV=path cargo test -p sdr-ch-flow real_aprs_recording -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn real_aprs_recording_through_opened_graphs() {
+    let (wav_rate, audio) = wav_audio("RUSTSDR_APRS_WAV");
+    let rate = 48_000.0;
+    let audio = sdr_dsp::modulate::resample(&audio, wav_rate, rate);
+    let reference = afsk_frames(&audio, rate);
+    let fm_iq = fm(&audio.iter().map(|a| a * 3_000.0).collect::<Vec<_>>(), rate, 0, 0.0);
+    let native = payloads(&run_decoder("aprs", Value::Null, rate, &fm_iq), "aprs").len();
+    let ours = payloads(&run_graph(opened("APRS"), rate, &fm_iq), "aprs").len();
+    println!("APRS: graph {ours} packets, decoder {native}; {reference} frames in the recording's audio");
+    assert!(ours >= least() && ours * 20 >= native * 19, "graph {ours}, decoder {native}");
+
+    let am_iq: Vec<Complex32> = audio.iter().map(|a| Complex32::new(0.5 * (1.0 + 0.8 * a.clamp(-1.0, 1.0)), 0.0)).collect();
+    // The analytic signal: the audio's spectrum above the carrier only, as USB sends it.
+    let mut usb_iq = Vec::new();
+    sdr_dsp::filter::Hilbert::new(255).process(&audio, &mut usb_iq);
+    for (name, iq) in [("NFM", fm_iq), ("AM", am_iq), ("SSB", usb_iq)] {
+        let played = run_graph(opened(name), rate, &iq).audio;
+        let rms = (played.iter().map(|a| a * a).sum::<f32>() / played.len() as f32).sqrt();
+        let over = played.iter().filter(|a| a.abs() > 1.0).count() as f64 / played.len() as f64;
+        let frames = afsk_frames(&played, AUDIO_RATE);
+        println!("{name}: RMS {:.1} dBFS, {:.3} % past full scale, {frames} frames of {reference}", 20.0 * rms.log10(), over * 100.0);
+        assert!((-30.0..=-3.0).contains(&(20.0 * rms.log10())) && over < 1e-3, "{name}: RMS {rms}, {over} past full scale");
+        assert!(frames * 20 >= reference * 19, "{name}: {frames} frames of {reference}");
+    }
+}
+
+/// jopohl/urh's `ook_overshoot.complex16s` (`RUSTSDR_ISM_IQ`, i8 pairs at 1 MS/s): the opened ISM
+/// front end, its pulse level slider at half the bursts' peak (the capture's noise sits near 0.2,
+/// above the slider's default), finds `RUSTSDR_ISM_EXPECT`, and nothing the ISM decoder does not
+/// find (the decoder also reads a Bosch 7FFF, which no reference confirms; the graph does not).
+/// `RUSTSDR_ISM_IQ=path cargo test -p sdr-ch-flow real_ism_recording -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn real_ism_recording_through_opened_graph() {
+    let raw = std::fs::read(std::env::var("RUSTSDR_ISM_IQ").expect("RUSTSDR_ISM_IQ")).unwrap();
+    let rate = 1e6;
+    let mut iq: Vec<Complex32> = raw.as_chunks::<2>().0.iter().map(|c| Complex32::new(c[0] as i8 as f32, c[1] as i8 as f32) / 128.0).collect();
+    iq.extend(vec![Complex32::default(); rate as usize]);
+    let keys = ["protocol", "id"];
+    let native = fields(&payloads(&run_decoder("ism", Value::Null, rate, &iq), "ism"), &keys);
+    let mut g = opened("ISM");
+    g.variables[0].value = json!(0.7);
+    let ours = payloads(&run_graph(g, rate, &iq), "ism");
+    println!("ISM: graph {:?}, decoder {native:?}", fields(&ours, &keys));
+    assert!(!ours.is_empty() && fields(&ours, &keys).iter().all(|d| native.contains(d)));
+    if let Ok(want) = std::env::var("RUSTSDR_ISM_EXPECT") {
+        assert!(ours.iter().any(|p| p.to_string().contains(&want)), "no device with {want}");
+    }
+}
+
+/// antirez/dump1090's `modes1.bin` (`RUSTSDR_MODES1_BIN`, u8 pairs at 2 MS/s): the opened ADS-B
+/// graph reads at least `RUSTSDR_FLOW_MIN` messages, within 5 % of the decoder's on the same IQ,
+/// and its one aircraft is 4D2023 (AMC421).
+/// `RUSTSDR_MODES1_BIN=path cargo test -p sdr-ch-flow real_adsb_recording -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn real_adsb_recording_through_opened_graph() {
+    let raw = std::fs::read(std::env::var("RUSTSDR_MODES1_BIN").expect("RUSTSDR_MODES1_BIN")).unwrap();
+    let rate = 2e6;
+    let mut iq: Vec<Complex32> = raw.as_chunks::<2>().0.iter().map(|&[i, q]| Complex32::new(i as f32 - 127.5, q as f32 - 127.5) / 128.0).collect();
+    iq.extend(vec![Complex32::default(); 600_000]);
+    // The decoder's running count of messages whose CRC checks.
+    let messages = |out: &ChannelOutput| payloads(out, "adsb").last().map_or(0, |p| p["messages"].as_u64().unwrap());
+    let native = messages(&run_decoder("adsb", Value::Null, rate, &iq));
+    let out = run_graph(opened("ADS-B"), rate, &iq);
+    let ours = messages(&out);
+    println!("ADS-B: graph {ours} messages, decoder {native}");
+    assert!(ours >= least() as u64 && ours * 20 >= native * 19, "graph {ours}, decoder {native}");
+    let planes: std::collections::BTreeSet<(String, String)> = payloads(&out, "aircraft").iter().map(|p| (p["icao"].to_string(), p["callsign"].to_string())).collect();
+    assert!(planes.contains(&("\"4D2023\"".into(), "\"AMC421\"".into())) && planes.iter().all(|p| p.0 == "\"4D2023\""), "{planes:?}");
+}
+
+/// martinber/noaa-apt's FM-demodulated pass (`RUSTSDR_APT_WAV`, 11025 Hz), resampled to 50 kS/s and
+/// FM-modulated again with 17 kHz deviation at full scale: the opened APT graph gives at least
+/// `RUSTSDR_FLOW_MIN` locked lines, within 1 % of the APT decoder's on the same IQ.
+/// `RUSTSDR_APT_WAV=path cargo test -p sdr-ch-flow real_apt_recording -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn real_apt_recording_through_opened_graph() {
+    let (wav_rate, audio) = wav_audio("RUSTSDR_APT_WAV");
+    let rate = 50_000.0;
+    init();
+    let mut graph = FlowPlugin.create(serde_json::to_value(opened("NOAA APT")).unwrap(), rate).unwrap();
+    let mut apt = sdr_ch_wxsat::Apt::new(rate);
+    let (mut up, mut ph) = (sdr_dsp::Resampler::new(wav_rate, rate), 0f64);
+    let (mut out, mut lines, mut a, mut iq) = (ChannelOutput::default(), Vec::new(), Vec::new(), Vec::new());
+    // A block at a time: the whole pass at 50 kS/s would take a third of a gigabyte.
+    for c in audio.chunks(8192) {
+        a.clear();
+        up.process(c, &mut a);
+        iq.clear();
+        iq.extend(a.iter().map(|&x| {
+            ph = (ph + std::f64::consts::TAU * 17_000.0 * x.clamp(-1.0, 1.0) as f64 / rate) % std::f64::consts::TAU;
+            Complex32::from_polar(0.5, ph as f32)
+        }));
+        graph.process(&iq, &mut out);
+        apt.process(&iq, &mut lines);
+        out.events.retain(|e| e.kind == "wxsat_line");
+    }
+    let (ours, native) = (out.events.len(), lines.iter().filter(|l| l.locked).count());
+    println!("APT: graph {ours} locked lines, decoder {native} of {}", lines.len());
+    assert!(ours >= least() && ours * 100 >= native * 99, "graph {ours}, decoder {native}");
+}

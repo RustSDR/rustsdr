@@ -22,6 +22,7 @@ never committed (`.gitignore`); the first run downloads about 80 MB.
 | Meteor LRPT | `lrpt/meteor-m2-4.cu8`, 2.4 s of Meteor-M N2-4 at 72k OQPSK, RTL-SDR IQ at 1.024 MS/s, 150 kHz below the signal | RodeanAzari/ccsds-meteor-lrpt-receiver `data/samples/` (MIT) | all 20 frames SatDump decodes from it (11 when added) |
 | NOAA APT | `apt/test_11025hz.wav`, an 822 s pass as FM-demodulated audio | martinber/noaa-apt `test/` (GPL-3.0) | at least 1504 of 1626 lines locked (when added; no published reference) |
 | APRS | `aprs/aprs.wav` and `aprs/aprs_random.wav`, FM-demodulated audio at 24 kHz | handiko/gr-APRS `WAV/` (GPL-3.0) | at least 82 and 69 frames whose CRC checks (when added; no published count) |
+| Flowgraph: the decoders opened as graphs | the APRS, ISM OOK, ADS-B and NOAA APT recordings above; the audio ones FM-modulated again (APRS at 48 kS/s, 3 kHz deviation; APT at 50 kS/s, 17 kHz) | as above | APRS: within 5 % of the APRS decoder on the same IQ (82 and 69 packets, all of them); ISM OOK front end, its pulse level at 0.7: PT2262 `01FF1FF10100` and nothing the decoder does not find; ADS-B: within 5 % of the decoder's messages (320 of 320), its one aircraft 4D2023 AMC421; APT: within 1 % of the decoder's locked lines (1520, the decoder 1497); the NFM, AM and USB receivers, given the APRS audio each its way: RMS −30 to −3 dBFS, nothing clipped, and the APRS demodulator reads within 5 % as many frames from what they play as from the recording (all 82 and 69) |
 
 Openly licensed recordings for more decoders, still to wire up:
 
@@ -43,6 +44,10 @@ Known gaps on wired recordings:
   run on xng's two second-generation bursts (`sgb_*.cs8`, with dec406's published messages) yet.
 - ISM: URH reads 18 FSK messages in `two_participants.complex16s`; our front end finds no burst in
   it (read as 1 MS/s).
+- Flowgraph: POCSAG 1200, RTTY 45.45 Bd, FFSK 1200 (MDC1200, FleetSync) and AIS channel A have no
+  openly licensed recording yet, so their opened graphs are tested on synthetic signals only. The
+  ISM front end is not run on `steckdose_anlernen.complex`: that capture is FSK, and the opened
+  graph is the OOK front end.
 
 No openly licensed AIS or RDS recording was found; radiolab81/AIS_Decoder's recordings have no
 licence and PySDR's are non-commercial, so those stay local-only tests.

@@ -125,3 +125,10 @@ RUSTSDR_ISM_IQ="$here/ism/ook_overshoot.complex16s" RUSTSDR_ISM_EXPECT='"id":"01
 RUSTSDR_APT_WAV="$here/apt/test_11025hz.wav" RUSTSDR_APT_MIN=1504 cargo test --release -q -p sdr-ch-wxsat real_apt_recording -- --ignored
 RUSTSDR_APRS_WAV="$here/aprs/aprs.wav" RUSTSDR_APRS_MIN=82 cargo test --release -q -p sdr-ch-aprs real_aprs_recording -- --ignored
 RUSTSDR_APRS_WAV="$here/aprs/aprs_random.wav" RUSTSDR_APRS_MIN=69 cargo test --release -q -p sdr-ch-aprs real_aprs_recording -- --ignored
+# The decoders opened as flowgraphs on the same recordings: as many as the plain decoder on the same
+# IQ (APRS, ADS-B, APT), the PT2262 code (ISM), and the receivers' audio read back by the APRS demodulator.
+RUSTSDR_APRS_WAV="$here/aprs/aprs.wav" RUSTSDR_FLOW_MIN=82 cargo test --release -q -p sdr-ch-flow real_aprs_recording -- --ignored
+RUSTSDR_APRS_WAV="$here/aprs/aprs_random.wav" RUSTSDR_FLOW_MIN=69 cargo test --release -q -p sdr-ch-flow real_aprs_recording -- --ignored
+RUSTSDR_ISM_IQ="$here/ism/ook_overshoot.complex16s" RUSTSDR_ISM_EXPECT='"id":"01FF1FF10100","protocol":"pt2262"' cargo test --release -q -p sdr-ch-flow real_ism_recording -- --ignored
+RUSTSDR_MODES1_BIN="$here/adsb/modes1.bin" RUSTSDR_FLOW_MIN=320 cargo test --release -q -p sdr-ch-flow real_adsb_recording -- --ignored
+RUSTSDR_APT_WAV="$here/apt/test_11025hz.wav" RUSTSDR_FLOW_MIN=1520 cargo test --release -q -p sdr-ch-flow real_apt_recording -- --ignored

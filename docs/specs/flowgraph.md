@@ -48,6 +48,8 @@ receiver's IQ. Receive-only.
   `opened_pocsag_decodes_as_the_decoder`, `opened_rtty_decodes_as_the_decoder`,
   `opened_ais_decodes_as_the_decoder`, `opened_adsb_decodes_as_the_decoder`,
   `opened_apt_decodes_as_the_decoder`, `opened_graphs_check_and_name_real_decoders`,
+  `real_aprs_recording_through_opened_graphs`, `real_ism_recording_through_opened_graph`,
+  `real_adsb_recording_through_opened_graph`, `real_apt_recording_through_opened_graph` (golden),
   `protocol_blocks_decode_their_input`, `file_sinks_write_raw_and_wav`,
   `time_probe_triggers_on_level_edge_and_tag`, `trellis_decoders_on_the_7_5_code`,
   `ldpc_corrects_a_wrong_bit`, `polar_decodes_the_pbch_code`,
@@ -349,6 +351,13 @@ APRS decoder now runs on the same code, so the AFSK1200 example decodes exactly 
   decoder decodes from the same synthetic signal: the same APRS packet, ISM device, pages, AIS
   message (its NMEA too) and aircraft, the RTTY text, as many APT lines within one, and the same
   1 kHz tone from the receivers.
+- **On real recordings** (`testdata/golden.sh`, `real_*_through_opened_graph(s)`, ignored without
+  the files): APRS gives as many packets as the APRS decoder on the same IQ (82 and 69, all of
+  them); the ISM OOK front end reads the PT2262 code of URH's capture with its pulse level at 0.7;
+  ADS-B reads as many messages as the decoder (320) with its one aircraft; APT locks 1520 lines
+  where the decoder locks 1497; the NFM, AM and USB receivers play the APRS audio at a sane level,
+  clean enough for the APRS demodulator to read every frame back. POCSAG, RTTY, FFSK and AIS have
+  no openly licensed recording yet (`testdata/README.md`).
 - **Deviations:** the opened graphs use one zero-crossing clock where AIS runs six bit-clock
   phases, a fixed threshold where the ISM front end tracks the noise floor and the burst's peak,
   and no DC removal after AIS's FM; they are for seeing and changing each step, the decoders stay
