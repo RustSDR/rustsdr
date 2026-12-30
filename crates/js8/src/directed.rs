@@ -406,6 +406,32 @@ pub fn expand(text: &str, call: &str, grid: &str, st: &Station, ctx: &Context) -
 
 // ---------------------------------------------------------------- inbox (7.1)
 
+/// ` MSG ID n`, and ` +k` when k more messages wait after it (JS8Call's waiting count); empty for none.
+fn msg_id_of(ids: &[u64]) -> String {
+    match ids {
+        [] => String::new(),
+        [n] => format!(" MSG ID {n}"),
+        [n, more @ ..] => format!(" MSG ID {n} +{}", more.len()),
+    }
+}
+
+/// `MSG ID n` or `MSG ID n +k` (as [`msg_id_of`] writes it, without the space): (n, k).
+fn waiting_id(text: &str) -> Option<(u64, u64)> {
+    let mut w = text.trim().strip_prefix("MSG ID ")?.split_whitespace();
+    let n = w.next()?.parse().ok()?;
+    let more = match w.next() {
+        None => 0,
+        Some(k) => k.strip_prefix('+')?.parse().ok()?,
+    };
+    w.next().is_none().then_some((n, more))
+}
+
+/// "X holds message n for you", with how many more it holds.
+fn holds(from: &str, n: u64, more: u64) -> String {
+    let more = if more > 0 { format!(" (and {more} more)") } else { String::new() };
+    format!("{from} holds message {n} for you{more}")
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EntryKind {
     #[default]
@@ -525,6 +551,9 @@ pub struct Inbox {
     /// All-call senders answered, and when (gate 5).
     #[serde(skip)]
     answered: Vec<(String, f64)>,
+    /// Held messages whose recipient was offered a `RETRIEVE MSG`, and when (once per 8 h each).
+    #[serde(skip)]
+    notified: Vec<(u64, f64)>,
     /// Newest first.
     #[serde(skip)]
     pub previews: Vec<Preview>,
@@ -556,10 +585,15 @@ impl Inbox {
         if !missing {
             self.file(r, &me, st);
         }
-        if let Some(p) = self.preview(r, &me, &my_grid.trim().to_uppercase(), st, ctx) {
+        let preview = self.preview(r, &me, &my_grid.trim().to_uppercase(), st, ctx);
+        let answered = preview.as_ref().is_some_and(|p| matches!(p.outcome, Outcome::Reply(_)));
+        if let Some(p) = preview {
             self.previews.insert(0, p);
-            self.previews.truncate(50);
         }
+        if !missing && !answered && let Some(p) = self.retrieve_notice(r, ctx) {
+            self.previews.insert(0, p);
+        }
+        self.previews.truncate(50);
         before != (self.entries.len(), self.held.len(), self.entries.iter().map(|e| e.count).sum::<u32>())
     }
 
@@ -600,8 +634,12 @@ impl Inbox {
         let reply_to = if r.path.is_empty() { &r.from } else { &r.path };
         match r.cmd.as_str() {
             " MSG" if mine => {
-                let orig = r
-                    .text
+                // A fetched message may end in the holder's next one: `… FROM K2DEF NEXT MSG ID 4 +1`.
+                let (text, next) = match r.text.rsplit_once(" NEXT ") {
+                    Some((body, tail)) if waiting_id(tail).is_some() => (body, waiting_id(tail)),
+                    _ => (r.text.as_str(), None),
+                };
+                let orig = text
                     .rsplit_once(" FROM ")
                     .map(|(_, c)| c)
                     .filter(|c| is_relay_call(c));
@@ -615,7 +653,11 @@ impl Inbox {
                             w.closed = true;
                         }
                         let note = [sent_to, format!("originally from {o}")].join(" ").trim().to_string();
-                        self.add(r, EntryKind::Delivered, &r.text, note, suggest);
+                        self.add(r, EntryKind::Delivered, text, note, suggest);
+                        if let Some((n, more)) = next {
+                            let w = Record { cmd: " YES".into(), text: format!("MSG ID {n}"), ..r.clone() };
+                            self.add(&w, EntryKind::Waiting, &w.text, holds(&r.from, n, more), format!("{} QUERY MSG {n}", r.from));
+                        }
                     }
                     None => self.add(r, EntryKind::Message, &r.text, sent_to, suggest),
                 }
@@ -668,8 +710,16 @@ impl Inbox {
                 }
             }
             " YES" | " HEARTBEAT SNR" if mine => {
-                if let Some(n) = r.text.strip_prefix("MSG ID ").and_then(|n| n.trim().parse::<u64>().ok()) {
-                    let note = [format!("{} holds message {n} for you", r.from), sent_to].join(" · ");
+                if let Some((n, more)) = waiting_id(&r.text) {
+                    let note = [holds(&r.from, n, more), sent_to].join(" · ");
+                    let note = note.trim_end_matches(" · ").to_string();
+                    self.add(r, EntryKind::Waiting, &r.text, note, format!("{} QUERY MSG {n}", r.from));
+                }
+            }
+            // JS8Call's push: a station that holds a message for the user says so when it hears them.
+            " " if mine => {
+                if let Some(n) = r.text.strip_prefix("RETRIEVE MSG ").and_then(|n| n.trim().parse::<u64>().ok()) {
+                    let note = [holds(&r.from, n, 0), sent_to].join(" · ");
                     let note = note.trim_end_matches(" · ").to_string();
                     self.add(r, EntryKind::Waiting, &r.text, note, format!("{} QUERY MSG {n}", r.from));
                 }
@@ -682,17 +732,44 @@ impl Inbox {
         }
     }
 
-    /// The next stored message for `x` (5.2), personal messages only.
+    /// The stored messages for `x` (5.2), oldest first: those for its own callsign, else its base
+    /// call's. Personal messages only.
     // shortcut: no group fallback (group messages held for anyone, 48 h, per-callsign delivery); add it if group storage is asked for.
-    fn next_id(&self, x: &str) -> Option<u64> {
+    fn waiting_for(&self, x: &str) -> Vec<u64> {
         let find = |x: &str| {
-            self.held
+            let mut ids: Vec<u64> = self
+                .held
                 .iter()
                 .filter(|h| !h.delivered && !h.text.trim().is_empty() && base_call(&h.to).eq_ignore_ascii_case(x))
                 .map(|h| h.id)
-                .min()
+                .collect();
+            ids.sort_unstable();
+            ids
         };
-        find(x).or_else(|| find(&base_call(x)))
+        let ids = find(x);
+        if ids.is_empty() { find(&base_call(x)) } else { ids }
+    }
+
+    /// JS8Call's push of a held message: hearing its recipient, offer `X RETRIEVE MSG n` (shown as a
+    /// reply to send, never sent by itself), at most once per message per 8 h, and not during a QSO
+    /// or while a message is arriving.
+    fn retrieve_notice(&mut self, r: &Record, ctx: &Context) -> Option<Preview> {
+        if ctx.selected.is_some() || ctx.receiving_any {
+            return None;
+        }
+        let ids = self.waiting_for(&r.from);
+        let n = *ids.iter().find(|n| !self.notified.iter().any(|(id, t)| id == *n && r.utc - t < 8.0 * 3600.0))?;
+        self.notified.retain(|(id, _)| *id != n);
+        self.notified.push((n, r.utc));
+        Some(Preview {
+            request: format!("{} heard: message {n} waits for them", r.from),
+            utc: r.utc,
+            submode: r.submode,
+            outcome: Outcome::Reply(format!("{} RETRIEVE MSG {n}", r.from)),
+            hb: false,
+            approximate: false,
+            at: r.end_utc + r.submode.period_s() as f64,
+        })
     }
 
     /// The reply preview for one record (7.2); `None` when the record is not for the user.
@@ -849,17 +926,19 @@ impl Inbox {
                     Some(h) => {
                         let to = base_call(&h.to);
                         if h.to.starts_with('@') || to == requester || to == base_call(requester) {
-                            Ok(Outcome::Reply(format!("{req} MSG {} FROM {}", h.text, h.from)))
+                            let others: Vec<u64> = self.waiting_for(requester).into_iter().filter(|n| *n != h.id).collect();
+                            let next = if others.is_empty() { String::new() } else { format!(" NEXT{}", msg_id_of(&others)) };
+                            Ok(Outcome::Reply(format!("{req} MSG {} FROM {}{next}", h.text, h.from)))
                         } else {
                             Err(format!("message {} is not for {requester}", h.id))
                         }
                     }
                 }
             }
-            " QUERY MSGS" => match self.next_id(requester) {
-                Some(n) => Ok(Outcome::Reply(format!("{req} YES MSG ID {n}"))),
-                None if all => Err(format!("nothing held for {requester}")),
-                None => Ok(Outcome::Reply(format!("{req} NO"))),
+            " QUERY MSGS" => match self.waiting_for(requester) {
+                ids if !ids.is_empty() => Ok(Outcome::Reply(format!("{req} YES{}", msg_id_of(&ids)))),
+                _ if all => Err(format!("nothing held for {requester}")),
+                _ => Ok(Outcome::Reply(format!("{req} NO"))),
             },
             " QUERY CALL" => {
                 let c = r
@@ -874,11 +953,11 @@ impl Inbox {
                 }
             }
             " HEARTBEAT" => {
-                if r.submode == Submode::Turbo {
-                    Err("Turbo sends no heartbeat acknowledgements".into())
+                // JS8Call heartbeats (and acknowledges them) only at Slow, Normal and Fast.
+                if matches!(r.submode, Submode::Turbo | Submode::Ultra) {
+                    Err(format!("{} sends no heartbeat acknowledgements", r.submode.name()))
                 } else {
-                    let id = self.next_id(&r.from).map_or(String::new(), |n| format!(" MSG ID {n}"));
-                    Ok(Outcome::Reply(format!("{} HEARTBEAT SNR {snr}{id}", r.from)))
+                    Ok(Outcome::Reply(format!("{} HEARTBEAT SNR {snr}{}", r.from, msg_id_of(&self.waiting_for(&r.from)))))
                 }
             }
             _ => Err(NOTHING.into()),
@@ -920,7 +999,8 @@ mod tests {
 
     fn reply(inbox: &mut Inbox, r: &Record) -> Option<Outcome> {
         inbox.take(r, ME, GRID);
-        inbox.previews.first().filter(|p| p.utc == r.utc && p.request == r.display()).map(|p| p.outcome.clone())
+        // The record's own preview (a RETRIEVE MSG notice may stand in front of it).
+        inbox.previews.iter().take(2).find(|p| p.utc == r.utc && p.request == r.display()).map(|p| p.outcome.clone())
     }
 
     fn says(s: &str) -> Option<Outcome> {
@@ -1082,6 +1162,76 @@ mod tests {
         let d = &inbox.entries[2];
         assert_eq!((d.kind, d.note.as_str()), (EntryKind::Delivered, "originally from K2DEF"));
         assert!(inbox.entries[1].closed, "the Waiting entry is closed");
+    }
+
+    /// JS8Call-improved's waiting counts (`MSG ID n +k`, `NEXT MSG ID`), its heartbeat speeds and
+    /// its `RETRIEVE MSG` push, both as the holder and as the recipient.
+    #[test]
+    fn waiting_counts_and_retrieve_msg() {
+        assert_eq!((msg_id_of(&[]), msg_id_of(&[4]), msg_id_of(&[4, 6, 9])), (String::new(), " MSG ID 4".into(), " MSG ID 4 +2".into()));
+        assert_eq!((waiting_id("MSG ID 42"), waiting_id("MSG ID 4 +2"), waiting_id("MSG ID 4 2"), waiting_id("MSG ID")), (Some((42, 0)), Some((4, 2)), None, None));
+
+        // The holder: three messages for W9XYZ.
+        let mut inbox = Inbox::default();
+        for (id, text) in [(1, "ONE"), (2, "TWO"), (3, "THREE")] {
+            inbox.held.push(Held { id, to: "W9XYZ".into(), from: "K2DEF".into(), text: text.into(), ..Default::default() });
+        }
+        inbox.last_id = 3;
+        let at = |utc: f64| Record { from: "W9XYZ".into(), snr: -12, utc, end_utc: utc, submode: Submode::Normal, ..Default::default() };
+        let hb = Record { to: "@HB".into(), cmd: " HEARTBEAT".into(), ..at(1_000.0) };
+        assert_eq!(reply(&mut inbox, &hb), says("W9XYZ HEARTBEAT SNR -12 MSG ID 1 +2"));
+        let q = Record { to: ME.into(), cmd: " QUERY MSGS".into(), ..at(2_000.0) };
+        assert_eq!(reply(&mut inbox, &q), says("W9XYZ YES MSG ID 1 +2"));
+        let fetch = Record { to: ME.into(), cmd: " QUERY".into(), text: "MSG 1".into(), ..at(3_000.0) };
+        assert_eq!(reply(&mut inbox, &fetch), says("W9XYZ MSG ONE FROM K2DEF NEXT MSG ID 2 +1"));
+        inbox.held[0].delivered = true;
+        inbox.held[1].delivered = true;
+        let fetch = Record { text: "MSG 3".into(), ..fetch };
+        assert_eq!(reply(&mut inbox, &fetch), says("W9XYZ MSG THREE FROM K2DEF"), "the last one has no NEXT");
+        // Ultra and Turbo send no heartbeat acknowledgements.
+        for mode in [Submode::Turbo, Submode::Ultra] {
+            let hb = Record { submode: mode, utc: 4_000.0 + mode.period_s() as f64, ..hb.clone() };
+            assert!(matches!(reply(&mut inbox, &hb), Some(Outcome::NoReply(_))), "{mode:?}");
+        }
+
+        // Every new text goes out and comes back as the same record.
+        for text in ["W9XYZ HEARTBEAT SNR -12 MSG ID 1 +2", "W9XYZ YES MSG ID 1 +2", "W9XYZ MSG ONE FROM K2DEF NEXT MSG ID 2 +1", "W9XYZ RETRIEVE MSG 3"] {
+            let frames: Vec<(String, u8)> = frames_of(text);
+            let v: Vec<(&str, u8)> = frames.iter().map(|(t, i)| (t.as_str(), *i)).collect();
+            let r = one(&v, -9);
+            assert_eq!(format!("{} {}{} {}", r.to, r.cmd.trim(), if r.extra.is_empty() { String::new() } else { format!(" {}", r.extra) }, r.text).replace("  ", " ").trim(), text, "{r:?}");
+        }
+
+        // The holder's push: hearing W9XYZ offers the oldest waiting message, once per 8 h, never in a QSO.
+        let cq = Record { to: "@ALLCALL".into(), cmd: " CQ".into(), ..at(10_000.0) };
+        let mut held = Inbox { held: vec![Held { id: 3, to: "W9XYZ".into(), from: "K2DEF".into(), text: "THREE".into(), ..Default::default() }], ..Default::default() };
+        let in_qso = Context { selected: Some("N0ABC".into()), ..Default::default() };
+        held.take_with(&cq, ME, GRID, &Station::default(), &in_qso);
+        assert!(held.previews.is_empty(), "not during a QSO");
+        held.take(&cq, ME, GRID);
+        assert_eq!((held.previews[0].outcome.clone(), held.previews[0].request.as_str()), (Outcome::Reply("W9XYZ RETRIEVE MSG 3".into()), "W9XYZ heard: message 3 waits for them"));
+        let later = Record { utc: 10_000.0 + 3_600.0, ..cq.clone() };
+        held.take(&later, ME, GRID);
+        assert_eq!(held.previews.len(), 1, "once per 8 h");
+        let next_day = Record { utc: 10_000.0 + 9.0 * 3_600.0, ..cq };
+        held.take(&next_day, ME, GRID);
+        assert_eq!(held.previews.len(), 2);
+
+        // The recipient: counts, the next message and the push become Waiting entries to fetch.
+        let mut mine = Inbox::default();
+        let ack = Record { from: "W9XYZ".into(), to: ME.into(), cmd: " HEARTBEAT SNR".into(), extra: "-12".into(), text: "MSG ID 4 +2".into(), utc: 1_000.0, ..Default::default() };
+        mine.take(&ack, ME, GRID);
+        assert_eq!((mine.entries[0].note.as_str(), mine.entries[0].suggest.as_str()), ("W9XYZ holds message 4 for you (and 2 more)", "W9XYZ QUERY MSG 4"));
+        let got = Record { from: "W9XYZ".into(), to: ME.into(), cmd: " MSG".into(), text: "SEE YOU FROM K2DEF NEXT MSG ID 5 +1".into(), utc: 2_000.0, ..Default::default() };
+        mine.take(&got, ME, GRID);
+        assert!(mine.entries[0].closed);
+        let (d, w) = (&mine.entries[1], &mine.entries[2]);
+        assert_eq!((d.kind, d.text.as_str(), d.note.as_str()), (EntryKind::Delivered, "SEE YOU FROM K2DEF", "originally from K2DEF"));
+        assert_eq!((w.kind, w.note.as_str(), w.suggest.as_str()), (EntryKind::Waiting, "W9XYZ holds message 5 for you (and 1 more)", "W9XYZ QUERY MSG 5"));
+        let push = Record { from: "W9XYZ".into(), to: ME.into(), cmd: " ".into(), text: "RETRIEVE MSG 6".into(), utc: 3_000.0, ..Default::default() };
+        mine.take(&push, ME, GRID);
+        let w = mine.entries.last().unwrap();
+        assert_eq!((w.kind, w.note.as_str(), w.suggest.as_str()), (EntryKind::Waiting, "W9XYZ holds message 6 for you", "W9XYZ QUERY MSG 6"));
     }
 
     #[test]

@@ -245,9 +245,10 @@ For group G and callsign X, the next group message is the lowest-ID `STORE` reco
 | Step | On air (typed by) | Answered by the holding station (if it auto-replies, 6.2) |
 |---|---|---|
 | Deposit | `ORIG: HOLDER MSG TO: DEST TEXT` | `ORIG ACK`. If relayed, `PATH ACK`, where PATH comes from the trailers in TEXT. |
-| Ask | `DEST: HOLDER QUERY MSGS` | `DEST YES MSG ID N`, or `DEST NO` if none. Sent to `@ALLCALL`: only `YES` replies; stations with nothing stay silent. Sent to a joined group G: if no personal message, look for a group message for G. |
-| Heartbeat | `DEST: @HB HEARTBEAT GRID` | `DEST HEARTBEAT SNR ±NN MSG ID N` (the `MSG ID N` part only if a message waits; 6.3) |
-| Fetch | `DEST: HOLDER QUERY MSG N` | `DEST MSG TEXT FROM ORIGFROM`. Answered only if record N exists, has non-empty text, and its `TO` equals the requester or `BASE(requester)`, or `TO` is a group (starts with `@`). The record is marked `DELIVERED` once the reply is actually queued and sent (personal), or the requester is added to the group record's delivered list (group). Record N may be of any type. |
+| Ask | `DEST: HOLDER QUERY MSGS` | `DEST YES MSG ID N`, or `DEST NO` if none. With more than one waiting, `DEST YES MSG ID N +K`: K more after N (JS8Call-improved's waiting count). Sent to `@ALLCALL`: only `YES` replies; stations with nothing stay silent. Sent to a joined group G: if no personal message, look for a group message for G. |
+| Heartbeat | `DEST: @HB HEARTBEAT GRID` | `DEST HEARTBEAT SNR ±NN MSG ID N` (the `MSG ID N` part only if a message waits, `+K` when K more wait; 6.3) |
+| Push | the holder hears DEST | `DEST RETRIEVE MSG N` (free text): JS8Call-improved sends it every 15 min for a recipient heard in the last 15 min, once per message per 8 h, not while a callsign is selected or a message is arriving. RustSDR offers it as a reply to send when it hears DEST, under the same limits. DEST files it as Waiting. |
+| Fetch | `DEST: HOLDER QUERY MSG N` | `DEST MSG TEXT FROM ORIGFROM`, followed by `NEXT MSG ID M` (and `+K`) when more wait for DEST. Answered only if record N exists, has non-empty text, and its `TO` equals the requester or `BASE(requester)`, or `TO` is a group (starts with `@`). The record is marked `DELIVERED` once the reply is actually queued and sent (personal), or the requester is added to the group record's delivered list (group). Record N may be of any type. |
 | Receipt | `HOLDER: DEST MSG TEXT FROM ORIGFROM` | DEST files it as `UNREAD` (FROM = HOLDER) and replies `HOLDER ACK`. |
 
 For a request that arrived over a relay path, "requester" is the **last** callsign of the path (the originator), and the reply is addressed to the path: `PATH YES MSG ID N`, `PATH MSG TEXT FROM ORIGFROM`.
@@ -297,10 +298,10 @@ Defaults (JS8Call, for the preview's settings): auto-reply on at start-up = on, 
 | `·MSG·TO:` † | relaying on | file `STORE`; reply `FROM ACK`, or `PATH ACK` if the text carried trailers |
 | `·AGN?` ‡ | the user transmitted before | the full text of the last transmission, right-trimmed. **RustSDR cannot know this**: preview shows "would repeat your last transmission". |
 | `·MSG` † | – | file `UNREAD`; reply `FROM ACK`, or `PATH ACK` if the path has more than one callsign |
-| `·QUERY` † | text is `MSG N` and 5.3 conditions hold | `REQ MSG TEXT FROM ORIGFROM` |
-| `·QUERY·MSGS` | auto-reply on | `REQ YES MSG ID N` (5.2; group fallback), else `REQ NO` (not for all-call) |
+| `·QUERY` † | text is `MSG N` and 5.3 conditions hold | `REQ MSG TEXT FROM ORIGFROM[ NEXT MSG ID M[ +K]]` |
+| `·QUERY·MSGS` | auto-reply on | `REQ YES MSG ID N[ +K]` (5.2; group fallback), else `REQ NO` (not for all-call) |
 | `·QUERY·CALL` | auto-reply on; the first callsign in text was heard (exact or base match) within aging | `REQ YES SNR (AGE)`, with SNR and age of the **last time that station was heard** (3.2). Not heard: no reply. |
-| `·HEARTBEAT` | 6.3 | `FROM HEARTBEAT SNR SNR[ MSG ID N]` |
+| `·HEARTBEAT` | 6.3 | `FROM HEARTBEAT SNR SNR[ MSG ID N[ +K]]` |
 | `·ACK`, `·NACK`, `·CMD`, `·HEARTBEAT·SNR`, `·CQ`, all others | – | none |
 
 Every reply text is upper-cased before it is sent (the send box upper-cases). The preview must show the upper-cased text.
@@ -309,13 +310,13 @@ Every reply text is upper-cased before it is sent (the send box upper-cases). Th
 
 Sent for a `·HEARTBEAT` record only if all of these hold. Gates 1–6 of 6.1 apply; gates 9–13 do not, except confirmation.
 
-- the current submode can send heartbeats (Normal, Fast, Slow; **not** Turbo);
+- the current submode can send heartbeats (Normal, Fast, Slow; **not** Turbo or Ultra);
 - heartbeat mode, auto-reply and heartbeat acknowledgements are all switched on;
-- no reassembly buffer is open at all (any offset);
+- no reassembly buffer is open at all (any offset). This is JS8Call's "intelligent" HB ACK: no acknowledgement while message traffic is in the passband;
 - if "pause heartbeats during QSO" is on (default), no callsign is selected in the UI;
 - the sender (or its base) is not on the heartbeat block list.
 
-Text: `FROM HEARTBEAT SNR SNR`, followed by `·MSG ID N` if 5.2 finds a message for FROM (or, for a joined-group heartbeat, a group message). Then trimmed. Example: `W9XYZ HEARTBEAT SNR -12`, or `W9XYZ HEARTBEAT SNR -12 MSG ID 1`. After queueing, the station is remembered for gate 5 (15 min). On air this is a directed frame with code 29 and number −12, plus data `MSG ID 1` (no checksum).
+Text: `FROM HEARTBEAT SNR SNR`, followed by `·MSG ID N` if 5.2 finds a message for FROM (or, for a joined-group heartbeat, a group message), and `·+K` when K more wait. Then trimmed. Example: `W9XYZ HEARTBEAT SNR -12`, or `W9XYZ HEARTBEAT SNR -12 MSG ID 1`. After queueing, the station is remembered for gate 5 (15 min). On air this is a directed frame with code 29 and number −12, plus data `MSG ID 1` (no checksum).
 
 ### 6.4 Macros in INFO / STATUS
 
@@ -353,8 +354,8 @@ Entries are created from records (section 2), one per event:
 |---|---|---|
 | **Message** | `·MSG` to me / a joined group (direct), **or** a relay final hop to me whose command is `·MSG` (4.3 step 3) | from (path shown per 4.4), to, UTC, dial+offset, SNR, text |
 | **Relayed text** | relay final hop to me, not a command, not starting with `ACK` (JS8Call shows these but does not file them) | as Message, labelled "relayed" |
-| **Delivered from store** | `·MSG` to me whose text ends with `·FROM·<callsign>` (the 5.3 fetch answer) | as Message. Also show "originally from <callsign>", and close the matching *Waiting* entry from the same holder. |
-| **Waiting at a station** | `·YES` to me with text `MSG ID N`, or `·HEARTBEAT·SNR` to me with text `MSG ID N` | "HOLDER holds message N for you". Suggested command `HOLDER QUERY MSG N`. |
+| **Delivered from store** | `·MSG` to me whose text ends with `·FROM·<callsign>` (the 5.3 fetch answer), optionally followed by `·NEXT·MSG·ID·M[·+K]` | as Message, without the `NEXT` part. Also show "originally from <callsign>", and close the matching *Waiting* entry from the same holder. A `NEXT` part files a new *Waiting* entry for M. |
+| **Waiting at a station** | `·YES` to me with text `MSG ID N[ +K]`, `·HEARTBEAT·SNR` to me with text `MSG ID N[ +K]`, or free text `RETRIEVE MSG N` to me | "HOLDER holds message N for you", with "(and K more)". Suggested command `HOLDER QUERY MSG N`. |
 | **Overheard deposit** | any `·MSG·TO:` (to anyone) whose first text word equals `MYCALL` or `BASE(MYCALL)` | "ORIG asked HOLDER to store for you: TEXT". The ID is not known (it is assigned privately by HOLDER). |
 | **In transit** | any `>` record (to anyone) whose relay chain in the text names `MYCALL` as next or final hop | "relay to you via R1 …" |
 | **Held for others** | `·MSG·TO:` addressed to me (someone asked *my* station to store) | RustSDR assigns its own ID: next integer, starting at 1, never reused. Used by the QUERY MSGS / QUERY MSG / HB previews. Marked delivered when the user ticks "sent". |
