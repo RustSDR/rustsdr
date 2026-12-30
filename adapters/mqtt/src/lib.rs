@@ -1,6 +1,8 @@
 //! Decoded devices to Home Assistant over MQTT. [`ha`] decides what is sent and how (pure, tested
 //! without a broker); [`Link`] is the connection: one background thread that keeps it up, sends
-//! [`ha::Bridge::birth`] on every connect, and leaves `offline` as the last will.
+//! [`ha::Bridge::birth`] on every connect, and leaves `offline` as the last will. It also
+//! subscribes to the topics the app asks for ([`Link::subscribe`]) and hands what arrives back
+//! ([`Link::incoming`]).
 //! Plain TCP, or TLS ([`Conn::tls`]) with the system's root certificates or the broker's own CA.
 
 pub mod ha;
@@ -8,6 +10,7 @@ pub mod ha;
 use ha::Msg;
 use rumqttc::{Client, Event, LastWill, MqttOptions, Outgoing, Packet, QoS, TlsConfiguration, Transport};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryIter};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -59,6 +62,8 @@ pub struct Link {
     status_topic: String,
     stop: Arc<AtomicBool>,
     state: Arc<Mutex<State>>,
+    topics: Arc<Mutex<Vec<String>>>,
+    rx: Receiver<(String, String)>,
 }
 
 impl Link {
@@ -84,7 +89,9 @@ impl Link {
         let (client, mut conn) = Client::new(o, 512);
         let stop = Arc::new(AtomicBool::new(false));
         let state = Arc::new(Mutex::new(State::default()));
-        let (c, s, st) = (client.clone(), state.clone(), stop.clone());
+        let topics = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (c, s, st, tp) = (client.clone(), state.clone(), stop.clone(), topics.clone());
         std::thread::Builder::new()
             .name("mqtt".into())
             .spawn(move || {
@@ -97,10 +104,18 @@ impl Link {
                             for m in &birth {
                                 _ = c.try_publish(&m.topic, QoS::AtLeastOnce, m.retain, m.payload.clone());
                             }
+                            // A clean session forgets subscriptions, so every connect makes them again.
+                            for t in tp.lock().unwrap().iter() {
+                                _ = c.try_subscribe(t, QoS::AtMostOnce);
+                            }
                             let mut s = s.lock().unwrap();
                             (s.connected, s.error) = (true, None);
                             s.connects += 1;
                             drop(s);
+                            changed();
+                        }
+                        Ok(Event::Incoming(Packet::Publish(p))) => {
+                            _ = tx.send((p.topic, String::from_utf8_lossy(&p.payload).into_owned()));
                             changed();
                         }
                         Ok(Event::Outgoing(Outgoing::Disconnect)) => break,
@@ -122,7 +137,7 @@ impl Link {
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Self { client, status_topic: status_topic.to_string(), stop, state })
+        Ok(Self { client, status_topic: status_topic.to_string(), stop, state, topics, rx })
     }
 
     /// Queues the messages; while the broker is away readings that do not fit are dropped.
@@ -131,6 +146,23 @@ impl Link {
             let qos = if m.retain { QoS::AtLeastOnce } else { QoS::AtMostOnce };
             _ = self.client.try_publish(m.topic, qos, m.retain, m.payload);
         }
+    }
+
+    /// Listens on exactly these topics from now on, and again after every reconnect.
+    pub fn subscribe(&self, topics: Vec<String>) {
+        let mut old = self.topics.lock().unwrap();
+        for t in old.iter().filter(|t| !topics.contains(t)) {
+            _ = self.client.try_unsubscribe(t);
+        }
+        for t in topics.iter().filter(|t| !old.contains(t)) {
+            _ = self.client.try_subscribe(t, QoS::AtMostOnce);
+        }
+        *old = topics;
+    }
+
+    /// The (topic, payload) pairs that arrived on subscribed topics since the last call.
+    pub fn incoming(&self) -> TryIter<'_, (String, String)> {
+        self.rx.try_iter()
     }
 
     pub fn state(&self) -> State {
@@ -159,6 +191,48 @@ mod tests {
         assert_eq!(broker_addr("[::1]:1883", 1883), Ok(("::1".into(), 1883)));
         assert!(broker_addr("host:port", 1883).is_err());
         assert!(broker_addr("", 1883).is_err());
+    }
+
+    /// A stand-in broker that accepts the connect, and answers the first subscribe with a
+    /// message on that topic: it reaches `incoming`.
+    #[test]
+    fn subscribed_messages_arrive() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let broker = server.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let (mut s, _) = server.accept().unwrap();
+            loop {
+                let mut head = [0u8; 2];
+                if s.read_exact(&mut head).is_err() {
+                    return;
+                }
+                // Remaining lengths stay under 128 here, so one length byte.
+                let mut body = vec![0u8; head[1] as usize];
+                s.read_exact(&mut body).unwrap();
+                match head[0] >> 4 {
+                    1 => s.write_all(&[0x20, 2, 0, 0]).unwrap(),
+                    8 => {
+                        let topic = &body[4..4 + usize::from(u16::from_be_bytes([body[2], body[3]]))];
+                        s.write_all(&[0x90, 3, body[0], body[1], 0]).unwrap();
+                        let mut publish = vec![0x30, (2 + topic.len() + 2) as u8, 0, topic.len() as u8];
+                        publish.extend_from_slice(topic);
+                        publish.extend_from_slice(b"ON");
+                        s.write_all(&publish).unwrap();
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let link = Link::start(Conn { broker: &broker, ..Default::default() }, "rustsdr-test", "t/status", Vec::new(), || {}).unwrap();
+        link.subscribe(vec!["home/plug/state".into()]);
+        let t = std::time::Instant::now();
+        let mut got = Vec::new();
+        while got.is_empty() && t.elapsed() < Duration::from_secs(5) {
+            got.extend(link.incoming());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(got.first(), Some(&("home/plug/state".to_string(), "ON".to_string())));
     }
 
     /// Nothing listens on the port: the link reports the error and stops when dropped.

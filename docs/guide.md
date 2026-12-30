@@ -469,6 +469,14 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   A weather balloon's burst goes once per balloon to `<prefix>/sonde/burst` (not retained, no
   discovery: an event, not a device): `kind: "sonde_burst"`, `name`, `model`, `serial`, `alt_m`,
   `lat`, `lon` and the sonde's own `time_utc` where it sent them.
+- **🏠 IoT devices** (☰ menu, desktop): switch your own MQTT devices and read sensors over the
+  broker above. A switch is a name, a command topic and its ON and OFF payloads (`ON`/`OFF` by
+  default, which suits Tasmota, Shelly, Zigbee2MQTT and Home Assistant MQTT switches), with an
+  optional state topic whose last message shows live. A sensor is a state topic and a unit; its last
+  value shows with the time it arrived. Topics are exact (no `+` or `#`). A command is published
+  only when you click *On* or *Off*: nothing is sent by itself, there are no rules and no schedules.
+  While MQTT is off or not connected the tab says so and the buttons are disabled. The devices are
+  kept in the settings.
 - **🔌 Bench instruments (SCPI)** (☰ menu, desktop): talks to a signal generator, spectrum
   analyser or power meter on the network over SCPI (LXI raw socket, TCP port 5025; type `host` or
   `host:port`). Type a command and press Enter or *Send*: a command with `?` waits up to 3 s for its

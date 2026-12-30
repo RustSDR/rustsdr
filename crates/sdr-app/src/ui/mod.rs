@@ -52,6 +52,8 @@ pub mod decode_log;
 pub mod share;
 pub mod ism_protocols;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod iot;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod jog;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod licences;

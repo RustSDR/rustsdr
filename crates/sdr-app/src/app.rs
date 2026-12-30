@@ -486,6 +486,8 @@ pub struct App {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) scpi: crate::ui::scpi::Scpi,
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) iot: crate::ui::iot::Iot,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) jog: Option<crate::ui::jog::Jog>,
     pub(crate) bigfreq: crate::ui::bigfreq::BigFreq,
     pub(crate) per: crate::ui::per::Per,
@@ -743,6 +745,8 @@ impl App {
                         space_weather: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             scpi: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            iot: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             jog: None,
             bigfreq: Default::default(),
@@ -4928,6 +4932,8 @@ impl eframe::App for App {
         self.space_weather_window(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.scpi_window(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.iot_window(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.connections_window(&ctx);
         #[cfg(not(target_arch = "wasm32"))]

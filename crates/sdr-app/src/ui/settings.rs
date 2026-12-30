@@ -228,6 +228,14 @@ impl App {
                     ui.close();
                 }
                 if ui
+                    .add(egui::Button::new("🏠  IoT devices…").min_size(Vec2::new(250.0, 0.0)))
+                    .on_hover_text("Switch your own MQTT devices (Tasmota, Shelly, Zigbee2MQTT, Home Assistant switches) and read sensors over the MQTT broker; a command goes out only when you click it")
+                    .clicked()
+                {
+                    self.iot.show = true;
+                    ui.close();
+                }
+                if ui
                     .add(egui::Button::new("🌐  Connections").min_size(Vec2::new(250.0, 0.0)))
                     .on_hover_text("Every network server and client RustSDR has open (rigctl, MCP, UDP audio, MAVLink, network radios…), with its state and address")
                     .clicked()

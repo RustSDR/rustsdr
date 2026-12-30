@@ -30,11 +30,13 @@ pub(crate) struct MqttPrefs {
     pub raw_all: bool,
     /// Also aircraft (ADS-B) and drones (Remote ID), as trackers on Home Assistant's map.
     pub aircraft: bool,
+    /// The IoT panel's switches and sensors.
+    pub iot: Vec<super::iot::Device>,
 }
 
 impl Default for MqttPrefs {
     fn default() -> Self {
-        Self { on: false, broker: "homeassistant.local".into(), user: String::new(), tls: false, ca_file: String::new(), ha: Bridge::default(), raw: false, raw_all: false, aircraft: false }
+        Self { on: false, broker: "homeassistant.local".into(), user: String::new(), tls: false, ca_file: String::new(), ha: Bridge::default(), raw: false, raw_all: false, aircraft: false, iot: Vec::new() }
     }
 }
 
@@ -45,12 +47,24 @@ pub(crate) struct Mqtt {
     connects: u32,
     /// App time aircraft and drones were last sent.
     tracked_at: f64,
+    /// The topics the current link listens on.
+    subscribed: Vec<String>,
 }
 
 impl Mqtt {
     /// The link's state, for the Connections tab; `None` when not connecting.
     pub(crate) fn state(&self) -> Option<sdr_mqtt::State> {
         self.link.as_ref().map(|l| l.state())
+    }
+
+    /// Listens on `topics` (the IoT panel's state topics); returns what arrived since the last call.
+    pub(crate) fn listen(&mut self, topics: Vec<String>) -> Vec<(String, String)> {
+        let Some(link) = &self.link else { return Vec::new() };
+        if topics != self.subscribed {
+            link.subscribe(topics.clone());
+            self.subscribed = topics;
+        }
+        link.incoming().collect()
     }
 
     /// The link, once a (re)connect since the last call has made every config go out again.
@@ -79,6 +93,7 @@ impl App {
             Ok(link) => {
                 self.mqtt.link = Some(link);
                 self.mqtt.connects = 0;
+                self.mqtt.subscribed.clear();
                 self.prefs.mqtt.ha.reconnected();
             }
             Err(e) => {

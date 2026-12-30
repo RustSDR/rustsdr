@@ -5511,3 +5511,34 @@ fn connections_view_lists_services() {
     assert!(h.query_by_label("listening").is_some(), "the MCP endpoint is not shown as listening");
     save(&mut h, "connections");
 }
+
+/// IoT devices: with MQTT off the tab says so; a switch added from the form is listed with its
+/// On and Off buttons, disabled until the broker is connected.
+#[test]
+fn iot_panel_adds_a_switch_and_waits_for_the_broker() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut h = harness(None);
+    run_for(&mut h, 200);
+    h.get_by_label("Menu").click();
+    run_for(&mut h, 200);
+    h.get_by_label("🏠  IoT devices…").click();
+    run_for(&mut h, 300);
+    assert!(h.query_by_label_contains("MQTT is off").is_some(), "the tab does not say MQTT is off");
+    h.get_by_label("Device name").click();
+    run_for(&mut h, 5);
+    h.get_by_label("Device name").type_text("Hall plug");
+    h.get_by_label("Command topic").click();
+    run_for(&mut h, 5);
+    h.get_by_label("Command topic").type_text("cmnd/lamp/POWER");
+    run_for(&mut h, 50);
+    h.get_by_label("Add device").scroll_to_me();
+    run_for(&mut h, 100);
+    h.get_by_label("Add device").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Hall plug").is_some()), "the switch is not listed");
+    run_for(&mut h, 100);
+    for b in ["On", "Off"] {
+        let n = h.get_by_label(b);
+        assert!(n.accesskit_node().is_disabled(), "{b} is clickable without a broker");
+    }
+    save(&mut h, "iot");
+}
