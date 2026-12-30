@@ -121,6 +121,9 @@ What changed for users, newest first. The git history has the detail.
   you know to lower the gain.
 
 ### New decoders
+- Z-Wave Long Range: devices on 912 and 920 MHz (100 kbit/s O-QPSK) with their network, 12-bit
+  node numbers, stated transmit power and noise floor, and the command when not encrypted; with a
+  demo sensor on both channels.
 - Zigbee on 868 and 915 MHz: the IEEE 802.15.4 BPSK radio (868.3 MHz at 20 kbit/s, 906–924 MHz at
   40 kbit/s) read by the same MAC and Zigbee decoder as 2.4 GHz, with a demo switch on 906 MHz.
 - Flex decoder for ISM devices: add your own 433/868 MHz OOK/FSK device by describing it in an

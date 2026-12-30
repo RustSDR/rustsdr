@@ -30,7 +30,12 @@ const SFD_ERRORS: u32 = 8;
 
 /// Chips of `sym`: 1–7 rotate symbol 0 right by 4 chips each; 8–15 are 0–7 with odd chips inverted.
 pub fn chips(sym: u8) -> [bool; 32] {
-    let base = SYMBOL0.rotate_right(4 * (sym as u32 & 7));
+    chips_of(SYMBOL0, sym)
+}
+
+/// [`chips`] for another code built the same way from its symbol 0 `s0` (c0 = bit 31).
+pub fn chips_of(s0: u32, sym: u8) -> [bool; 32] {
+    let base = s0.rotate_right(4 * (sym as u32 & 7));
     std::array::from_fn(|k| ((base >> (31 - k)) & 1 == 1) ^ (sym >= 8 && k % 2 == 1))
 }
 
@@ -40,9 +45,9 @@ fn symbols(bytes: &[u8]) -> impl Iterator<Item = u8> + '_ {
 }
 
 /// Frequency chips (first interval = MSB) of `syms`'s last `n` symbols, from the modulator itself.
-fn freq_chips(syms: &[u8], n: usize) -> u64 {
+fn freq_chips(s0: u32, syms: &[u8], n: usize) -> u64 {
     let rate = 8.0 * CHIP_RATE;
-    let c: Vec<bool> = syms.iter().flat_map(|&s| chips(s)).collect();
+    let c: Vec<bool> = syms.iter().flat_map(|&s| chips_of(s0, s)).collect();
     let x = synth::oqpsk(&c, rate, 0.0);
     let first = (syms.len() - n) * 32;
     (first..syms.len() * 32).fold(0, |a, k| {
@@ -57,15 +62,7 @@ pub fn fcs(b: &[u8]) -> u16 {
 }
 
 pub struct Rx {
-    fsk: Fsk,
-    /// Frequency-chip templates; bit 31 (the interval that depends on the previous symbol) masked.
-    tmpl: [u32; 16],
-    sfd: u64,
-    reg: u64,
-    inv: Option<bool>,
-    chips: u32,
-    nchips: u32,
-    syms: Vec<u8>,
+    dsss: Dsss,
     labels: Labels,
     thread: Thread,
 }
@@ -73,21 +70,44 @@ pub struct Rx {
 impl Rx {
     pub fn new(rate: f64) -> Self {
         Self {
-            fsk: Fsk::new(rate, 0.0, CHIP_RATE, CHIP_RATE / 4.0),
-            tmpl: std::array::from_fn(|s| freq_chips(&[0, s as u8], 1) as u32 & 0x7FFF_FFFF),
-            sfd: freq_chips(&[0, 0, 7, 0xA], 2),
+            dsss: Dsss::new(rate, CHIP_RATE, SYMBOL0, [7, 0xA]),
+            labels: Labels::default(),
+            thread: Thread::default(),
+        }
+    }
+}
+
+/// An O-QPSK receiver for 32-chip codes built like 802.15.4's (see [`chips_of`]): preamble of
+/// symbol 0, a two-symbol SFD, then symbols low nibble first.
+pub(crate) struct Dsss {
+    pub fsk: Fsk,
+    /// Frequency-chip templates; bit 31 (the interval that depends on the previous symbol) masked.
+    pub tmpl: [u32; 16],
+    sfd: u64,
+    reg: u64,
+    inv: Option<bool>,
+    chips: u32,
+    nchips: u32,
+    syms: Vec<u8>,
+}
+
+impl Dsss {
+    pub fn new(rate: f64, chip_rate: f64, s0: u32, sfd: [u8; 2]) -> Self {
+        Self {
+            fsk: Fsk::new(rate, 0.0, chip_rate, chip_rate / 4.0),
+            tmpl: std::array::from_fn(|s| freq_chips(s0, &[0, s as u8], 1) as u32 & 0x7FFF_FFFF),
+            sfd: freq_chips(s0, &[0, 0, sfd[0], sfd[1]], 2),
             reg: 0,
             inv: None,
             chips: 0,
             nchips: 0,
             syms: Vec::new(),
-            labels: Labels::default(),
-            thread: Thread::default(),
         }
     }
 
-    /// One frequency chip; returns a complete PSDU (bytes, FCS included) when one ends.
-    fn push(&mut self, c: bool) -> Option<Vec<u8>> {
+    /// One frequency chip; returns the symbols after the SFD when `need` (symbols the frame has,
+    /// from those so far; 0 = not a frame) is reached.
+    pub fn push(&mut self, c: bool, need: impl Fn(&[u8]) -> usize) -> Option<Vec<u8>> {
         let Some(inv) = self.inv else {
             self.reg = (self.reg << 1) | c as u64;
             if (self.reg ^ self.sfd).count_ones() <= SFD_ERRORS {
@@ -108,31 +128,39 @@ impl Rx {
             .min_by_key(|&s| (w ^ self.tmpl[s]).count_ones())
             .unwrap_or(0);
         self.syms.push(s as u8);
-        let len = match self.syms[..] {
-            [a, b, ..] => (a | b << 4) as usize & 0x7F,
-            _ => return None,
-        };
-        let done = len < 5 || self.syms.len() == 2 + 2 * len;
-        if !done {
+        let n = need(&self.syms);
+        if n > self.syms.len() {
             return None;
         }
         self.inv = None;
         self.reg = 0;
         let s = std::mem::take(&mut self.syms);
-        (len >= 5).then(|| s[2..].chunks(2).map(|p| p[0] | p[1] << 4).collect())
+        (n > 0).then_some(s)
     }
+}
+
+/// Symbols back to bytes, low nibble first.
+pub(crate) fn bytes(syms: &[u8]) -> Vec<u8> {
+    syms.as_chunks::<2>().0.iter().map(|[a, b]| a | b << 4).collect()
 }
 
 impl RxChannel for Rx {
     fn process(&mut self, iq: &[Complex32], out: &mut ChannelOutput) {
         let mut chips = Vec::new();
-        self.fsk.process(iq, |c| {
+        self.dsss.fsk.process(iq, |c| {
             chips.push(c);
             false
         });
         // shortcut: the slicer threshold is not frozen during a frame; MSK frequency chips are balanced enough.
         for c in chips {
-            let Some(f) = self.push(c) else { continue };
+            // PHR: bits 6–0 the PSDU length; shorter than 5 bytes is no MAC frame.
+            let need = |s: &[u8]| match s {
+                [a, b, ..] if (a | b << 4) & 0x7F >= 5 => 2 + 2 * ((a | b << 4) & 0x7F) as usize,
+                [_, _, ..] => 0,
+                _ => 2,
+            };
+            let Some(s) = self.dsss.push(c, need) else { continue };
+            let f = bytes(&s[2..]);
             let Some(payload) = psdu(&f, &mut self.labels, &mut self.thread) else { continue };
             out.events.push(PluginEvent {
                 source: 0,
@@ -484,7 +512,12 @@ pub mod synth {
 
     /// O-QPSK, half-sine pulses: even chips on I, odd chips on Q delayed by one chip.
     pub fn oqpsk(chips: &[bool], rate: f64, offset: f64) -> Vec<Complex32> {
-        let n = ((chips.len() + 1) as f64 * rate / CHIP_RATE) as usize;
+        oqpsk_at(chips, CHIP_RATE, rate, offset)
+    }
+
+    /// [`oqpsk`] at another chip rate.
+    pub fn oqpsk_at(chips: &[bool], chip_rate: f64, rate: f64, offset: f64) -> Vec<Complex32> {
+        let n = ((chips.len() + 1) as f64 * rate / chip_rate) as usize;
         let c = |j: i64| match chips.get(j as usize) {
             Some(&b) if j >= 0 => {
                 if b {
@@ -497,7 +530,7 @@ pub mod synth {
         };
         (0..n)
             .map(|i| {
-                let u = i as f64 * CHIP_RATE / rate;
+                let u = i as f64 * chip_rate / rate;
                 let k = u.floor() as i64;
                 let (e, o) = if k % 2 == 0 { (k, k - 1) } else { (k - 1, k) };
                 let pulse = |j: i64| (PI * (u - j as f64) / 2.0).sin();
@@ -560,7 +593,7 @@ mod tests {
         let rx = Rx::new(MIN_RATE);
         for a in 0..16 {
             for b in a + 1..16 {
-                assert!((rx.tmpl[a] ^ rx.tmpl[b]).count_ones() >= 12, "{a} {b}");
+                assert!((rx.dsss.tmpl[a] ^ rx.dsss.tmpl[b]).count_ones() >= 12, "{a} {b}");
             }
         }
     }

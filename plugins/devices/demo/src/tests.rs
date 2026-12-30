@@ -805,6 +805,17 @@ fn zigbee_bpsk_switches() {
     }
 }
 
+/// The Z-Wave Long Range sensor on both LR channels.
+#[test]
+fn zwave_long_range_sensor() {
+    let rate = 1.6e6;
+    for hz in [912e6, 920e6] {
+        let ev = decode(sdr_ch_packets::register, "zwave_lr", Value::Null, rate, &tuned(hz, rate, 0.0, 5.0));
+        let z = of_kind(&ev, "zwave_lr");
+        assert!(z.iter().any(|p| p["id"] == "home C0FFEE01 · node 1234" && p["summary"] == "singlecast › node 1 · TX 14 dBm · Basic Set · 99 %"), "{hz}: {ev:?}");
+    }
+}
+
 /// The MAX! thermostat and the Homematic weather sensor on 868.3 MHz, addresses as device numbers.
 #[test]
 fn home_automation_868() {

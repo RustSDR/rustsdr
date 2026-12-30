@@ -2331,7 +2331,7 @@ pub struct IqEmitter {
 }
 
 pub fn iq_all() -> Vec<IqEmitter> {
-    vec![dab_ensemble(), drm_station(), gnss_l1(), stdc_egc(), aero_p_channel(), sgb_beacon(), qpsk31(), test_screen(), qo100_beacon(), zigbee_915()]
+    vec![dab_ensemble(), drm_station(), gnss_l1(), stdc_egc(), aero_p_channel(), sgb_beacon(), qpsk31(), test_screen(), qo100_beacon(), zigbee_915(), zwave_lr(912e6), zwave_lr(920e6)]
 }
 
 /// A Zigbee switch on 906 MHz (IEEE 802.15.4 channel 1, BPSK at 600 kchip/s, 40 kbit/s): an
@@ -2353,6 +2353,26 @@ fn zigbee_bpsk(chip_rate: f64) -> (f64, Vec<Complex32>) {
     let mut iq = synth::bpsk(&synth::ppdu_bits(&f), chip_rate, rate, 0.0);
     iq.resize((2.0 * rate) as usize, Complex32::default());
     (rate, iq)
+}
+
+/// A Z-Wave Long Range sensor on `hz` (912 MHz channel A or 920 MHz channel B): node 1234 of
+/// network C0FFEE01 sends a Basic Set at 14 dBm to the controller every 2 s.
+fn zwave_lr(hz: f64) -> IqEmitter {
+    IqEmitter {
+        hz,
+        half_bw: 600e3,
+        level: 0.05,
+        build: || {
+            use sdr_ch_packets::zwave_lr::synth;
+            let rate = 1.6e6;
+            let f = synth::singlecast(0xC0FF_EE01, 1234, 1, 7, 14, &[0x20, 0x01, 0x63]);
+            let mut iq = synth::iq(&f, rate, 0.0);
+            iq.resize((2.0 * rate) as usize, Complex32::default());
+            (rate, iq)
+        },
+        built: None,
+        phase: 0,
+    }
 }
 
 /// The QO-100 wideband transponder's DVB-S2 beacon (10491.5 MHz) as a 9750 MHz LNB hands it on,

@@ -1694,6 +1694,7 @@ impl App {
                         | "homeauto"
                         | "wisun"
                         | "zigbee_subghz"
+                        | "zwave_lr"
                         | "dect_base"
                         | "dect_occupancy"
                         | "dab_ensemble"

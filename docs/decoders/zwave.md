@@ -35,7 +35,7 @@ Each network (home ID) and node appears in the device table with the frame type 
 - Pick the right frequency: most devices use 868.40 MHz; some newer ones 869.85 MHz.
 - Lower the gain. Devices in the same room are very strong.
 - Correct the frequency error (ppm) if frames are seen but fail their check.
-- Long Range Z-Wave and other variants are not decoded.
+- Long Range Z-Wave (912 / 920 MHz) has its own decoder: [Z-Wave Long Range](zwave_lr.md).
 
 ## Legal and privacy
 

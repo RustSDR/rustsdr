@@ -169,6 +169,21 @@
   ]
  },
  {
+  "decoder": "zwave_lr",
+  "bands": [
+   {
+    "label": "912 MHz · channel A",
+    "hz": 912000000,
+    "about": "North America, 100 kbit/s"
+   },
+   {
+    "label": "920 MHz · channel B",
+    "hz": 920000000,
+    "about": "North America, 100 kbit/s"
+   }
+  ]
+ },
+ {
   "decoder": "wisun",
   "bands": [
    {

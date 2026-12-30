@@ -1001,6 +1001,18 @@
   "decode": [{"id": "zigbee_subghz"}]
  },
  {
+  "id": "zwave_lr",
+  "name": "Z-Wave Long Range",
+  "group": "Short-range devices",
+  "about": "Z-Wave Long Range in North America: 100 kbit/s O-QPSK DSSS (800 kchip/s) on 912 MHz (channel A) and 920 MHz (channel B).",
+  "ranges_hz": [[911400000, 912600000], [919400000, 920600000]],
+  "width_hz": [800000.0, 1200000.0],
+  "modulation": "O-QPSK",
+  "symbol_rate": [800000],
+  "listen": {"mode": "Nfm", "bandwidth_hz": 1200000.0},
+  "decode": [{"id": "zwave_lr"}]
+ },
+ {
   "id": "wisun",
   "name": "Wi-SUN smart meters and street lights",
   "group": "Short-range devices",
