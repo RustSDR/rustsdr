@@ -1196,6 +1196,22 @@ fn remote_id_drone_flies() {
     assert!(fixes.iter().all(|(la, lo)| (la - 55.68).abs() < 0.01 && (lo - 12.57).abs() < 0.01));
 }
 
+/// The DJI drone through the DroneID card's presets at 15.36 MS/s: a burst every 0.2 s on both
+/// channels, its position over Copenhagen, the serial replaced by a label.
+#[test]
+fn dji_droneid_drone() {
+    let rate = sdr_ch_packets::droneid::RATE;
+    for hz in [2414.5e6, 5741.5e6] {
+        let iq = tuned(hz, rate, 0.0, 0.5);
+        let ev = decode(sdr_ch_packets::register, "droneid", serde_json::json!({ "opt_in": true }), rate, &iq);
+        let r = of_kind(&ev, "remote_id");
+        assert!(r.len() >= 2, "{hz}: {r:?}");
+        assert!(r.iter().all(|p| p["device"].as_str().is_some_and(|d| d.starts_with("DJI"))), "{r:?}");
+        let (lat, lon) = (r[0]["lat"].as_f64().unwrap(), r[0]["lon"].as_f64().unwrap());
+        assert!((lat - 55.6761).abs() < 1e-3 && (lon - 12.5683).abs() < 1e-3, "{}", r[0]);
+    }
+}
+
 /// The two DECT bases through the band preset at 4 MS/s (carriers 4 and 5 in turn): the one in a
 /// call announces GAP, has one handset and switched encryption on; the other is idle.
 #[test]

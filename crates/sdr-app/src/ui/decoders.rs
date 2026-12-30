@@ -5002,7 +5002,7 @@ mod tests {
             ("wxsat", "NOAA-15 · 1702.5 MHz (HRPT, recordings)"),
             ("wxsat", "NOAA-18 · 1707.0 MHz (HRPT, recordings)"),
             ("wxsat", "GOES-East/West · 1694.1 MHz (HRIT)"),
-            // Both channels at once need 8.2 MS/s; the demo radio stops at 4 (each channel has one).
+            // Its centre is 4 MHz from both channels (each channel has one).
             ("zwave", "North America · all channels"),
             // The demo fills Band III with DAB: blocks 8A–8D sit on VHF channel 8.
             ("dvbt", "VHF ch 8 · 198.5 MHz"),
@@ -5027,8 +5027,8 @@ mod tests {
             .iter()
             .flat_map(|d| d.bands().iter().map(move |b| (d.id, b.0, b.1)))
             .filter(|(id, label, _)| !NONE.contains(&(*id, *label)))
-            // DJI DroneID needs 15.36 MS/s; the demo radio stops at 4.
-            .filter(|(id, _, _)| *id != "droneid")
+            // The demo's DJI drone flies on the two first-try channels, 2414.5 and 5741.5 MHz.
+            .filter(|(id, label, _)| *id != "droneid" || ["2414.5 MHz", "5741.5 MHz"].contains(label))
             .filter(|(_, _, hz)| !signals.iter().any(|(s, half)| (s - hz).abs() <= 0.8e6 + half))
             .map(|(id, label, _)| format!("{id}: {label}"))
             .collect();

@@ -4,7 +4,7 @@
 //! a DMR repeater, dPMR446, ISM devices, Z-Wave and wM-Bus meters (868 MHz), ADS-B, ACARS and VDL2, AIS, Meshtastic, NOAA APT, an amateur-TV test card at 1255 MHz, drone links (analog FPV video on 5658 MHz, an OFDM block on 5.8 GHz, an FHSS control link near 2.44 GHz, a LoRa control link on 867.5 MHz), DVB-T and DVB-T2 multiplexes on UHF channels 30 and 38, SSTV on 14.230 MHz,
 //! a test screen's pixel-clock harmonic on 300 MHz (for Survey › This computer › Screen),
 //! trunked radio (a DMR Tier III site with an LRRP position report, a Capacity Plus site and a P25 site near 438.65, 455.02 and 851.1 MHz),
-//! a weather-fax chart on 7.880 MHz, a DAB ensemble on block 5A (174.928 MHz), a drone sending Remote ID on 2.402 GHz, a Zigbee switch on 906 MHz (802.15.4 BPSK), a Z-Wave Long Range sensor on 912 and 920 MHz, two DECT bases on 1888.704 / 1890.432 MHz and an
+//! a weather-fax chart on 7.880 MHz, a DAB ensemble on block 5A (174.928 MHz), a drone sending Remote ID on 2.402 GHz, a DJI drone sending DroneID on 2414.5 and 5741.5 MHz, a Zigbee switch on 906 MHz (802.15.4 BPSK), a Z-Wave Long Range sensor on 912 and 920 MHz, two DECT bases on 1888.704 / 1890.432 MHz and an
 //! unknown FSK burst for the analyser. Every band of every decoder card has a signal of its kind
 //! too ([`scenes::everywhere`]).
 //!
@@ -24,8 +24,8 @@ pub const DRIVER: &str = "demo";
 pub const LABEL: &str = "Demo radio";
 /// Where the demo starts: the FM broadcast band, with the stereo/RDS station at +200 kHz.
 pub const START_HZ: f64 = 100_000_000.0;
-/// 4 MS/s is for Bluetooth LE (the Remote ID drone on 2.402 GHz).
-pub const RATES: [f64; 5] = [250_000.0, 1_000_000.0, 2_048_000.0, 2_400_000.0, 4_000_000.0];
+/// 4 MS/s is for Bluetooth LE (the Remote ID drone on 2.402 GHz), 15.36 MS/s for DJI DroneID.
+pub const RATES: [f64; 6] = [250_000.0, 1_000_000.0, 2_048_000.0, 2_400_000.0, 4_000_000.0, 15_360_000.0];
 const RANGE_HZ: (f64, f64) = (100e3, 6e9);
 /// Noise standard deviation per I/Q component.
 const NOISE: f32 = 0.003;
@@ -190,9 +190,10 @@ impl Device for DemoDevice {
         self.rate
     }
     fn set_sample_rate(&mut self, hz: f64) -> Result<()> {
-        if !(200e3..=4e6).contains(&hz) {
+        // Only signals inside the span are generated, so a wide span costs little more.
+        if !(200e3..=15.36e6).contains(&hz) {
             return Err(Error::InvalidArgument(format!(
-                "the demo radio runs at 200 kS/s to 4 MS/s, not {hz}"
+                "the demo radio runs at 200 kS/s to 15.36 MS/s, not {hz}"
             )));
         }
         self.rate = hz;

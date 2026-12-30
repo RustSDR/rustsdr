@@ -1724,6 +1724,26 @@ fn drone_on(ch: u8) -> Emitter {
     })
 }
 
+/// A DJI drone (OcuSync 2) sending DroneID on `hz` (2414.5 or 5741.5 MHz): one 9 MHz OFDM burst
+/// every 0.2 s at 15.36 MS/s with its position over Copenhagen, the take-off point and the pilot's
+/// phone. Only the DroneID card's 15.36 MS/s span shows it whole.
+fn dji_drone(hz: f64) -> IqEmitter {
+    IqEmitter {
+        hz,
+        half_bw: 4.5e6,
+        level: 0.03,
+        build: || {
+            use sdr_ch_packets::droneid::{RATE, synth};
+            // Padded with silence to 0.2 s: the loop is 25 MB, kept only while in view.
+            let mut iq = synth::burst(&synth::record(1));
+            iq.resize((0.2 * RATE) as usize, Complex32::default());
+            (RATE, iq)
+        },
+        built: None,
+        phase: 0,
+    }
+}
+
 /// DECT cordless phones: a GAP base on carrier 5 (1888.704 MHz) in an encrypted call (its traffic
 /// bearer in slot 2, the handset in slot 14) and an idle GAP base on carrier 4 (1890.432 MHz) with
 /// only its dummy bearer in slot 7. A-fields only carry identities, system information and the
@@ -2331,7 +2351,7 @@ pub struct IqEmitter {
 }
 
 pub fn iq_all() -> Vec<IqEmitter> {
-    vec![dab_ensemble(), drm_station(), gnss_l1(), stdc_egc(), aero_p_channel(), sgb_beacon(), qpsk31(), mondrian_station(), test_screen(), qo100_beacon(), zigbee_915(), zwave_lr(912e6), zwave_lr(920e6)]
+    vec![dab_ensemble(), drm_station(), gnss_l1(), stdc_egc(), aero_p_channel(), sgb_beacon(), qpsk31(), mondrian_station(), test_screen(), qo100_beacon(), zigbee_915(), zwave_lr(912e6), zwave_lr(920e6), dji_drone(2414.5e6), dji_drone(5741.5e6)]
 }
 
 /// A Zigbee switch on 906 MHz (IEEE 802.15.4 channel 1, BPSK at 600 kchip/s, 40 kbit/s): an

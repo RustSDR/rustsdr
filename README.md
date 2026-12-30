@@ -8,8 +8,8 @@ gateway through your own licensed transceiver ([TRANSMISSION.md](TRANSMISSION.md
 
 **[▶ Try it in your browser](https://rustsdr.github.io/rustsdr/)** · **[Download](https://github.com/RustSDR/rustsdr/releases)** · **[Guide](docs/guide.md)** · [Open work](TODO.md) · [Design notes](KNOWLEDGE.md)
 
-The browser version has a demo radio with signals for every decoder. USB radios work there too, over WebUSB in
-Chrome or Edge.
+The browser version has a demo radio with signals for every decoder except FreeDV RADE. USB radios work there too,
+over WebUSB in Chrome or Edge.
 
 ## What it does
 
