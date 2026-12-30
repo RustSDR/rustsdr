@@ -1331,8 +1331,10 @@ tab, and each method's fix shows with its 95 % error ellipse, on the Map too (�
 
 - **Bearings (VOR):** the radial of two or more VORs, turned from magnetic to true with each station's
   variation, crossed. ±1.5° at 30 km is about ±1 km.
-- **TDOA:** the delays between DAB transmitters of one single-frequency network (from their TII codes), or
-  between cells marked *synchronised*. Three or more sites give a fix (±0.1 µs is about 30–50 m); two give
+- **TDOA:** the delays between DAB transmitters of one single-frequency network (from their TII codes), the
+  paths of a DVB-T single-frequency network (wideband radio; the signal names no mast, so list each as a DVB-T
+  transmitter with id `MHz-path`, e.g. `546-2` for the second path to arrive on 546 MHz), or between cells
+  marked *synchronised*. Three or more sites give a fix (±0.1 µs is about 30–50 m); two give
   only the curve you are on, drawn on the Map.
 - **Calibrated timing (GSM and most LTE cells):** cells keep their own time, so stand where you know your
   position, type it (or *Use my location*) and press *Calibrate here*. Elsewhere the change in each cell's
@@ -1368,7 +1370,7 @@ a line with you, two places that fit equally) is reported as such, not as a wron
 **Transmitters** are never shipped: *Download VORs (OurAirports)* (public domain), OpenCellID's cells for one
 country with your own free token (CC BY-SA 4.0; desktop; the token is kept with your other keys), *Import
 CSV…*, or add them by hand. The CSV needs a header with `lat`, `lon` and `id` (a VOR's ident; a DAB site's
-`EID-MAIN-SUB`, or `eid`, `main` and `sub` columns; a cell's `MCC-MNC-AREA-CELL` or `PCI<pci>@<earfcn>`), and
+`EID-MAIN-SUB`, or `eid`, `main` and `sub` columns; a cell's `MCC-MNC-AREA-CELL` or `PCI<pci>@<earfcn>`; a DVB-T path's `MHz-path`), and
 may have `kind` (vor, dab, dvbt, cell), `name`, `freq_hz`, `mag_var_deg` (east positive), `eirp_dbm`,
 `delay_us` (a network site's static delay) and `synchronised`. On the desktop, *Look up in licence registers*
 fills in a position from the registers downloaded in Settings › Licences (they have positions by frequency, no

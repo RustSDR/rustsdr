@@ -155,6 +155,25 @@ fn receiver_lists_services() {
     assert_eq!(st["full"], true);
 }
 
+/// A single-frequency network: the same multiplex from two transmitters, the second 16.4 µs later
+/// and 6 dB weaker, shows as two paths that far apart in the `dvbt_sfn` event.
+#[test]
+fn two_transmitters_show_as_two_paths() {
+    let p = Params { mode: Mode::K2, guard: Guard(3), constellation: Constellation::Qpsk, rate: CodeRate::R12, cell_id: Some(0x1234) };
+    let x = transmit(p, 0.45);
+    let d = 150; // samples at the elementary rate
+    let sfn: Vec<Complex32> = (0..x.len()).map(|i| x[i] + if i >= d { x[i - d] * 0.5 } else { Complex32::default() }).collect();
+    let iq = channel(&sfn, 2_000.0, 25.0, ELEM, 7);
+    let ev = run(json!({ "freq_hz": 474e6 }), ELEM, &iq);
+    let e = &ev.iter().find(|e| e.0 == "dvbt_sfn").expect("a dvbt_sfn event").1;
+    let paths = e["paths"].as_array().unwrap();
+    assert_eq!(paths.len(), 2, "{e}");
+    assert_eq!(paths[0]["delay_us"], 0.0);
+    assert!((paths[1]["delay_us"].as_f64().unwrap() - d as f64 / ELEM * 1e6).abs() < 0.1, "{e}");
+    assert!((paths[1]["level_db"].as_f64().unwrap() + 6.0).abs() < 1.5, "{e}");
+    assert_eq!((e["channel"].as_u64(), e["cell_id"].as_u64()), (Some(21), Some(0x1234)), "{e}");
+}
+
 #[test]
 fn conformance() {
     sdr_plugin_api::test_rx_channel(&DvbtPlugin);

@@ -5,14 +5,15 @@
 
 ## Implementation status
 - **Implemented in:** `plugins/channels/dvbt` (`finder.rs`, `p1.rs`, `tps.rs`, `ofdm.rs`, `inner.rs`, `fec.rs`, `rx.rs`, `ts.rs`, `synth.rs`); the RS(204,188) coder is the shared one in `crates/sdr-dsp/src/rs.rs` (also used by DAB+ RS(120,110)).
-- **Done:** channel raster, OFDM 2K/8K with all guards, pilots and TPS (BCH corrected), the full channel-coding chain, DVB-T2 P1 detection, TS/PAT/PMT/SDT, the finder (from about 1 MS/s), the receiver (input at least the elementary rate, up to 20 MS/s) and `.ts` recording of one service.
+- **Done:** channel raster, OFDM 2K/8K with all guards, pilots and TPS (BCH corrected), the full channel-coding chain, DVB-T2 P1 detection, TS/PAT/PMT/SDT, the finder (from about 1 MS/s), the receiver (input at least the elementary rate, up to 20 MS/s), `.ts` recording of one service, and the channel's distinct paths (`dvbt_sfn`: the inverse FFT of the scattered-pilot estimate on every third carrier, Hann-windowed, peaks within 20 dB of the strongest, delays after the earliest) for the Position tab's TDOA.
 - **Partial:** EN 300 468 text (see open questions). **Not implemented:** hierarchical decoding, DVB-T2 beyond P1, picture and sound.
 - **Viterbi:** DVB-T keeps its own streaming K = 7 punctured soft Viterbi in `fec.rs`; it does not use the r = 1/2 block decoder in `crates/sdr-dsp/src/viterbi.rs`.
-- **Tests:** `tests.rs`: `receiver_round_trip_2k_16qam_bit_exact`, `receiver_round_trip_8k_64qam_with_clock_error`, `receiver_lists_services`, `records_the_selected_service`, `finder_reads_tps_through_an_rtl_sdr_view`, `finder_tells_dvb_t2_by_its_p1`, `finder_2k_at_2_048_ms_and_noise_only`, `conformance`; unit tests `fec::dispersal_prbs_and_round_trip`, `fec::reed_solomon_corrects_eight`, `fec::forney_pair_delays_every_byte_equally`, `fec::viterbi_decodes_every_rate_through_noise`, `tps::round_trip_with_two_errors`, `inner::symbol_permutation_is_a_permutation`, `p1::carriers_match_the_worked_example`, `ts::crc_check_value`.
+- **Tests:** `tests.rs`: `receiver_round_trip_2k_16qam_bit_exact`, `receiver_round_trip_8k_64qam_with_clock_error`, `receiver_lists_services`, `records_the_selected_service`, `finder_reads_tps_through_an_rtl_sdr_view`, `finder_tells_dvb_t2_by_its_p1`, `finder_2k_at_2_048_ms_and_noise_only`, `two_transmitters_show_as_two_paths`, `conformance`; unit tests `fec::dispersal_prbs_and_round_trip`, `fec::reed_solomon_corrects_eight`, `fec::forney_pair_delays_every_byte_equally`, `fec::viterbi_decodes_every_rate_through_noise`, `tps::round_trip_with_two_errors`, `inner::symbol_permutation_is_a_permutation`, `p1::carriers_match_the_worked_example`, `ts::crc_check_value`.
 - **Deviations from this spec:** none known.
 - **`shortcut:` limits in the code:**
   - `rx.rs`: hierarchical (two-stream) multiplexes are not decoded.
   - `rx.rs`: a slow DC tracker removes a zero-IF spike instead of a notch.
+  - `rx.rs`: the impulse response repeats every Tu/3, so paths more than Tu/6 from the strongest (149 µs in 8K, 37 µs in 2K) fold over.
   - `ts.rs`: ISO 6937 accents and non-Latin ISO 8859 parts come out as Latin-1.
   - `fec.rs`: scalar single-thread Viterbi, about real time for 64-QAM 2/3 on a fast core.
 

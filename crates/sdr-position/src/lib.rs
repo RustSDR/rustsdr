@@ -2,8 +2,8 @@
 //! receiver and no GPS:
 //! - **Bearings:** VOR radials (magnetic, from the station) turned true with the station's
 //!   variation, crossed in the least-squares sense.
-//! - **TDOA:** arrival-time differences in a single-frequency network (DAB TII delays) or between
-//!   synchronised cells, on hyperbolas.
+//! - **TDOA:** arrival-time differences in a single-frequency network (DAB TII delays, or the
+//!   DVB-T paths once the user lists their sites) or between synchronised cells, on hyperbolas.
 //! - **Calibrated timing:** cells whose clocks are not locked to each other (GSM, most LTE): their
 //!   frame timing is stored once at a known place; later the change against it gives TDOA. Base
 //!   station clocks drift, so a calibration ages out.
@@ -15,7 +15,8 @@
 //! - **Combined:** every fix weighted by its covariance.
 //!
 //! [`Collector`] keeps the latest measurement per transmitter from the decoders' events
-//! (`vor`, `dab_tii`, `cell`); [`solve`] matches them to a transmitter list and runs every method.
+//! (`vor`, `dab_tii`, `dvbt_sfn`, `cell`); [`solve`] matches them to a transmitter list and runs
+//! every method.
 //! The computed position is the user's own and personal: callers keep it local unless the user
 //! chose to share it.
 
@@ -125,6 +126,11 @@ impl Collector {
     pub fn observe_from(&mut self, source: u32, kind: &str, p: &Value, dial_hz: Option<f64>, t: f64) -> bool {
         let freq_hz = num(p, &["freq_hz"]).or(dial_hz);
         let (at_s, ppm) = (num(p, &["rx_at_s"]), num(p, &["ppm"]));
+        // DVB-T paths are renumbered every time, so the last set replaces the one before.
+        let mhz = freq_hz.filter(|f| *f > 0.0).map(|f| format!("{:.0}", f / 1e6));
+        if let (Some(m), "dvbt_sfn", true) = (&mhz, kind, p["paths"].is_array()) {
+            self.obs.retain(|_, o| o.group != format!("dvbt {m}"));
+        }
         let mut add = |kind: Kind, keys: Vec<String>, label: String, group: String, meas: Meas| {
             let tag = match meas {
                 Meas::Bearing(_) => "bearing",
@@ -156,6 +162,16 @@ impl Collector {
                 }
                 if let Some(l) = num(p, &["level_db"]) {
                     add(Kind::Dab, vec![key], label, group, Meas::Level(l));
+                }
+            }
+            "dvbt_sfn" => {
+                // The cell id names no site: path n (1 = the earliest) of the multiplex on M MHz is
+                // listed as `M-n`, for the user to give each path its transmitter.
+                let (Some(mhz), Some(paths)) = (mhz, p["paths"].as_array()) else { return false };
+                let group = format!("dvbt {mhz}");
+                for (n, d) in paths.iter().filter_map(|q| num(q, &["delay_us"])).enumerate() {
+                    let key = format!("{mhz}-{}", n + 1);
+                    add(Kind::Dvbt, vec![key.clone()], format!("DVB-T {mhz} MHz path {}", n + 1), group.clone(), Meas::Delay(d));
                 }
             }
             "cell" | "gsm" => {

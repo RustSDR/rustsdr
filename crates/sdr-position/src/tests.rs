@@ -77,6 +77,25 @@ fn dab_delays_give_tdoa_and_two_sites_a_hyperbola() {
     assert!(r.methods[1].fix.is_none() && !r.methods[1].hyperbola.is_empty(), "{:?}", r.methods[1]);
 }
 
+/// DVB-T paths carry no site: listed by the user as `<MHz>-<n>` (n from the earliest), they give a
+/// TDOA fix; a later event with fewer paths replaces the earlier set.
+#[test]
+fn dvbt_paths_give_tdoa_once_their_sites_are_listed() {
+    let sites: Vec<LatLon> = [10.0, 130.0, 250.0].iter().enumerate().map(|(i, &az)| geo::destination(RX, az, 15_000.0 + 8_000.0 * i as f64)).collect();
+    let arrival: Vec<f64> = sites.iter().map(|&s| off(RX, s) / geo::C_M_PER_US).collect();
+    let db: Vec<Transmitter> = sites.iter().enumerate().map(|(i, &s)| tx(Kind::Dvbt, &format!("546-{}", i + 1), s)).collect();
+    let paths: Vec<Value> = arrival.iter().map(|a| json!({ "delay_us": a - arrival[0], "level_db": -3.0 })).collect();
+    let mut c = Collector::default();
+    assert!(c.observe("dvbt_sfn", &json!({ "freq_hz": 546e6, "cell_id": 7, "paths": paths }), None, 0.0));
+    let r = solve(&c, &db, &[], &Options::default(), None, 0.0);
+    let f = r.methods[1].fix.as_ref().expect("a TDOA fix");
+    assert!(off((f.lat, f.lon), RX) < 20.0, "{f:?}");
+    assert!(r.rows.iter().any(|w| w.label == "DVB-T 546 MHz path 2" && w.transmitter.as_deref() == Some("546-2")), "{:?}", r.rows);
+    // No frequency in the event: the dial's.
+    c.observe("dvbt_sfn", &json!({ "freq_hz": null, "paths": [{ "delay_us": 0.0 }] }), Some(546e6), 0.0);
+    assert_eq!(c.obs.values().filter(|o| o.group == "dvbt 546").count(), 1);
+}
+
 /// GSM cells with free-running clocks: calibrated at one place, then the receiver moves 3 km and
 /// starts a new run with another clock zero.
 #[test]

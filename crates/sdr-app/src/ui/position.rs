@@ -1,7 +1,8 @@
 //! 🎯 Position (Tools): where this receiver is, worked out from fixed transmitters whose positions
 //! are known (`sdr-position`): VOR bearings, DAB single-frequency-network delays (TDOA), cell frame
 //! timing calibrated at a known place, and signal strength, each with its error ellipse on the Map
-//! and combined. The decoders' `vor`, `dab_tii` and `cell` events gather here while they run.
+//! and combined. The decoders' `vor`, `dab_tii`, `dvbt_sfn` and `cell` events gather here while
+//! they run.
 //!
 //! The transmitter list is never bundled: VOR navaids come from OurAirports (public domain) and
 //! cells from OpenCellID (CC BY-SA 4.0, the user's own token), only when the user asks, or from a
@@ -228,7 +229,7 @@ impl App {
         if kind == "sat_doppler" {
             self.position.sat.take(p);
         }
-        if matches!(kind, "vor" | "dab_tii" | "cell" | "gsm") {
+        if matches!(kind, "vor" | "dab_tii" | "dvbt_sfn" | "cell" | "gsm") {
             let dial = self.decoder_dial();
             self.position.dirty |= self.position.col.observe_from(source, kind, p, dial, unix_now());
         }
@@ -545,6 +546,7 @@ impl App {
                 for (i, (m, what, id, button)) in [
                     (Method::Bearings, "Radials of two or more VOR beacons (108–118 MHz)", "vor", "Start VOR"),
                     (Method::Tdoa, "Delays between DAB transmitters of one network", "dab", "Start DAB"),
+                    (Method::Tdoa, "Delays between DVB-T transmitters of one network (wideband radio). The signal names no site: add each as a DVB-T transmitter with id MHz-path, 1 = the earliest", "dvbt", "Start DVB-T"),
                     (Method::Timing, "Mobile cell timing, after calibrating at a known place", "cellscan", "Start cell scan"),
                 ]
                 .into_iter()
@@ -684,7 +686,8 @@ impl App {
             ui.end_row();
             let hint = match f.kind {
                 Kind::Vor => "ident, e.g. KAS",
-                Kind::Dab | Kind::Dvbt => "EID-MAIN-SUB, e.g. E0C1-3-1",
+                Kind::Dab => "EID-MAIN-SUB, e.g. E0C1-3-1",
+                Kind::Dvbt => "MHz-path, e.g. 546-2 (path 2 from the earliest)",
                 Kind::Cell => "MCC-MNC-AREA-CELL or PCI123@6300",
                 Kind::Other => "id",
             };

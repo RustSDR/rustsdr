@@ -14,6 +14,67 @@ use std::f64::consts::TAU;
 use std::sync::Arc;
 
 
+/// One path of the channel: its arrival after the earliest path (µs) and its power against the
+/// strongest (dB). In a single-frequency network each transmitter is a path; reflections are too.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Path {
+    pub delay_us: f64,
+    pub level_db: f64,
+}
+
+/// The distinct paths in the impulse response of a channel estimate `h` (every carrier, of which
+/// every third, the scattered pilots of four symbols, is measured), for `nu`-point symbols at `fs`:
+/// the inverse FFT of those carriers, Hann-windowed and zero-padded about four times, then the
+/// local maxima within 20 dB of the strongest and clear of the noise, a main lobe apart, at most 8.
+/// shortcut: carriers three apart repeat the response every Tu/3, so paths more than Tu/6 from the
+/// strongest (149 µs in 8k, 37 µs in 2k) fold over; a two-pass estimate would be needed beyond.
+pub fn paths(h: &[Complex32], nu: usize, fs: f64) -> Vec<Path> {
+    let np = (h.len() - 1) / 3 + 1;
+    if np < 8 {
+        return Vec::new();
+    }
+    let n = (4 * np).next_power_of_two();
+    let mut x = vec![Complex32::default(); n];
+    for (p, v) in x.iter_mut().take(np).enumerate() {
+        let w = 0.5 - 0.5 * (TAU * p as f64 / (np - 1) as f64).cos();
+        *v = h[3 * p] * w as f32;
+    }
+    FftPlanner::new().plan_fft_inverse(n).process(&mut x);
+    let pw: Vec<f32> = x.iter().map(|v| v.norm_sqr()).collect();
+    let (imax, max) = pw.iter().copied().enumerate().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or((0, 0.0));
+    if max <= 0.0 {
+        return Vec::new();
+    }
+    let mut sorted = pw.clone();
+    sorted.sort_by(f32::total_cmp);
+    let floor = 20.0 * sorted[n / 2];
+    // The Hann main lobe spans ±2 bins of the unpadded transform.
+    let lobe = 2 * n / np + 1;
+    let mut peaks: Vec<usize> = (0..n).filter(|&i| pw[i] >= 0.01 * max && pw[i] > floor && pw[i] >= pw[(i + n - 1) % n] && pw[i] > pw[(i + 1) % n]).collect();
+    peaks.sort_by(|&a, &b| pw[b].total_cmp(&pw[a]));
+    let mut kept: Vec<usize> = Vec::new();
+    for i in peaks {
+        let apart = |j: usize| (i + n - j) % n > lobe && (j + n - i) % n > lobe;
+        if kept.iter().all(|&j| apart(j)) {
+            kept.push(i);
+        }
+        if kept.len() == 8 {
+            break;
+        }
+    }
+    // Delays from the strongest, folded to ± half the period, then counted from the earliest.
+    let dt_us = nu as f64 / fs / 3.0 / n as f64 * 1e6;
+    let half = (n / 2) as isize;
+    let mut out: Vec<Path> = kept
+        .iter()
+        .map(|&i| Path { delay_us: ((i as isize - imax as isize + half).rem_euclid(n as isize) - half) as f64 * dt_us, level_db: 10.0 * (pw[i] / max).log10() as f64 })
+        .collect();
+    out.sort_by(|a, b| a.delay_us.total_cmp(&b.delay_us));
+    let first = out.first().map_or(0.0, |p| p.delay_us);
+    out.iter_mut().for_each(|p| p.delay_us -= first);
+    out
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Stats {
     pub packets: u64,
@@ -119,6 +180,11 @@ impl Rx {
             yk: Vec::with_capacity(mode.kmax() + 1),
             cells: None,
         })
+    }
+
+    /// The distinct paths of the channel now (see [`paths`]); empty until four symbols are in.
+    pub fn paths(&self) -> Vec<Path> {
+        if self.warm < 4 { Vec::new() } else { paths(&self.h, self.nu, self.fs) }
     }
 
     /// Feeds samples (from the start of the block the finding came from, then onwards); calls

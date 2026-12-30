@@ -12,7 +12,12 @@
 //! Events: `dvbt_channel` {channel, freq_hz, power_db, kind, mode, guard, constellation,
 //! code_rate, hierarchy, lp_code_rate, cell_id, snr_db, offset_hz}; with the receiver also
 //! `dvbt_status` {locked, packets, errors, corrected, mer_db, offset_hz, full, recorded_bytes}
-//! and `dvbt_services` {services: [{id, name, provider, type, pmt_pid, streams: [{pid, codec, lang}]}]}.
+//! and `dvbt_services` {services: [{id, name, provider, type, pmt_pid, streams: [{pid, codec, lang}]}]},
+//! and `dvbt_sfn` {channel, freq_hz, cell_id, paths: [{delay_us, level_db}]} once a second: the
+//! distinct paths of the channel impulse response from the scattered pilots, each delay after the
+//! earliest. In a single-frequency network every transmitter is one path, but the cell id names no
+//! site, so the paths carry no transmitter names (the Position tab's TDOA takes them as
+//! `<MHz>-<n>` once the user lists the sites).
 //!
 //! Pictures and sound are not decoded: see the open questions in docs/specs/dvbt.md.
 
@@ -251,6 +256,18 @@ impl Channel {
         })
     }
 
+    /// The `dvbt_sfn` event, when the receiver sees at least one path.
+    fn sfn(&self) -> Option<PluginEvent> {
+        let paths = self.rx.as_ref()?.paths();
+        if paths.is_empty() {
+            return None;
+        }
+        let r = |x: f64, k: f64| (x * k).round() / k;
+        let list: Vec<Value> = paths.iter().map(|p| json!({ "delay_us": r(p.delay_us, 1000.0), "level_db": r(p.level_db, 10.0) })).collect();
+        let freq = (self.s.freq_hz > 0.0).then_some(self.s.freq_hz);
+        Some(event("dvbt_sfn", json!({ "channel": freq.and_then(ofdm::channel_of), "freq_hz": freq, "cell_id": self.last.as_ref().and_then(|f| f.cell_id), "paths": list })))
+    }
+
     fn packet(&mut self, p: &[u8; fec::TS]) {
         self.demux.push(p);
         let Some(f) = &mut self.filter else { return };
@@ -304,6 +321,7 @@ impl RxChannel for Channel {
                     out.events.push(event("dvbt_channel", e));
                 }
                 out.events.push(event("dvbt_status", self.status()));
+                out.events.extend(self.sfn());
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(f) = &mut self.file {
                     use std::io::Write;
@@ -339,6 +357,9 @@ impl RxChannel for Channel {
             out.events.push(event("dvbt_status", self.status()));
         }
         self.last = Some(f);
+        if self.rx.is_some() {
+            out.events.extend(self.sfn()); // just locked
+        }
         self.block.clear();
     }
 

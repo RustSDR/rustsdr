@@ -5,6 +5,9 @@ What changed for users, newest first. The git history has the detail.
 ## Unreleased
 
 ### Position
+- DVB-T single-frequency networks: with a wideband radio the DVB-T receiver measures the channel's
+  distinct paths (each mast's delay after the earliest, and its level) from the pilots, and the
+  Position tab uses them for TDOA once you list each path's mast as a DVB-T transmitter.
 - A Position tab and `rustsdr position`: the receiver's own position from VOR bearings, DAB
   single-frequency-network delays, cell timing calibrated at a known place and signal strengths,
   each with its error ellipse on the map and combined. Transmitter lists are downloaded or imported
