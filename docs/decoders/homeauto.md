@@ -40,7 +40,7 @@ Each device appears in the device table as "device #N" with its system and its l
 
 ## Your own tado° network key
 
-If you have your own system's 16-byte network key, click **Key** on any tado° row and enter it. It opens every device of that system: data frames then show the measured and room temperature, the set point, humidity, heat demand (percent), battery voltage and an open window, and broadcasts show as decrypted. A key that does not open the frames of the device it was entered on shows "wrong key"; frames of a neighbour's system just stay encrypted. The key is kept by the device's stable ID, never by its address, and listed under Decryption keys. RustSDR does not find or recover the key; frame addresses, serial numbers and the home number in the messages are not shown. A large message split over several frames is not put together.
+If you have your own system's 16-byte network key, click **Key** on any tado° row and enter it. It opens every device of that system: data frames then show the measured and room temperature, the set point, humidity, heat demand (percent), battery voltage and an open window, and broadcasts show as decrypted. A key that does not open the frames of the device it was entered on shows "wrong key"; frames of a neighbour's system just stay encrypted. The key is kept by the device's stable ID, never by its address, and listed under Decryption keys. RustSDR does not find or recover the key; frame addresses, serial numbers and the home number in the messages are not shown. A large message split over several frames is put back together: its last frame to arrive shows the readings and how many frames it came in (a message still missing a frame after a minute is dropped).
 
 ## Not decoded
 

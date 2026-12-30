@@ -268,6 +268,93 @@ pub fn iphc(b: &[u8], mut at: usize, mac_src: &[u8], mac_dst: &[u8]) -> Option<I
     }
 }
 
+/// 6LoWPAN fragments (RFC 4944 § 5.3) waiting for the rest of their datagram, by sender and tag.
+/// A datagram not complete 60 s after its first piece came is dropped (the RFC's reassembly
+/// timeout); at most 8 wait at once, each at most 1280 bytes (the IPv6 minimum MTU).
+#[derive(Default)]
+pub struct Reassembly {
+    /// Seconds, kept by the receiver.
+    pub now: f64,
+    open: Vec<Datagram>,
+}
+
+struct Datagram {
+    src: Vec<u8>,
+    tag: u16,
+    size: usize,
+    since: f64,
+    /// FRAG1's content (from the IPHC header on), and FRAGN's by offset in bytes.
+    first: Option<Vec<u8>>,
+    rest: Vec<(usize, Vec<u8>)>,
+}
+
+impl Reassembly {
+    const TIMEOUT_S: f64 = 60.0;
+    const MAX_OPEN: usize = 8;
+    const MAX_SIZE: usize = 1280;
+
+    /// A fragment `b` (from its FRAG1 or FRAGN header) from `mac_src` to `mac_dst`: once its
+    /// datagram is whole, the datagram (IPHC header on) and how many fragments it came in.
+    pub fn add(&mut self, b: &[u8], mac_src: &[u8], mac_dst: &[u8]) -> Option<(Vec<u8>, usize)> {
+        let now = self.now;
+        self.open.retain(|d| now - d.since < Self::TIMEOUT_S);
+        let size = (u16::from_be_bytes([*b.first()?, *b.get(1)?]) & 0x7FF) as usize;
+        let tag = u16::from_be_bytes([*b.get(2)?, *b.get(3)?]);
+        if size > Self::MAX_SIZE {
+            return None;
+        }
+        let i = match self.open.iter().position(|d| d.src == mac_src && d.tag == tag) {
+            Some(i) if self.open[i].size == size => i,
+            found => {
+                // A new datagram with this tag replaces an old one; the oldest makes room.
+                if let Some(i) = found {
+                    self.open.remove(i);
+                }
+                if self.open.len() == Self::MAX_OPEN {
+                    self.open.remove(0);
+                }
+                self.open.push(Datagram { src: mac_src.to_vec(), tag, size, since: now, first: None, rest: Vec::new() });
+                self.open.len() - 1
+            }
+        };
+        let d = &mut self.open[i];
+        if b[0] & 0xF8 == 0xC0 {
+            d.first = Some(b[4..].to_vec());
+        } else {
+            let (off, data) = (*b.get(4)? as usize * 8, b.get(5..)?);
+            if off + data.len() <= size && !d.rest.iter().any(|r| r.0 == off) {
+                d.rest.push((off, data.to_vec()));
+            }
+        }
+        let whole = d.assemble(mac_src, mac_dst)?;
+        let n = 1 + self.open.remove(i).rest.len();
+        Some((whole, n))
+    }
+}
+
+impl Datagram {
+    /// The datagram once every piece is in. FRAGN offsets count the uncompressed datagram, in
+    /// which the first fragment's compressed headers are the IPv6 and UDP headers in full (48 bytes).
+    /// shortcut: IPv6 extension headers in the first fragment are not counted; add them if a sender uses them.
+    fn assemble(&mut self, mac_src: &[u8], mac_dst: &[u8]) -> Option<Vec<u8>> {
+        let first = self.first.as_ref()?;
+        let ip = iphc(first, 0, mac_src, mac_dst).filter(|ip| ip.ports.is_some())?;
+        let mut covered = 48 + first.len().checked_sub(ip.at)?;
+        let mut out = first.clone();
+        self.rest.sort_by_key(|r| r.0);
+        for (off, data) in &self.rest {
+            if *off > covered {
+                return None;
+            }
+            if *off == covered {
+                out.extend(data);
+                covered += data.len();
+            }
+        }
+        (covered == self.size).then_some(out)
+    }
+}
+
 /// Reads a 6LoWPAN MAC payload and adds what it says to `p`; returns summary parts. The MLE
 /// layer is opened with `th`'s key, and teaches `th` the extended address of a short one.
 pub fn lowpan(b: &[u8], mac_src: &[u8], mac_dst: &[u8], th: &mut Thread, p: &mut Value) -> Vec<String> {

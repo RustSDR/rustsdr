@@ -83,6 +83,8 @@ pub struct Rx {
     stable: Option<[u8; 16]>,
     /// tado° network keys the owner entered, each with the stable ID of the device it was entered on.
     tado_keys: TadoKeys,
+    /// Decrypted tado° 6LoWPAN fragments waiting for the rest of their message.
+    tado_frags: crate::thread::Reassembly,
 }
 
 /// (stable ID, network key) pairs.
@@ -112,6 +114,7 @@ impl Rx {
             labels: Labels::default(),
             stable: None,
             tado_keys: TadoKeys::new(),
+            tado_frags: Default::default(),
         }
     }
 }
@@ -286,13 +289,14 @@ impl RxChannel for Rx {
             let b = bytes_msb(f);
             (pca_decode(&b, l), src(4, b.get(2..5)))
         }));
-        let (k, keys) = (self.stable.as_ref(), &self.tado_keys);
+        let (k, keys, frags) = (self.stable.as_ref(), &self.tado_keys, &mut self.tado_frags);
+        frags.now = rt.in_at as f64 / rt.rate;
         ev.extend(tado.iter().filter_map(|(f, off)| {
             let b = bytes_msb(f);
             if crc16(&b, 0x8005, 0xFFFF) != 0 {
                 return Some((crc_failed("tado°"), None));
             }
-            let mut d = tado_decode(&b[1..b.len() - 2], l, k, keys)?;
+            let mut d = tado_decode(&b[1..b.len() - 2], l, k, keys, frags)?;
             if d.0["crc_ok"] == true {
                 d.0["offset_khz"] = json!((off / 100.0).round() / 10.0);
             }
@@ -715,8 +719,14 @@ pub fn pca_decode(b: &[u8], l: &mut Labels) -> Value {
 /// A tado° MAC frame (without length byte and CRC), and the bytes its "id" label was made from
 /// (for the stable ID). `None` for a wake-up call before the last of its train (a train is up to
 /// 254 frames, one every 4 ms; its last one stands for it). `salt` and `keys` open data and
-/// broadcast frames (see [`tado_open`]).
-pub fn tado_decode(b: &[u8], l: &mut Labels, salt: Option<&[u8; 16]>, keys: &TadoKeys) -> Option<(Value, Option<Vec<u8>>)> {
+/// broadcast frames (see [`tado_open`]); `frags` holds 6LoWPAN fragments of decrypted messages.
+pub fn tado_decode(
+    b: &[u8],
+    l: &mut Labels,
+    salt: Option<&[u8; 16]>,
+    keys: &TadoKeys,
+    frags: &mut crate::thread::Reassembly,
+) -> Option<(Value, Option<Vec<u8>>)> {
     // A device's number comes from the first two bytes of its address (as sent).
     let ab = |a: Option<&[u8]>| a.filter(|a| **a != [0xFF, 0xFF]).map(|a| [&[5], a].concat());
     let mut dev = |a: Option<&[u8]>| match a {
@@ -761,7 +771,7 @@ pub fn tado_decode(b: &[u8], l: &mut Labels, salt: Option<&[u8; 16]>, keys: &Tad
             e["encrypted"] = json!(true);
             e["bytes"] = json!(b.len() - 16);
             match open(&mut e, [b.get(11..13), b.get(3..5)]) {
-                Some(pt) => ("data", format!("data › {to} · {}", tado_app(b, &pt, &mut e))),
+                Some(pt) => ("data", format!("data › {to} · {}", tado_app(b, &pt, &mut e, frags))),
                 None => ("data", format!("data › {to} · encrypted · {} bytes", b.len() - 16)),
             }
         }
@@ -822,14 +832,19 @@ pub fn tado_open(b: &[u8], keys: &TadoKeys) -> Option<Vec<u8>> {
 /// A decrypted data frame's plaintext (`b`: the frame): the last 3 source address bytes, a type
 /// byte, a 4-byte counter, then 6LoWPAN (IPHC, compressed UDP) and CoAP whose payload is a list of
 /// (tag (2), length (1), value) records, big-endian. Adds the readings to `e["values"]` and returns
-/// the summary. Fragments (a large message in several frames) are not put together.
-fn tado_app(b: &[u8], pt: &[u8], e: &mut Value) -> String {
-    if matches!(pt.get(8), Some(0xC0..=0xE7)) {
-        return "decrypted · 6LoWPAN fragment".into();
-    }
+/// the summary. A message too large for one frame comes in 6LoWPAN fragments: each waits in
+/// `frags` and the one that completes the message carries it.
+fn tado_app(b: &[u8], pt: &[u8], e: &mut Value, frags: &mut crate::thread::Reassembly) -> String {
     let (Some(src), Some(dst)) = (b.get(11..16).zip(pt.get(..3)).map(|(a, z)| [a, z].concat()), b.get(3..11)) else {
         return "decrypted".into();
     };
+    if matches!(pt.get(8), Some(0xC0..=0xC7 | 0xE0..=0xE7)) {
+        let Some((whole, n)) = frags.add(&pt[8..], &src, dst) else {
+            return "decrypted · 6LoWPAN fragment".into();
+        };
+        e["fragments"] = json!(n);
+        return tado_app(b, &[&pt[..8], &whole].concat(), e, frags);
+    }
     let Some(ip) = crate::thread::iphc(pt, 8, &src, dst).filter(|ip| ip.ports.is_some()) else {
         return "decrypted · 6LoWPAN".into();
     };
@@ -1300,9 +1315,9 @@ mod tests {
         // A good radio CRC but a wrong MAC FCS in an acknowledgement.
         let mut ack = tado_ack();
         ack[20] ^= 1;
-        assert_eq!(tado_decode(&ack, &mut Labels::default(), None, &vec![]), Some((crc_failed("tado°"), None)));
+        assert_eq!(tado_decode(&ack, &mut Labels::default(), None, &vec![], &mut Default::default()), Some((crc_failed("tado°"), None)));
         // Too short to be anything.
-        assert_eq!(tado_decode(&[0x69], &mut Labels::default(), None, &vec![]), None);
+        assert_eq!(tado_decode(&[0x69], &mut Labels::default(), None, &vec![], &mut Default::default()), None);
     }
 
     const SALT: [u8; 16] = [7; 16];
@@ -1312,15 +1327,27 @@ mod tests {
     /// IPHC (link-local from the MAC addresses), compressed UDP, a CoAP PUT whose URI holds a
     /// serial number, and records: temperature, set point, heat demand, battery and a serial.
     fn tado_sealed(key: &[u8; 16]) -> Vec<u8> {
+        tado_sealed_with(key, &[&[0x7F, 0x33, 0xF7, 0xBB][..], &tado_coap()].concat())
+    }
+
+    /// The CoAP message of `tado_sealed`.
+    fn tado_coap() -> Vec<u8> {
+        let mut c = vec![0x50, 0x03, 0x12, 0x34, 0xBC];
+        c.extend(b"VA1234567890");
+        c.push(0xFF);
+        c.extend([0x01, 0x2D, 2, 0x08, 0x66, 0x62, 0x80, 2, 0x07, 0xD0, 0x40, 0xA0, 1, 42, 0x01, 0x62, 2, 0x09, 0xC4]);
+        c.extend([0x02, 0x60, 3, b'V', b'A', b'9']);
+        c
+    }
+
+    /// A data frame from TADO_SRC sealed under `key` carrying `lowpan` after type and counter.
+    fn tado_sealed_with(key: &[u8; 16], lowpan: &[u8]) -> Vec<u8> {
         let mut h = vec![0x69, 0xEC, 0x19];
         h.extend(TADO_DST);
         h.extend(&TADO_SRC[..5]);
         let mut pt = TADO_SRC[5..].to_vec();
-        pt.extend([0x04, 9, 0, 0, 0, 0x7F, 0x33, 0xF7, 0xBB, 0x50, 0x03, 0x12, 0x34, 0xBC]);
-        pt.extend(b"VA1234567890");
-        pt.push(0xFF);
-        pt.extend([0x01, 0x2D, 2, 0x08, 0x66, 0x62, 0x80, 2, 0x07, 0xD0, 0x40, 0xA0, 1, 42, 0x01, 0x62, 2, 0x09, 0xC4]);
-        pt.extend([0x02, 0x60, 3, b'V', b'A', b'9']);
+        pt.extend([0x04, 9, 0, 0, 0]);
+        pt.extend(lowpan);
         pt.extend(crate::zigbee::fcs(&[&h[..], &pt].concat()).to_le_bytes());
         let ct = crate::thread::ccm_seal(key, &h[..13], &h[..16], &pt, 4);
         [h, ct].concat()
@@ -1335,7 +1362,7 @@ mod tests {
     #[test]
     fn tado_decrypts_with_the_key_entered_on_its_row() {
         let keys = vec![(src_sid(), KEY)];
-        let (e, idb) = tado_decode(&tado_sealed(&KEY), &mut Labels::default(), Some(&SALT), &keys).unwrap();
+        let (e, idb) = tado_decode(&tado_sealed(&KEY), &mut Labels::default(), Some(&SALT), &keys, &mut Default::default()).unwrap();
         assert_eq!(e["values"], json!({"temperature_c": 21.5, "set_point_c": 20.0, "heat_demand_pct": 42, "battery_mv": 2500}));
         assert_eq!((&e["decrypted"], &e["encrypted"], &e["summary"]), (&json!(true), &json!(false), &json!("data › device #1 · decrypted · CoAP PUT")));
         // The row's stable ID is the one the key was entered for.
@@ -1348,18 +1375,49 @@ mod tests {
         assert!(tado_open(&bad, &keys).is_none());
     }
 
+    /// The message of `tado_sealed` in three 6LoWPAN fragments (RFC 4944: 91 bytes uncompressed,
+    /// offsets in 8-byte units of it), arriving out of order, with one lost, and after the timeout.
+    #[test]
+    fn tado_fragments_put_back_together() {
+        let keys = vec![(src_sid(), KEY)];
+        let c = tado_coap();
+        let size = 48 + c.len() as u16;
+        let frag1 = [&[0xC0 | (size >> 8) as u8, size as u8, 0xAB, 0xCD, 0x7F, 0x33, 0xF7, 0xBB][..], &c[..16]].concat();
+        let fragn = |off: usize, data: &[u8]| [&[0xE0 | (size >> 8) as u8, size as u8, 0xAB, 0xCD, (off / 8) as u8][..], data].concat();
+        let [f1, f2, f3] = [frag1, fragn(64, &c[16..32]), fragn(80, &c[32..])].map(|l| tado_sealed_with(&KEY, &l));
+        let mut frags = crate::thread::Reassembly::default();
+        let decode = |f: &[u8], frags: &mut crate::thread::Reassembly| tado_decode(f, &mut Labels::default(), Some(&SALT), &keys, frags).unwrap().0;
+        // Out of order: the last, the first, then the middle one completes it.
+        for f in [&f3, &f1] {
+            assert_eq!(decode(f, &mut frags)["summary"], "data › device #1 · decrypted · 6LoWPAN fragment");
+        }
+        let e = decode(&f2, &mut frags);
+        assert_eq!((&e["summary"], &e["fragments"]), (&json!("data › device #1 · decrypted · CoAP PUT"), &json!(3)));
+        assert_eq!(e["values"], json!({"temperature_c": 21.5, "set_point_c": 20.0, "heat_demand_pct": 42, "battery_mv": 2500}));
+        // One lost: nothing is made of the other two, even when a duplicate comes.
+        for f in [&f1, &f3, &f3] {
+            assert!(decode(f, &mut frags).get("values").is_none());
+        }
+        // The missing piece after 60 s: the rest was dropped.
+        frags.now += 61.0;
+        assert!(decode(&f2, &mut frags).get("values").is_none());
+        // A datagram larger than 1280 bytes is never collected.
+        let big = tado_sealed_with(&KEY, &[0xC5, 0x10, 0, 1, 0x7F, 0x33, 0xF7, 0xBB, 0x50]);
+        assert!(decode(&big, &mut frags).get("values").is_none());
+    }
+
     #[test]
     fn tado_wrong_key_and_neighbours() {
         let frame = tado_sealed(&KEY);
         let wrong = *b"not the tado key";
         // A wrong key on the sender's row: it does not fit.
-        let (e, _) = tado_decode(&frame, &mut Labels::default(), Some(&SALT), &vec![(src_sid(), wrong)]).unwrap();
+        let (e, _) = tado_decode(&frame, &mut Labels::default(), Some(&SALT), &vec![(src_sid(), wrong)], &mut Default::default()).unwrap();
         assert_eq!((&e["key_error"], &e["encrypted"], e.get("values")), (&json!("the network key does not fit"), &json!(true), None));
         // A key entered for another system: a neighbour's frames just stay encrypted.
-        let (e, _) = tado_decode(&frame, &mut Labels::default(), Some(&SALT), &vec![("0011223344556677".into(), wrong)]).unwrap();
+        let (e, _) = tado_decode(&frame, &mut Labels::default(), Some(&SALT), &vec![("0011223344556677".into(), wrong)], &mut Default::default()).unwrap();
         assert!(e.get("key_error").is_none() && e["encrypted"] == true);
         // The system's key entered on another of its devices opens this one too.
-        let (e, _) = tado_decode(&frame, &mut Labels::default(), Some(&SALT), &vec![("0011223344556677".into(), KEY)]).unwrap();
+        let (e, _) = tado_decode(&frame, &mut Labels::default(), Some(&SALT), &vec![("0011223344556677".into(), KEY)], &mut Default::default()).unwrap();
         assert_eq!(e["decrypted"], true);
     }
 
