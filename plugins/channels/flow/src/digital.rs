@@ -106,7 +106,7 @@ pub fn make(spec: &BlockSpec, rate: f64) -> Made {
 }
 
 /// Comma-separated values; None when one does not parse or there are none.
-fn list<T>(s: &str, f: impl Fn(&str) -> Option<T>) -> Option<Vec<T>> {
+pub(crate) fn list<T>(s: &str, f: impl Fn(&str) -> Option<T>) -> Option<Vec<T>> {
     let v = s.split(',').map(|t| f(t.trim())).collect::<Option<Vec<T>>>()?;
     (!v.is_empty()).then_some(v)
 }

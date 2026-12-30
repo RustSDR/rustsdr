@@ -15,6 +15,19 @@ fn conformance() {
     sdr_plugin_api::test_rx_channel(&FlowPlugin);
 }
 
+/// The host is asked for the highest rate a Receiver IQ wants, and for the least with none.
+#[test]
+fn asks_the_host_for_its_receiver_rate() {
+    let g = json!({
+        "blocks": [{ "id": "a", "kind": "iq_in", "params": { "rate_hz": 96000 } }, { "id": "b", "kind": "iq_in", "params": { "rate_hz": "r * 2" } }],
+        "variables": [{ "name": "r", "value": 125000 }]
+    });
+    assert_eq!(FlowPlugin.sample_rate_for(&g), Some(250_000.0));
+    assert_eq!(FlowPlugin.sample_rate_for(&json!({ "blocks": [{ "id": "s", "kind": "signal_source" }] })), Some(48_000.0));
+    assert_eq!(FlowPlugin.sample_rate_for(&json!({ "blocks": [{ "id": "a", "kind": "iq_in", "params": { "rate_hz": 8000 } }] })), Some(48_000.0));
+    assert_eq!(FlowPlugin.sample_rate_for(&json!("not a graph")), None);
+}
+
 #[test]
 fn examples_load_and_check() {
     assert_eq!(examples().len(), 3);
@@ -186,7 +199,7 @@ fn settings_round_trip_and_live_parameters() {
 }
 
 /// Seeded xorshift.
-fn rng(seed: u32) -> impl FnMut() -> u32 {
+pub(crate) fn rng(seed: u32) -> impl FnMut() -> u32 {
     let mut x = seed;
     move || {
         x ^= x << 13;

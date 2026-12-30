@@ -76,7 +76,7 @@ const fn kind(
 }
 
 /// Palette groups in display order.
-pub const GROUPS: &[&str] = &["Source", "Filters", "Demod", "Sync", "Inspect", "Math", "Stream", "Bits", "FEC", "Decoders", "Output", "Probes", "Transmit", "Sub-graph"];
+pub const GROUPS: &[&str] = &["Source", "Impairments", "Filters", "Demod", "Sync", "Inspect", "Math", "Stream", "Bits", "FEC", "Decoders", "Output", "Probes", "Transmit", "Sub-graph"];
 
 /// Constellation sizes of Costas and PSK slicer, in the order of their choices.
 const ORDERS: [u32; 3] = [2, 4, 8];
@@ -100,6 +100,8 @@ const TRELLIS_BITS: &str = "How many bits each output symbol is sent as, highest
 const PAD_TYPE: &str = "What flows through this port: complex IQ samples, real samples, bytes (bits or symbols) or packets (frames).";
 const FILE_OUT: &str = "Where to write, as a path on disk; an existing file is overwritten.";
 const SAMPLES: &str = "How many samples. At 48 kHz, 48 000 is one second.";
+const SEND_TO: &str = "Where to send, as host:port: 127.0.0.1:5000 for a program on this computer.";
+const SEND_TYPE: &str = "What it takes and sends: complex as I, Q 32-bit floats; real as 32-bit floats; bits one a byte; packets each frame as it is. All little endian, as GNU Radio reads them.";
 
 pub const KINDS: &[Kind] = &[
     kind("iq_in", "Receiver IQ", "Source",
@@ -127,6 +129,34 @@ pub const KINDS: &[Kind] = &[
         "Plays IQ from a recording instead of the radio, looped, at the file's own rate. Use it to try a graph on a signal you saved earlier; it is paced by the running receiver. Reads SigMF (.sigmf-meta), WAV and raw files (.cu8, .cs16, .cf32 …).",
         &[], &[Complex],
         &[text("path", "File", "").help("The recording's path on disk. For a raw file whose name does not say the rate, add ?rate=… at the end, such as capture.cf32?rate=250000.")]),
+    kind("add_noise", "Add noise", "Impairments",
+        "Adds random hiss of a set strength to a signal, as a weak station or a noisy band would. Put it after a test source to see how far down a demodulator or decoder still works. Nothing is transmitted.",
+        &[Complex], &[Complex],
+        &[num("level_db", "Noise level (dBFS)", -20.0, -150.0, 20.0).help("The noise's RMS level in dB, where 0 is as strong as a full-scale carrier. -20 is 20 dB under a 1.0 signal; lower it until the decoder fails.")]),
+    kind("freq_offset", "Frequency offset", "Impairments",
+        "Moves the signal off frequency, optionally drifting further as time goes on, like a transmitter that is off tune or warming up, or a satellite's Doppler. Use it to test that a receiver's FLL, PLL or Costas loop follows.",
+        &[Complex], &[Complex],
+        &[
+            num("freq_hz", "Offset (Hz)", 0.0, -1_250_000.0, 1_250_000.0).help("How far to move the signal, in Hz (negative is down). 500 is a typical tuning error for narrow data."),
+            num("drift_hz_s", "Drift (Hz/s)", 0.0, -1_000_000.0, 1_000_000.0).help("How fast the offset changes, in Hz a second. 0 keeps it still; a few Hz a second is a slowly warming crystal."),
+        ]),
+    kind("rate_offset", "Sample-rate offset", "Impairments",
+        "Reads the signal as a receiver whose sample clock is a little off would: every tone and symbol rate comes out that much higher or lower. Use it to test that symbol sync and clock recovery follow a transmitter whose clock is not exact.",
+        &[Complex], &[Complex],
+        &[num("ppm", "Clock error (ppm)", 0.0, -100_000.0, 100_000.0).help("How far off the clock is, in parts per million; positive makes the signal faster. Cheap crystals are 20 to 100 ppm off.")]),
+    kind("iq_imbalance", "IQ imbalance", "Impairments",
+        "Adds the faults of a cheap receiver's mixer: I and Q at different gains, not quite at right angles, and a DC offset. They put a mirror image of each signal on the other side of 0 Hz and a spike at the centre. Use it to test IQ balance and DC block.",
+        &[Complex], &[Complex],
+        &[
+            num("gain_db", "Gain error (dB)", 0.0, -6.0, 6.0).help("How much stronger Q is than I, in dB. 0.5 is a typical cheap receiver."),
+            num("phase_deg", "Phase error (°)", 0.0, -45.0, 45.0).help("How far Q is from a right angle to I, in degrees. 2 to 5 is typical."),
+            num("dc_i", "DC offset I", 0.0, -1.0, 1.0).help("A constant added to I, where 1.0 is full scale. 0.01 makes a visible spike."),
+            num("dc_q", "DC offset Q", 0.0, -1.0, 1.0).help("A constant added to Q, where 1.0 is full scale."),
+        ]),
+    kind("multipath", "Multipath", "Impairments",
+        "Adds echoes: delayed, weaker copies of the signal, as reflections off hills and buildings make. They smear symbols into each other and cut notches in the spectrum. Use it to test an equaliser or an OFDM receiver.",
+        &[Complex], &[Complex],
+        &[text("taps", "Taps", "1, 0, 0.3").help("The gain of each path, one per sample of delay, commas between them; a gain may be complex (0.2-0.3j) to turn the echo. 1, 0, 0.3 is the signal plus an echo 2 samples late at 0.3.")]),
     kind("shift", "Frequency shift", "Filters",
         "Slides the whole spectrum so a signal at the offset ends up at the centre (0 Hz). Use it when the signal you want is not where you tuned. It usually follows Receiver IQ, and a low-pass after it keeps only that signal.",
         &[Complex], &[Complex],
@@ -240,6 +270,15 @@ pub const KINDS: &[Kind] = &[
             num("atten_db", "Stopband attenuation (dB)", 60.0, 10.0, 150.0).help("How far down the removed part must be, in dB. 60 is typical, 80 or more next to strong signals."),
             num("taps", "Taps (0 = fewest)", 0.0, 0.0, 4_095.0).help("The filter's length: 0 takes the fewest that meet the spec, a number forces that length."),
         ]),
+    kind("wavelet_denoise", "Wavelet denoise", "Filters",
+        "Removes noise from a real signal while keeping its edges sharp, where a low-pass would round them off: it splits each block into wavelets and shrinks the small ones, which are mostly noise. Use it on a noisy level, envelope or slow data before a slicer or Threshold.",
+        &[Real], &[Real],
+        &[
+            pick("wavelet", "Wavelet", &["haar", "db2", "db4"]).help("The wavelet's shape: haar is a square step, best for on/off levels; db2 (Daubechies, 4 taps) and db4 (8 taps) are smoother, for smooth signals."),
+            num("levels", "Levels", 4.0, 1.0, 10.0).help("How many times to split; more removes slower noise too. 4 is a good start."),
+            num("size", "Block (samples)", 1_024.0, 64.0, 65_536.0).help("Samples treated together (a power of two); the output comes this much later. 1024 is typical."),
+            num("threshold", "Threshold", 1.0, 0.0, 10.0).help("How hard to shrink, times the usual threshold worked out from the noise: 1 is the textbook amount, less keeps more detail, 0 passes the signal unchanged."),
+        ]),
     kind("am_demod", "AM demod", "Demod",
         "Turns an AM signal into audio by following the size (envelope) of the IQ, divided by the carrier's level so the volume stays even. Put a low-pass (about 5 kHz) before it to pick the station and Audio out after it.",
         &[Complex], &[Real], &[]),
@@ -312,6 +351,16 @@ pub const KINDS: &[Kind] = &[
             num("bt", "Gaussian BT", 0.3, 0.1, 2.0).help("The Gaussian pulse's bandwidth-time product, for gaussian pulses only: lower is narrower and smears more. 0.3 to 0.5 are common."),
             num("depth", "Traceback (symbols)", 32.0, 4.0, 1_024.0).help("How many symbols it waits before deciding: longer is surer but later. 32 is typical."),
             num("offset", "Offset (samples)", 0.0, 0.0, 64.0).help("Samples skipped at the start so the symbol clock lines up. Try 0 up to one symbol's worth."),
+        ]),
+    kind("ofdm_rx", "OFDM receiver", "Demod",
+        "Reads an OFDM signal (many carriers side by side, as Wi-Fi, DAB and DVB-T use): finds where each symbol starts from its cyclic prefix, corrects a small frequency offset, takes one FFT a symbol and equalises the carriers by the pilots. Out come the data carriers' symbols, lowest carrier first, and each one's nearest constellation point.",
+        &[Complex], &[Complex, Bytes],
+        &[
+            num("fft_size", "FFT size", 64.0, 16.0, 8_192.0).help("Samples in one symbol without its prefix, which is also the number of carrier slots. 64 for Wi-Fi; it must match the signal."),
+            num("cp_len", "Cyclic prefix (samples)", 16.0, 1.0, 8_192.0).help("Samples of the symbol's end repeated in front of it. 16 for Wi-Fi (a quarter of 64)."),
+            text("carriers", "Carriers", "-26..-1, 1..26").help("The carriers in use, numbered from the centre (0) up and down, as single numbers or ranges a..b with commas between them. -26..-1, 1..26 is Wi-Fi's."),
+            text("pilots", "Pilots", "-21, -7, 7, 21").help("The carriers among them that carry a known 1, to measure the channel; the rest carry data. Leave empty for none (then nothing is equalised)."),
+            Param { default: 1.0, ..pick("type", "Constellation", &["bpsk", "qpsk", "8psk", "16qam"]) }.help("What each data carrier carries: bpsk, qpsk, 8psk or 16qam, as the Constellation decoder reads them."),
         ]),
     kind("squelch", "Squelch", "Demod",
         "Lets the signal through only while it is strong enough, silence otherwise. Use it to mute the hiss between transmissions or to cut bursts out of the noise; it tags each burst's start (\"burst\") and end (\"burst_end\") for blocks such as Burst to PDU. Put it after the channel filter.",
@@ -709,6 +758,18 @@ pub const KINDS: &[Kind] = &[
             text("path", "File", "").help(FILE_OUT),
             pick("format", "Format", &["raw", "wav"]).help("raw writes the bare samples (f32); wav writes a one-channel WAV file."),
         ]),
+    kind("udp_sink", "UDP sink", "Output",
+        "Sends samples, bits or frames over the network as UDP datagrams to another program, such as GNU Radio or a script. Desktop only; nothing is sent until the graph runs, and nobody listening is not an error.",
+        &[Complex], &[],
+        &[text("address", "Address", "127.0.0.1:5000").help(SEND_TO), pick("type", "Type", &["complex", "real", "bytes", "packets"]).help(SEND_TYPE)]),
+    kind("tcp_sink", "TCP sink", "Output",
+        "Connects to another program over TCP (it must be listening) and streams samples, bits or frames to it. Desktop only; it connects once the graph runs, and says in Text out if it cannot.",
+        &[Complex], &[],
+        &[text("address", "Address", "127.0.0.1:5000").help(SEND_TO), pick("type", "Type", &["complex", "real", "bytes", "packets"]).help(SEND_TYPE)]),
+    kind("zmq_pub_sink", "ZeroMQ PUB sink", "Output",
+        "Publishes samples, bits or frames on a ZeroMQ PUB socket that other programs subscribe to, as GNU Radio's ZMQ PUB sink does: each run's samples are one message, each frame its own. Desktop only; it starts listening once the graph runs, and with nobody subscribed the data is dropped.",
+        &[Complex], &[],
+        &[text("address", "Address", "tcp://127.0.0.1:5555").help("Where to listen, as a ZeroMQ endpoint: tcp://127.0.0.1:5555 for programs on this computer, tcp://0.0.0.0:5555 for the whole network."), pick("type", "Type", &["complex", "real", "bytes", "packets"]).help(SEND_TYPE)]),
     kind("audio_out", "Audio out", "Output",
         "Plays a real signal on your speakers. Put it at the end of a voice chain (FM or AM demod, De-emphasis, AGC); one per graph.",
         &[Real], &[],

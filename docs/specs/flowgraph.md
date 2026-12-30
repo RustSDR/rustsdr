@@ -15,7 +15,9 @@ the Transmit tab, through the HackRF's transmit gate.
   `plugins/channels/flow/src/{decoders,codes,sinks}.rs` (decoder blocks, trellis/LDPC/polar
   decoders, file sinks and the time probe), `plugins/channels/flow/src/{script,equaliser,channelize,cpm}.rs`
   (script blocks, CMA equaliser, symbol recorder and the inspector graphs, channel filters, the
-  coherent CPM demodulator), `crates/sdr-plugin-api/src/probe.rs` (probes inside decoders),
+  coherent CPM demodulator), `plugins/channels/flow/src/{impair,ofdm,wavelet,net}.rs` (impairments,
+  the OFDM receiver, wavelet denoising, socket sinks), `crates/sdr-plugin-api/src/probe.rs` (probes
+  inside decoders), `crates/sdr-plugin-api/src/lib.rs` (`sample_rate_for`, `decimation`),
   `plugins/channels/flow/examples/open/` (the decoders opened as flowgraphs),
   `plugins/devices/file` (the reader behind File source), `crates/sdr-app/src/ui/flow.rs`
   (the tab), `plugins/channels/flow/src/transmit.rs` (the transmit blocks and `TxGraph`, sent by
@@ -30,7 +32,9 @@ the Transmit tab, through the HackRF's transmit gate.
   off the UI thread; probes inside DMR, AIS, DVB-T and DAB; FFSK opened as a flowgraph; "Inspect in
   flowgraph" with the CMA equaliser and symbol recorder; script blocks; the coherent CPM
   demodulator, the tag-steered header/payload demux, the FFT channel filter and the polyphase
-  channelizer; the transmit blocks behind the transmit gate (build step 9).
+  channelizer; the long tail of step 8: impairment blocks, the generic OFDM receiver, wavelet
+  denoising, UDP, TCP and ZeroMQ PUB sinks, and the per-instance sample-rate hook; the transmit
+  blocks behind the transmit gate (build step 9).
 - **Tests:** `sdr-ch-flow` `conformance`, `runs_in_topological_order`, `rejects_bad_graphs`,
   `two_block_chain`, `afsk1200_example_decodes_the_aprs_test_frame`, `nfm_example_plays_audio`,
   `settings_round_trip_and_live_parameters`, `qpsk_example_locks_on_a_synthetic_signal`,
@@ -57,11 +61,13 @@ the Transmit tab, through the HackRF's transmit gate.
   `ldpc_corrects_a_wrong_bit`, `polar_decodes_the_pbch_code`,
   `expr::tests::arithmetic_and_variables`, `opened_ffsk_decodes_as_the_decoder`,
   `script::tests` (also an endless loop, a large allocation and the sandbox), `equaliser::tests`,
-  `channelize::tests`, `cpm::tests`, `header_payload_demux_on_tagged_samples`, `transmit::tests`
-  (`sink_refuses_a_protected_band_in_every_mode`, `sink_refuses_an_amateur_frequency_without_the_licence`,
+  `channelize::tests`, `cpm::tests`, `header_payload_demux_on_tagged_samples`, `impair::tests`,
+  `ofdm::tests`, `wavelet::tests`, `net::native::tests`, `asks_the_host_for_its_receiver_rate`,
+  `transmit::tests` (`sink_refuses_a_protected_band_in_every_mode`, `sink_refuses_an_amateur_frequency_without_the_licence`,
   `nothing_goes_out_without_enable_and_the_click`, `sink_passes_the_samples_when_the_gate_allows`,
-  `tx_graphs_are_checked`); `sdr-plugin-api`
-  `probe::tests`; `eye_probe_only_when_on` (AIS, DMR), `cell_probe_shows_the_constellation_only_when_on`
+  `tx_graphs_are_checked`); `sdr-plugin-api` `probe::tests`, `decimation_follows_the_instance_then_the_plugin`;
+  `sdr-session` `a_channel_asking_for_its_rate_gets_it_and_a_new_rate_when_its_settings_change`;
+  `eye_probe_only_when_on` (AIS, DMR), `cell_probe_shows_the_constellation_only_when_on`
   (DVB-T), `symbol_probe_shows_dqpsk_only_when_on` (DAB); `sdr-app` `wire::tests` (the marked run's
   messages); `sdr-dsp`
   `design::tests`, `constellation::tests`, `baud::tests`,
@@ -76,9 +82,11 @@ the Transmit tab, through the HackRF's transmit gate.
   their own: a packets port carries PDUs, and the tags on a frame are its metadata. Tags move
   through a block in proportion to its output (filter delay is not counted). A .grc placeholder
   has no ports, so its connections are left out (the report says so). IL2P's CRC trailer is not
-  read.
-- **`shortcut:` limits in the code:** every flowgraph gets IQ at up to 2.5 MS/s (`max_sample_rate`),
-  whatever rate its Receiver IQ asks for. The time probe takes its traces sample for sample and
+  read. The OFDM receiver corrects only the fractional carrier offset (within half a carrier: a
+  whole-carrier offset needs a preamble it does not know), uses one constellation on every data
+  carrier and takes pilots that carry 1.
+- **`shortcut:` limits in the code:** Wavelet denoise transforms each block on its own, periodic
+  at its ends, so a step at a block's edge leaks a little into the block. The time probe takes its traces sample for sample and
   drops what one has beyond the others in a run. The YAML reader knows what .grc files use: no anchors,
   tags or quoted text over several lines.
 
@@ -162,7 +170,9 @@ rustradio's MIT code is a good source to port blocks from where RustSDR has none
 ## Special blocks
 
 - **Receiver IQ** is the source: it decimates the channel's IQ by an integer factor to the rate
-  asked for. The plugin asks the host for at most 2.5 MS/s.
+  asked for. The plugin asks the host for the highest rate a Receiver IQ in the graph wants
+  (`sample_rate_for`, at least 48 kS/s), so the host's decimator does most of the work; callers
+  that plan without the graph (the scanner, the Decoder block) still take at most 2.5 MS/s.
 - **Audio out** resamples to 48 kHz and fills the channel's audio. A running flowgraph mutes the
   receiver's own sound.
 - **Text out** turns each frame into a `flow_text` event `{block, text}`: AX.25 as
@@ -438,6 +448,34 @@ APRS decoder now runs on the same code, so the AFSK1200 example decodes exactly 
   desktop, a `Flow` message to the radio worker in the browser (the IQ lifted into a block); the
   result keeps each probe's last view and the latest 500 other events.
 
+## Impairments, OFDM, wavelets and sockets (step 8)
+
+| Group | Block | What it does |
+|---|---|---|
+| Impairments | Add noise | Complex Gaussian noise at a set RMS level in dBFS (seeded, as the Noise source). |
+| Impairments | Frequency offset | Mixes by an offset that moves by a set number of Hz a second (a linear drift). |
+| Impairments | Sample-rate offset | Reads the input `1 + ppm·10⁻⁶` samples apart by 4-point Lagrange interpolation: a fast clock gives fewer samples and every tone and symbol rate higher. The rate stays nominal. |
+| Impairments | IQ imbalance | I + j·g·(Q cos φ + I sin φ), then a DC offset: the mirror image sits at the textbook ratio \|1 + g·e^{jφ}\|² / \|1 − g·e^{jφ}\|² below the signal. |
+| Impairments | Multipath | A tapped delay line: tap k (complex) is the echo k samples late (`Fir`). |
+| Demod | OFDM receiver | FFT size N, cyclic prefix L, carriers and pilots as lists and ranges (`-26..-1, 1..26`), one constellation for the data carriers. Timing and the fractional carrier offset from the cyclic prefix's correlation (`acf::ofdm_cp_ml`) over 8 symbols, measured again every 64 so a clock a little off is followed; the FFT window starts L/4 early (its phase ramp undone); the channel from the pilots (each carries 1), magnitude and phase each interpolated in a straight line between them. Out: each data carrier's equalised symbol, lowest carrier first, and the index of its nearest point. |
+| Filters | Wavelet denoise | Periodic DWT of each block (Haar, Daubechies 4-tap db2 or 8-tap db4, up to 10 levels), soft thresholding of the details at the universal threshold σ·√(2 ln N) times a factor, σ the median of the finest details over 0.6745, then the inverse. |
+| Output | UDP sink, TCP sink, ZeroMQ PUB sink | Samples as little-endian 32-bit floats (I, Q), bits one a byte, frames as they are: UDP in datagrams of at most 1472 bytes (each frame its own), TCP as a client stream, ZeroMQ PUB bound to an endpoint (each run's samples one message, each frame its own). A thread of the sink's own resolves, connects or binds once the first samples come (never when the graph is only checked or built) and sends from a queue of 64; what does not fit is dropped and said once in Text out, as is a failure, after which the sink stops. Desktop only: the browser build refuses them. |
+
+- **Sample-rate hook:** `RxChannelPlugin::sample_rate_for(settings)` gives the rate one channel
+  wants; `sdr_plugin_api::decimation` plans every channel (session, offline decode, scanner,
+  Decoder block): the largest factor that keeps that rate, else the plugin's `max_sample_rate` and
+  `min_sample_rate` as before. The session plans again when a channel's settings change and
+  makes it anew at the new rate when the factor moves.
+- **ZeroMQ** is the `zeromq` crate (zmq.rs, MIT, pure Rust, no C library) on a one-thread tokio
+  runtime, desktop only.
+- Tests: noise within 0.2 dB of its level; a 1 kHz offset and a 200 Hz/s drift measured; 1000 ppm
+  gives 0.1 % fewer samples and a tone 0.1 % higher; the IQ image within 0.2 dB of the textbook
+  ratio and the DC exact; an impulse through the taps; a synthetic OFDM signal (64 carriers, 52 in
+  use, 4 pilots, QPSK) through an echo, a 0.2-carrier offset and noise 20 dB down read with no
+  symbol wrong across a re-timing; the three wavelets orthonormal with perfect reconstruction and
+  a noisy sine with a step cleaned by over 8 dB; UDP datagrams and frames, a TCP sink that connects
+  only once it runs and says once when nobody listens, and a ZeroMQ subscriber that gets a frame.
+
 ## Transmit blocks (behind the transmit gate)
 
 | Block | What it does |
@@ -469,6 +507,7 @@ APRS decoder now runs on the same code, so the AFSK1200 example decodes exactly 
 ## Receiver graphs never transmit
 
 - On a receiver, Radio sink drops its input; no block writes to a radio.
+- The socket sinks send data to other programs over the network, never to a radio.
 - A flowgraph counts as the receiver's decoder: starting one stops another decoder on that radio,
   and the radio is put back when it stops.
 
@@ -512,10 +551,10 @@ Each step is usable on its own.
 7. **Files and time window:** a SigMF reader in `plugins/devices/file` (done: File source); "Run on marked signal" over
    IQ marked in the waterfall, as fast as possible (done: the box mixed to 0 Hz at up to 2.5 MS/s
    and run through `Flow` on its own thread, or in the browser's radio worker, as `engine::mix` runs).
-8. **Long tail, in value order:** frequency-translating FFT filter and polyphase channelizer (done),
-   channel-impairment blocks for testing decoders, drift and power inspectors (done), generic OFDM,
+8. **Long tail, in value order:** frequency-translating FFT filter and polyphase channelizer,
+   channel-impairment blocks for testing decoders, drift and power inspectors, generic OFDM,
    wavelets, socket/ZeroMQ outputs (desktop only), and a per-instance sample-rate hook in
-   `sdr-plugin-api`.
+   `sdr-plugin-api`. Done.
 9. **Transmit path (TRANSMISSION.md):** modulators, encoders and a radio sink, sent only by the
    Transmit tab through the transmit gate (`crates/sdr-session/src/transmit.rs`). Done (above).
 

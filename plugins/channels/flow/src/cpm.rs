@@ -45,7 +45,7 @@ pub fn make(spec: &BlockSpec, rate: f64) -> Made {
             let (metric, turn) = (vec![0.0; t.states], vec![Complex32::new(1.0, 0.0); t.states]);
             (Box::new(Coherent { t, metric, paths: VecDeque::new(), depth, turn, buf: Vec::new(), skip }), baud)
         }
-        other => return Err(format!("{id}: unknown block kind \"{other}\"")),
+        _ => return crate::impair::make(spec, rate),
     };
     Ok(b)
 }

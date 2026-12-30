@@ -606,6 +606,13 @@ out a channel, demodulate it, find the bits, show or play the result.
 - **File sinks and the time probe:** File sink writes complex or real samples to a raw or WAV file
   (desktop only). The time probe shows up to 4 traces held still by a trigger: a level crossed
   rising or falling, or a stream tag.
+- **Impairments, OFDM and wavelets:** the Impairments group spoils a clean test signal on purpose
+  (Add noise at a set level, Frequency offset with drift, Sample-rate offset in ppm, IQ imbalance
+  with DC offset, Multipath echoes), so you can see how much a receiver graph copes with. The OFDM
+  receiver reads a many-carrier signal given its FFT size, cyclic prefix, carriers and pilots, and
+  Wavelet denoise (Haar or Daubechies) cleans a noisy level while keeping its edges.
+- **Socket sinks:** UDP sink and TCP sink send samples, bits or frames to another program, such as
+  GNU Radio, as 32-bit floats or raw bytes (desktop only). Nothing connects until the graph runs.
 - **Filter designer:** give the type, edges, transition width, ripple and attenuation; it designs
   a windowed (Kaiser, Hamming, Hann, Blackman) or equiripple filter with the fewest taps that meet
   them, and shows the taps and the response under its parameters while the graph runs.
@@ -649,7 +656,8 @@ out a channel, demodulate it, find the bits, show or play the result.
   only that tab sends it: the same gate, Enable transmit, a click on Send, the ON AIR bar with Stop,
   the timeout and the log. Wire Transmit signal straight into Radio sink, at the transmit sample
   rate, so the gate checks the signal's own width; any other graph counts the whole sample rate as
-  its width (so it only fits conducted mode or wide segments) and sends for the tab's Length.
+  its width (so it only fits conducted mode or wide segments) and sends for the tab's Length. The socket sinks send data to
+  other programs, never to the radio.
 
 The same graph runs without the app: add a `flow` channel with the graph as its settings over REST
 or MCP. The design is in [specs/flowgraph.md](specs/flowgraph.md).

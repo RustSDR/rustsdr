@@ -29,10 +29,14 @@ mod equaliser;
 mod expr;
 mod fec;
 mod grc;
+mod impair;
+mod net;
+mod ofdm;
 mod script;
 mod sinks;
 mod stream;
 mod transmit;
+mod wavelet;
 
 pub use blocks::{AUDIO_RATE, GROUPS, KINDS, Kind, Param, kind_of};
 pub use equaliser::inspector;
@@ -153,6 +157,7 @@ pub fn ports(b: &BlockSpec) -> (Vec<PortType>, Vec<PortType>) {
         "pad_out" => (vec![pad(b)], vec![]),
         "time_probe" => (vec![PortType::Real; sinks::traces(b)], vec![]),
         "channelizer" => (vec![PortType::Complex], vec![PortType::Complex; channelize::channels(b)]),
+        "udp_sink" | "tcp_sink" | "zmq_pub_sink" => (vec![pad(b)], vec![]),
         "hier" => {
             let g = b.inner().unwrap_or_default();
             let of = |k: &str| g.blocks.iter().filter(|x| x.kind == k).map(pad).collect();
@@ -602,10 +607,16 @@ impl RxChannelPlugin for FlowPlugin {
         ChannelDescriptor { id: "flow", name: "Flowgraph", min_sample_rate: 48_000.0 }
     }
 
-    // "Receiver IQ" decimates to the rate the graph asks for, up to 2.5 MS/s.
-    // shortcut: every flowgraph runs at up to 2.5 MS/s; add a per-instance rate hook to sdr-plugin-api when graphs get heavy.
+    // For callers that plan without the graph (the scanner, the Decoder block).
     fn max_sample_rate(&self) -> Option<f64> {
         Some(2.5e6)
+    }
+
+    // The host decimates to the highest rate a Receiver IQ asks for, so a narrow graph does not
+    // take 2.5 MS/s only to throw most of it away; a graph with none (sources only) needs the least.
+    fn sample_rate_for(&self, settings: &Value) -> Option<f64> {
+        let flat = resolve(&parse(settings.clone()).ok()?).ok()?;
+        Some(flat.blocks.iter().filter(|b| b.kind == "iq_in").map(|b| b.num("rate_hz")).fold(self.descriptor().min_sample_rate, f64::max))
     }
 
     fn create(&self, settings: Value, input_rate: f64) -> Result<Box<dyn RxChannel>> {

@@ -35,3 +35,12 @@ web-time = "1"
 sdr-ch-radio = { path = "../radio" }
 # The transmit gate, to test Radio sink behind it.
 sdr-session = { path = "../../../crates/sdr-session" }
+
+# The socket sinks (desktop only): zmq.rs is ZeroMQ in pure Rust (no C library); tokio runs it and
+# carries the sinks' data to their threads.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+zeromq = { version = "0.7", default-features = false, features = ["tokio-runtime", "tcp-transport"] }
+tokio = { version = "1", features = ["rt", "sync"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+tokio = { version = "1", features = ["rt", "sync", "time"] }

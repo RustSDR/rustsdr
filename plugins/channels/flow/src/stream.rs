@@ -25,7 +25,7 @@ pub fn make(spec: &BlockSpec, rate: f64) -> Made {
             let src = if spec.kind == "signal_source" {
                 Src::Signal { wave: spec.choice("wave"), step: n("freq_hz") / to, phase: 0.0, amp: n("amplitude") as f32 }
             } else {
-                Src::Noise { uniform: spec.choice("dist") == 1, amp: n("amplitude") as f32, seed: 0x9E37_79B9_7F4A_7C15 }
+                Src::Noise { uniform: spec.choice("dist") == 1, amp: n("amplitude") as f32, rng: Rng::default() }
             };
             (Box::new(Source { pace: Pace::new(rate, to), src }), to)
         }
@@ -125,7 +125,7 @@ impl Pace {
 
 enum Src {
     Signal { wave: usize, step: f64, phase: f64, amp: f32 },
-    Noise { uniform: bool, amp: f32, seed: u64 },
+    Noise { uniform: bool, amp: f32, rng: Rng },
 }
 
 struct Source {
@@ -151,26 +151,37 @@ impl Block for Source {
                     *phase = (p + *step).rem_euclid(1.0);
                 }
             }
-            Src::Noise { uniform, amp, seed } => {
-                // xorshift64*, uniform in [0, 1).
-                let mut u = || {
-                    *seed ^= *seed >> 12;
-                    *seed ^= *seed << 25;
-                    *seed ^= *seed >> 27;
-                    (seed.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
-                };
+            Src::Noise { uniform, amp, rng } => {
                 for _ in 0..n {
-                    let v = if *uniform {
-                        Complex32::new((2.0 * u() - 1.0) as f32, (2.0 * u() - 1.0) as f32)
-                    } else {
-                        // Box-Muller; each part has variance 1/2, so the complex RMS is 1.
-                        let (r, a) = ((-(1.0 - u()).ln()).sqrt(), TAU * u());
-                        Complex32::from_polar(r as f32, a as f32)
-                    };
+                    let v = if *uniform { Complex32::new((2.0 * rng.uniform() - 1.0) as f32, (2.0 * rng.uniform() - 1.0) as f32) } else { rng.gauss() };
                     out.push(v * *amp);
                 }
             }
         }
+    }
+}
+
+/// Seeded noise, so a graph tried twice gives the same samples.
+pub(crate) struct Rng(u64);
+impl Default for Rng {
+    fn default() -> Self {
+        Self(0x9E37_79B9_7F4A_7C15)
+    }
+}
+impl Rng {
+    /// xorshift64*, uniform in [0, 1).
+    pub(crate) fn uniform(&mut self) -> f64 {
+        let s = &mut self.0;
+        *s ^= *s >> 12;
+        *s ^= *s << 25;
+        *s ^= *s >> 27;
+        (s.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// Complex Gaussian noise by Box-Muller; each part has variance 1/2, so the RMS is 1.
+    pub(crate) fn gauss(&mut self) -> Complex32 {
+        let (r, a) = ((-(1.0 - self.uniform()).ln()).sqrt(), TAU * self.uniform());
+        Complex32::from_polar(r as f32, a as f32)
     }
 }
 
