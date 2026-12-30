@@ -477,6 +477,12 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   only when you click *On* or *Off*: nothing is sent by itself, there are no rules and no schedules.
   While MQTT is off or not connected the tab says so and the buttons are disabled. The devices are
   kept in the settings.
+- **Pager rules** (Settings › Network › *Watch list on decodes*, rule type *Pager*): match POCSAG
+  and FLEX messages by capcode (numbers and ranges, `1234, 2000-2099`; empty for any) and/or text
+  the message contains (`*` for any run, case ignored). Each rule sends its matches where you tick:
+  a notice, the computer's speech reading the capcode and message, a JSON message (`capcode`,
+  `protocol`, `function`, `text`, `freq_hz`, the rule) on an MQTT topic of its own, and the phone
+  push set up below the rules. Like every watch rule it reports at most once per quiet time.
 - **🔌 Bench instruments (SCPI)** (☰ menu, desktop): talks to a signal generator, spectrum
   analyser or power meter on the network over SCPI (LXI raw socket, TCP port 5025; type `host` or
   `host:port`). Type a command and press Enter or *Send*: a command with `?` waits up to 3 s for its

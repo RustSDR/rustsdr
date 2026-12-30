@@ -38,18 +38,17 @@ pub(crate) fn spoken_text(hz: f64) -> String {
 /// Speaks `text` with the OS's speech (macOS `say`, Windows System.Speech, Linux `spd-say` or
 /// `espeak`), in the background. Missing speech is silently skipped.
 #[cfg(not(target_arch = "wasm32"))]
-fn speak(text: String) {
+pub(crate) fn speak(text: String) {
     use std::process::{Command, Stdio};
     std::thread::spawn(move || {
         let run = |prog: &str, args: &[&str]| {
-            Command::new(prog).args(args).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok()
+            Command::new(prog).args(args).env("RUSTSDR_SAY", &text).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok()
         };
         if cfg!(target_os = "macos") {
             run("say", &[&text]);
         } else if cfg!(windows) {
-            // `text` is digits, a dot and a unit word only, so it is safe inside the quotes.
-            let ps = format!("Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak('{text}')");
-            run("powershell", &["-NoProfile", "-Command", &ps]);
+            // Read from the environment: decoded text (pager messages) must not become script.
+            run("powershell", &["-NoProfile", "-Command", "Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak($env:RUSTSDR_SAY)"]);
         } else if !run("spd-say", &["--wait", &text]) {
             run("espeak", &[&text]);
         }

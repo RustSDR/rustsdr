@@ -2,6 +2,8 @@
 //! callsign glob (`W1*`), a distance (DX beyond N km), a frequency, or a named event (a decoder,
 //! optionally with text its line must contain). When a decode matches a rule, one notice and one
 //! MQTT message go out, and — if the user opted in — a push to the phone through ntfy or Telegram.
+//! A pager rule (POCSAG/FLEX capcodes and/or message text) instead goes where its own route says:
+//! notice, speech, its own MQTT topic, the push.
 //! Each rule reports at most once per quiet-time window, so a chatty station is not a flood.
 //!
 //! Distinct from the activity monitor's watch list (`ui::watch`), which watches frequency ranges
@@ -35,6 +37,53 @@ pub(crate) enum Rule {
     Freq(f64),
     /// A decoder (its card id), and optional text the decoded line must contain.
     Event { kind: String, text: String },
+    /// A pager message: capcodes ("1234, 2000-2099", empty for any) and/or text it contains
+    /// (`*` for any run), sent where `route` says.
+    Pager { capcodes: String, text: String, route: Route },
+}
+
+/// Where a pager rule's matches go.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct Route {
+    pub(crate) notice: bool,
+    pub(crate) speak: bool,
+    /// A JSON message on this MQTT topic; empty for none.
+    pub(crate) topic: String,
+    pub(crate) push: bool,
+}
+
+impl Default for Route {
+    fn default() -> Self {
+        Self { notice: true, speak: false, topic: String::new(), push: false }
+    }
+}
+
+impl Route {
+    fn any(&self) -> bool {
+        self.notice || self.speak || self.push || !self.topic.trim().is_empty()
+    }
+
+    fn summary(&self) -> String {
+        let topic = format!("MQTT {}", self.topic.trim());
+        [(self.notice, "notice"), (self.speak, "speech"), (!self.topic.trim().is_empty(), topic.as_str()), (self.push, "push")]
+            .into_iter()
+            .filter_map(|(on, s)| on.then_some(s))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// "1234, 2000-2099" → inclusive capcode ranges; `None` if a part is neither a number nor a range.
+fn capcode_ranges(spec: &str) -> Option<Vec<(u64, u64)>> {
+    spec.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let (a, b) = s.split_once('-').unwrap_or((s, s));
+            Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+        })
+        .collect()
 }
 
 impl Rule {
@@ -47,6 +96,10 @@ impl Rule {
                 d.kind.eq_ignore_ascii_case(kind)
                     && (text.is_empty() || d.text.to_ascii_lowercase().contains(&text.to_ascii_lowercase()))
             }
+            Rule::Pager { capcodes, text, .. } => {
+                d.address.is_some_and(|a| capcode_ranges(capcodes).is_some_and(|r| r.is_empty() || r.iter().any(|&(lo, hi)| (lo..=hi).contains(&a))))
+                    && (text.is_empty() || glob_match(format!("*{text}*").as_bytes(), d.text.as_bytes()))
+            }
         }
     }
 
@@ -58,6 +111,9 @@ impl Rule {
             Rule::Freq(hz) => format!("Frequency {}", crate::app::fmt_hz(*hz)),
             Rule::Event { kind, text } if text.is_empty() => format!("Event {kind}"),
             Rule::Event { kind, text } => format!("Event {kind} \u{201c}{text}\u{201d}"),
+            Rule::Pager { capcodes, text, .. } if text.is_empty() => format!("Pager {capcodes}"),
+            Rule::Pager { capcodes, text, .. } if capcodes.is_empty() => format!("Pager \u{201c}{text}\u{201d}"),
+            Rule::Pager { capcodes, text, .. } => format!("Pager {capcodes} \u{201c}{text}\u{201d}"),
         }
     }
 }
@@ -74,6 +130,8 @@ pub(crate) struct Decode<'a> {
     pub freq_hz: Option<f64>,
     /// The decoded line, for an Event rule's text match.
     pub text: &'a str,
+    /// A pager message's capcode; `None` for any other decode.
+    pub address: Option<u64>,
 }
 
 /// `*` wildcard match (no `?`), case-insensitive; classic backtracking so it needs no allocation.
@@ -146,18 +204,22 @@ impl Default for DecodeWatchPrefs {
 #[derive(Default)]
 pub(crate) struct DecodeWatch {
     last: HashMap<String, f64>,
-    /// Draft rule type: 0 call, 1 DX, 2 frequency, 3 event.
+    /// Draft rule type: 0 call, 1 DX, 2 frequency, 3 event, 4 pager.
     sel: u8,
-    /// Draft primary value and (for an event) the text.
+    /// Draft primary value and (for an event or pager) the text.
     a: String,
     b: String,
+    route: Route,
 }
 
-const KIND_NAMES: [&str; 4] = ["Callsign", "DX distance", "Frequency", "Event"];
+const KIND_NAMES: [&str; 5] = ["Callsign", "DX distance", "Frequency", "Event", "Pager"];
 
 /// Builds a rule from the add-row draft, or `None` if the value does not parse.
-fn draft_rule(sel: u8, a: &str, b: &str) -> Option<Rule> {
+fn draft_rule(sel: u8, a: &str, b: &str, route: &Route) -> Option<Rule> {
     match sel {
+        4 if !(a.is_empty() && b.is_empty()) && capcode_ranges(a).is_some() && route.any() => {
+            Some(Rule::Pager { capcodes: a.to_string(), text: b.to_string(), route: route.clone() })
+        }
         0 if !a.is_empty() => Some(Rule::Call(a.to_string())),
         1 => a.parse().ok().map(Rule::Dx),
         2 => a.parse::<f64>().ok().map(|mhz| Rule::Freq(mhz * 1e6)),
@@ -172,7 +234,7 @@ impl App {
         if !theme::fold(
             ui,
             "Watch list on decodes",
-            "Your own rules over what the decoders hear: a callsign like W1*, a distance (DX beyond N km), a frequency, or a decoder event. A match raises one notice and one MQTT message per rule per quiet time, and — if you turn it on — a push to your phone.",
+            "Your own rules over what the decoders hear: a callsign like W1*, a distance (DX beyond N km), a frequency, or a decoder event. A match raises one notice and one MQTT message per rule per quiet time, and — if you turn it on — a push to your phone. A pager rule (POCSAG/FLEX capcodes and/or message text) goes to the notice, speech, its own MQTT topic and the push as you tick them.",
         ) {
             return;
         }
@@ -180,6 +242,9 @@ impl App {
         for (i, r) in self.prefs.decode_watch.rules.iter().enumerate() {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(r.label()).monospace());
+                if let Rule::Pager { route, .. } = r {
+                    ui.label(RichText::new(format!("\u{2192} {}", route.summary())).small().color(theme::TEXT_DIM));
+                }
                 if ui.small_button("Remove").clicked() {
                     remove = Some(i);
                 }
@@ -191,7 +256,7 @@ impl App {
         }
 
         // The add-rule row, edited through local copies so prefs and the draft are never borrowed at once.
-        let (mut sel, mut a, mut b) = (self.decodewatch.sel, self.decodewatch.a.clone(), self.decodewatch.b.clone());
+        let (mut sel, mut a, mut b, mut route) = (self.decodewatch.sel, self.decodewatch.a.clone(), self.decodewatch.b.clone(), self.decodewatch.route.clone());
         let mut add = false;
         ui.horizontal(|ui| {
             egui::ComboBox::from_id_salt("watchkind").selected_text(KIND_NAMES[sel as usize]).show_ui(ui, |ui| {
@@ -211,6 +276,10 @@ impl App {
                     ui.add(TextEdit::singleline(&mut a).hint_text("145.800").desired_width(80.0));
                     ui.label("MHz");
                 }
+                4 => {
+                    ui.add(TextEdit::singleline(&mut a).hint_text("1234, 2000-2099").desired_width(110.0)).on_hover_text("Capcodes: numbers and ranges, comma-separated; empty for any");
+                    ui.add(TextEdit::singleline(&mut b).hint_text("text (optional)").desired_width(100.0)).on_hover_text("Only messages containing this text, * for any run (FIRE*STATION)");
+                }
                 _ => {
                     ui.add(TextEdit::singleline(&mut a).hint_text("sstv").desired_width(70.0)).on_hover_text("A decoder's id (sstv, ft8, aprs, pager…)");
                     ui.add(TextEdit::singleline(&mut b).hint_text("text (optional)").desired_width(100.0)).on_hover_text("Only when the decoded line contains this text");
@@ -220,8 +289,19 @@ impl App {
                 add = true;
             }
         });
+        if sel == 4 {
+            ui.horizontal(|ui| {
+                ui.label("Send to");
+                ui.checkbox(&mut route.notice, "Notice");
+                ui.checkbox(&mut route.speak, "Speak").on_hover_text("Read the capcode and message aloud with the computer's speech");
+                ui.checkbox(&mut route.push, "Push").on_hover_text("The phone push set up below");
+                ui.add(TextEdit::singleline(&mut route.topic).hint_text("MQTT topic (optional)").desired_width(150.0))
+                    .on_hover_text("Each match as JSON (capcode, protocol, function, text, frequency) on this topic of your MQTT broker");
+            });
+        }
         self.decodewatch.sel = sel;
-        if add && let Some(rule) = draft_rule(sel, a.trim(), b.trim()) {
+        self.decodewatch.route = route.clone();
+        if add && let Some(rule) = draft_rule(sel, a.trim(), b.trim(), &route) {
             self.prefs.decode_watch.rules.push(rule);
             a.clear();
             b.clear();
@@ -305,7 +385,8 @@ impl App {
         let text: String = [p["text"].as_str(), p["satellite"].as_str(), p["mode"].as_str(), p["name"].as_str()].into_iter().flatten().collect::<Vec<_>>().join(" ");
         // An Event rule names the decoder, not the raw event kind (sstv sends "picture"/"sstv_line").
         let running = self.rig.dec.running.unwrap_or(kind);
-        let d = Decode { kind: running, call, dist_km, freq_hz, text: &text };
+        let address = if kind == "pager" { p["address"].as_u64() } else { None };
+        let d = Decode { kind: running, call, dist_km, freq_hz, text: &text, address };
 
         let quiet = (self.prefs.decode_watch.quiet_min * 60.0).max(1.0);
         let now = self.now;
@@ -314,10 +395,35 @@ impl App {
             fired(rules, &self.decodewatch.last, &d, now, quiet).into_iter().map(|i| rules[i].clone()).collect()
         };
         // The line to report: the decoded text, else the callsign, else the decoder.
-        let line = p["text"].as_str().map(str::trim).filter(|s| !s.is_empty()).or(call).unwrap_or(running).replace(['\r', '\n'], " ");
+        let mut line = p["text"].as_str().map(str::trim).filter(|s| !s.is_empty()).or(call).unwrap_or(running).replace(['\r', '\n'], " ");
+        if let Some(a) = address {
+            line = format!("{a}: {line}");
+        }
         for rule in hits {
             self.decodewatch.last.insert(rule.label(), now);
-            self.decodewatch_report(&rule, &line, freq_hz);
+            match &rule {
+                Rule::Pager { route, .. } => self.decodewatch_route(&rule.label(), route, &line, freq_hz, p),
+                _ => self.decodewatch_report(&rule, &line, freq_hz),
+            }
+        }
+    }
+
+    /// A pager rule's match, to each destination its route ticks.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn decodewatch_route(&mut self, label: &str, route: &Route, line: &str, freq_hz: Option<f64>, p: &serde_json::Value) {
+        let at = freq_hz.map_or(String::new(), |f| format!(" \u{00b7} {}", crate::app::fmt_hz(f)));
+        let notice = format!("\u{1F4DF}  {label}{at}: {line}");
+        if route.notice {
+            self.toast(notice.clone(), false);
+        }
+        if route.speak {
+            super::bigfreq::speak(format!("Pager {line}"));
+        }
+        if !route.topic.trim().is_empty() {
+            self.mqtt_send(vec![pager_msg(route.topic.trim(), label, p, freq_hz)]);
+        }
+        if route.push {
+            self.decodewatch_push(&notice);
         }
     }
 
@@ -368,12 +474,77 @@ impl App {
     }
 }
 
+/// A pager match as JSON on the rule's own topic, not retained: the page's fields and the RF frequency.
+#[cfg(not(target_arch = "wasm32"))]
+fn pager_msg(topic: &str, rule: &str, p: &serde_json::Value, freq_hz: Option<f64>) -> sdr_mqtt::ha::Msg {
+    let m = serde_json::json!({ "kind": "pager", "rule": rule, "capcode": p["address"], "protocol": p["protocol"], "function": p["function"],
+        "text": p["text"], "freq_hz": freq_hz.map(f64::round) });
+    sdr_mqtt::ha::Msg { topic: topic.to_string(), payload: m.to_string(), retain: false }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn dec<'a>(kind: &'a str, call: Option<&'a str>, dist_km: Option<f64>, freq_hz: Option<f64>, text: &'a str) -> Decode<'a> {
-        Decode { kind, call, dist_km, freq_hz, text }
+        Decode { kind, call, dist_km, freq_hz, text, address: None }
+    }
+
+    fn page<'a>(address: u64, text: &'a str) -> Decode<'a> {
+        Decode { kind: "pager", call: None, dist_km: None, freq_hz: None, text, address: Some(address) }
+    }
+
+    #[test]
+    fn capcodes_parse() {
+        assert_eq!(capcode_ranges("1234, 2000-2099"), Some(vec![(1234, 1234), (2000, 2099)]));
+        assert_eq!(capcode_ranges(" "), Some(vec![]));
+        assert_eq!(capcode_ranges("12a"), None);
+        assert_eq!(capcode_ranges("1-x"), None);
+    }
+
+    #[test]
+    fn pager_rules_match() {
+        let route = Route::default();
+        let rules = vec![
+            Rule::Pager { capcodes: "1234, 2000-2099".into(), text: String::new(), route: route.clone() },
+            Rule::Pager { capcodes: String::new(), text: "fire*station".into(), route: route.clone() },
+            Rule::Pager { capcodes: "500".into(), text: "TEST".into(), route },
+        ];
+        let last = HashMap::new();
+        // Capcode list and range.
+        assert_eq!(fired(&rules, &last, &page(1234, "hello"), 0.0, 60.0), vec![0]);
+        assert_eq!(fired(&rules, &last, &page(2099, "hello"), 0.0, 60.0), vec![0]);
+        assert!(fired(&rules, &last, &page(2100, "hello"), 0.0, 60.0).is_empty());
+        // Any capcode, text glob anywhere in the message, case-insensitive.
+        assert_eq!(fired(&rules, &last, &page(7, "Call: FIRE at north station 3"), 0.0, 60.0), vec![1]);
+        // Both capcode and text needed.
+        assert_eq!(fired(&rules, &last, &page(500, "a test page"), 0.0, 60.0), vec![2]);
+        assert!(fired(&rules, &last, &page(500, "other"), 0.0, 60.0).is_empty());
+        // Not a pager message: never.
+        assert!(fired(&rules, &last, &dec("pager", None, None, None, "fire station"), 0.0, 60.0).is_empty());
+        // Debounced per rule like the others.
+        let last = HashMap::from([(rules[0].label(), 0.0)]);
+        assert!(fired(&rules, &last, &page(1234, "again"), 30.0, 60.0).is_empty());
+        assert_eq!(fired(&rules, &last, &page(1234, "again"), 60.0, 60.0), vec![0]);
+    }
+
+    #[test]
+    fn pager_draft_needs_a_match_and_a_destination() {
+        let r = Route::default();
+        assert!(draft_rule(4, "1234", "", &r).is_some());
+        assert!(draft_rule(4, "", "fire", &r).is_some());
+        assert!(draft_rule(4, "", "", &r).is_none());
+        assert!(draft_rule(4, "12a", "", &r).is_none());
+        assert!(draft_rule(4, "1234", "", &Route { notice: false, ..r }).is_none());
+    }
+
+    #[test]
+    fn pager_message_json() {
+        let p = serde_json::json!({ "protocol": "POCSAG", "baud": 1200, "address": 1234, "function": 3, "kind": "alpha", "text": "FIRE", "freq_hz": 120.0 });
+        let m = pager_msg("home/pager", "Pager 1234", &p, Some(466_075_000.4));
+        assert_eq!((m.topic.as_str(), m.retain), ("home/pager", false));
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&m.payload).unwrap(),
+            serde_json::json!({ "kind": "pager", "rule": "Pager 1234", "capcode": 1234, "protocol": "POCSAG", "function": 3, "text": "FIRE", "freq_hz": 466_075_000.0 }));
     }
 
     #[test]
