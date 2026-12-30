@@ -404,7 +404,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
 ];
 
 /// Draws a QAM constellation scatter (equalised data cells) from a JSON array of `[i, q]` pairs.
-fn constellation(ui: &mut egui::Ui, points: &Value) {
+pub(crate) fn constellation(ui: &mut egui::Ui, points: &Value) {
     let pts: Vec<[f32; 2]> = points
         .as_array()
         .map(|a| {
@@ -908,8 +908,9 @@ pub(crate) struct DecoderState {
     pub dab_slide: Option<(u64, String, egui::TextureHandle)>,
     /// DRM: last `station` and `status` events.
     pub drm: Value,
-    /// FreeDV: the last `freedv` status.
+    /// FreeDV: the last `freedv` status, and Mondrian's displays (`mondrian_status`).
     pub freedv: Value,
+    pub mondrian: Value,
     /// Weather satellite picture per channel: (width, 8-bit gray rows); status; channel shown.
     pub wx: BTreeMap<String, (usize, Vec<u8>)>,
     /// When each of those rows came (Unix seconds), to put the picture on the map.
@@ -2033,6 +2034,7 @@ impl App {
                 return;
             }
             "freedv" => st.freedv = p,
+            "mondrian_status" => st.mondrian = p,
             "freedv_station" => {
                 let line = crate::ui::freedv::station_line(&p);
                 st.log.push_front((now, line, p));

@@ -10,7 +10,10 @@
 //! `not_installed`, `desktop_only` or `error`) with `voice_detail` (the weights in use, or why
 //! there is no voice: the station ID and displays work without it), and emits
 //! `freedv_station` `{signal, callsign, grid, snr_db, freq_offset_hz}` once per transmission when
-//! its station ID decodes.
+//! its station ID decodes, and `mondrian_status` with each status for its displays:
+//! `{constellation: [[i, q]…] (the last frame's equalized carriers), carrier_snr_db: [47], impulse:
+//! [64 powers, 0.125 ms apart from −1.5 ms] (both empty while unlocked), search: [240 ratios, 1 ms
+//! apart], search_threshold}`.
 
 // The browser build only reports that FreeDV needs the desktop app: the decoding parts stay idle.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -275,6 +278,9 @@ impl RxChannel for FreeDv {
         if self.since_status >= STATUS_S * self.input_rate {
             self.since_status = 0.0;
             out.events.push(PluginEvent { source: 0, kind: "freedv".into(), payload: self.status() });
+            if let Some(rx) = self.mondrian.as_ref().filter(|_| self.settings.mode == Mode::Mondrian) {
+                out.events.push(PluginEvent { source: 0, kind: "mondrian_status".into(), payload: displays(rx) });
+            }
         }
     }
 
@@ -302,6 +308,16 @@ impl RxChannel for FreeDv {
         self.settings = new;
         Ok(())
     }
+}
+
+/// Mondrian's displays, rounded to keep the event small.
+fn displays(rx: &mondrian::Receiver) -> Value {
+    let r = |x: f32| (x * 100.0).round() / 100.0;
+    let (iq, snr) = rx.scope().map_or((Vec::new(), Vec::new()), |(iq, snr)| (iq.iter().map(|z| [r(z.re), r(z.im)]).collect(), snr.iter().map(|&s| r(s)).collect()));
+    let peak = rx.impulse().map_or(1.0, |p| p.iter().fold(1e-20, |a: f32, &b| a.max(b)));
+    let impulse: Vec<f32> = rx.impulse().map_or(Vec::new(), |p| p.iter().map(|&x| r(x / peak)).collect());
+    let search: Vec<f32> = rx.search().0.iter().map(|&x| r(x)).collect();
+    json!({ "constellation": iq, "carrier_snr_db": snr, "impulse": impulse, "search": search, "search_threshold": mondrian::SEARCH_THRESHOLD })
 }
 
 #[cfg(test)]
@@ -359,9 +375,15 @@ mod tests {
         assert_eq!(named[0].payload["callsign"], "K1ABC");
         assert_eq!(named[0].payload["grid"], "FN42");
         assert!((named[0].payload["freq_offset_hz"].as_f64().unwrap() - 80.0).abs() < 3.0);
-        let last = &out.events.last().unwrap().payload;
+        let last = &out.events.iter().rfind(|e| e.kind == "freedv").unwrap().payload;
         assert_eq!((last["state"].as_str(), last["signal"].as_str(), last["overs"].as_u64()), (Some("listening"), Some("Mondrian 1"), Some(1)));
         assert_eq!(ch.settings(), json!({ "mode": "mondrian" }));
+        let shown = out.events.iter().filter(|e| e.kind == "mondrian_status").map(|e| &e.payload).find(|p| p["constellation"].as_array().is_some_and(|a| !a.is_empty())).expect("displays while locked");
+        assert_eq!((shown["constellation"].as_array().unwrap().len(), shown["carrier_snr_db"].as_array().unwrap().len(), shown["impulse"].as_array().unwrap().len(), shown["search"].as_array().unwrap().len()), (188, 47, 64, 240));
+        let imp: Vec<f64> = shown["impulse"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        let at = imp.iter().position(|&v| v == 1.0).unwrap();
+        // Index 12 is the FFT window's start, which is 0.5 ms (4 samples) early.
+        assert!((13..20).contains(&at), "one path, near index 16: {at}");
         // The voice needs the weights: without them a clear way to get them, and no sound.
         #[cfg(not(target_arch = "wasm32"))]
         if sdr_freedv::mondrian::weights().is_none() {

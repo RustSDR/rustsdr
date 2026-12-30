@@ -42,6 +42,7 @@ const CLEAR_DB: f32 = -3.0;
 /// correlation (1 ms bins over a 240 ms frame pair, as a ratio to its mean; a lock needs about 9).
 pub const IMPULSE_POINTS: usize = 64;
 pub const SEARCH_POINTS: usize = 240;
+pub const SEARCH_THRESHOLD: f32 = ACQ_THRESHOLD;
 
 /// What the receiver reports.
 #[derive(Clone, Debug, Default, PartialEq)]

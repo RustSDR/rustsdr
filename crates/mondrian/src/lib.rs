@@ -20,7 +20,7 @@ mod rx;
 pub mod tx;
 
 pub use net::Decoder;
-pub use rx::{Receiver, Status};
+pub use rx::{IMPULSE_POINTS, Receiver, SEARCH_POINTS, SEARCH_THRESHOLD, Status};
 
 /// Modem sample rate, and the decoder's speech rate.
 pub const MODEM_RATE: f64 = 8_000.0;

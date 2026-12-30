@@ -63,6 +63,13 @@ To listen beside another receiver, add the decoder on its own VFO as with the ot
 
 RustSDR's Mondrian receiver is its own port of the Mondrian library and needs no download for this part. While it hears a station the page says **Receiving Mondrian 1** with the SNR (in 3 kHz) and how far off tune it is. "Mondrian 1" is the signal number: stations with the same number understand each other. Every station sends its callsign and locator, repeated every 4.8 s, and the page shows them once read and lists the **stations heard**, newest first. The end of each transmission is marked, so the receiver stops at once; the page counts the transmissions heard.
 
+Below the status, four small displays show what the receiver sees:
+
+- **Constellation:** the last frame's 188 equalized carriers. The voice carriers are the speech network's own values, so they form a round cloud rather than a grid; the station ID's carriers sit at +1 and −1 on the horizontal axis.
+- **SNR per carrier:** each carrier's SNR, 350 Hz on the left to 2650 Hz on the right. A dip is a notch from multipath or an interfering signal; the speech network treats those carriers as missing.
+- **Impulse response:** the channel as the latest pilot saw it, over about 8 ms. One spike is a single path; more spikes are echoes from different layers of the ionosphere.
+- **Search:** what the last search for a signal saw, the pilot correlation over 240 ms as a ratio to its mean. A spike above the dashed line locks the receiver. It changes only while nothing is locked.
+
 **The voice** needs the speech network's weights, which RustSDR does not include. The page offers two downloads from the mondrian-vocoder project on GitHub: **Mondrian voice** (15 MB, the best sound) and **Mondrian Lite voice** (3.2 MB, a quarter of the computing, a little rougher on good signals). Both receive every Mondrian 1 station. Each download is checked against the checksum the project publishes, so a changed or damaged file is refused, and is kept in RustSDR's settings folder in `freedv/`; the full one is used when both are there. On the command line: `rustsdr freedv mondrian` or `rustsdr freedv mondrian-lite`. The weights were trained on public speech collections under CC BY 4.0. The page then says which weights it plays the voice with. `RUSTSDR_MONDRIAN_WEIGHTS` points to a weights file kept elsewhere (only the published ones are accepted). The browser build cannot load the weights, so there it shows the station ID without the voice. To remove the voice, delete `mondrian.bin` or `mondrian_lite.bin` in that folder.
 
 The demo radio has a Mondrian station on 14.236 MHz (W1MDR, FN31): it sends 10 s overs with made-up voice values, so its station ID is real and its voice is not.

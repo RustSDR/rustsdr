@@ -20,6 +20,31 @@ pub(crate) fn summary(s: &Value) -> String {
     }
 }
 
+/// A small plot of `v` across the width, as a line or bars, with a dashed level at `mark`.
+fn trace(ui: &mut egui::Ui, v: &[f32], mark: Option<f32>, bars: bool) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(220.0, 170.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, theme::PANEL);
+    if v.is_empty() {
+        return;
+    }
+    let lo = v.iter().copied().chain(mark).fold(0.0f32, f32::min);
+    let hi = v.iter().copied().chain(mark).fold(lo + 1e-6, f32::max);
+    let y = |x: f32| rect.bottom() - (x - lo) / (hi - lo) * rect.height() * 0.95;
+    let x = |i: usize| rect.left() + (i as f32 + 0.5) * rect.width() / v.len() as f32;
+    if let Some(m) = mark {
+        painter.add(egui::Shape::dashed_line(&[egui::pos2(rect.left(), y(m)), egui::pos2(rect.right(), y(m))], (1.0, theme::WARN), 4.0, 4.0));
+    }
+    if bars {
+        for (i, &s) in v.iter().enumerate() {
+            painter.line_segment([egui::pos2(x(i), y(lo.max(0.0))), egui::pos2(x(i), y(s))], (2.0, theme::GOOD));
+        }
+    } else {
+        let pts: Vec<egui::Pos2> = v.iter().enumerate().map(|(i, &s)| egui::pos2(x(i), y(s))).collect();
+        painter.add(egui::Shape::line(pts, (1.2, theme::GOOD)));
+    }
+}
+
 /// One station heard on Mondrian, for the decoder's log.
 pub(crate) fn station_line(p: &Value) -> String {
     format!(
@@ -160,8 +185,42 @@ impl App {
             }
         });
         if mondrian {
+            self.mondrian_displays(ui);
             self.mondrian_stations(ui);
         }
+    }
+
+    /// Mondrian's receiver displays: constellation, SNR per carrier, impulse response, search.
+    fn mondrian_displays(&self, ui: &mut egui::Ui) {
+        let d = &self.rig.dec.mondrian;
+        let vals = |k: &str| -> Vec<f32> { d[k].as_array().into_iter().flatten().filter_map(Value::as_f64).map(|v| v as f32).collect() };
+        let threshold = d["search_threshold"].as_f64().map(|t| t as f32);
+        ui.horizontal_wrapped(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Constellation").small().color(theme::TEXT_DIM));
+                crate::ui::decoders::constellation(ui, &d["constellation"]);
+            })
+            .response
+            .on_hover_text("The last frame's 188 equalized carriers. The voice carriers are the speech network's own values, so they form a cloud, not a grid; the station ID's carriers sit at +1 and −1 on the horizontal axis.");
+            ui.vertical(|ui| {
+                ui.label(RichText::new("SNR per carrier").small().color(theme::TEXT_DIM));
+                trace(ui, &vals("carrier_snr_db"), None, true);
+            })
+            .response
+            .on_hover_text("Each of the 47 carriers' SNR in dB, 350 Hz on the left to 2650 Hz on the right. A dip is a notch from multipath or an interfering signal; the speech network treats those carriers as missing.");
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Impulse response").small().color(theme::TEXT_DIM));
+                trace(ui, &vals("impulse"), None, false);
+            })
+            .response
+            .on_hover_text("The channel as the latest pilot saw it, from 1.5 ms before the receiver's timing to 6.4 ms after. One spike is a single path; more spikes are echoes from the ionosphere's layers.");
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Search").small().color(theme::TEXT_DIM));
+                trace(ui, &vals("search"), threshold, false);
+            })
+            .response
+            .on_hover_text("What the last search for a signal saw: the pilot correlation over 240 ms, as a ratio to its mean. A spike above the line locks the receiver. Searches run only while nothing is locked.");
+        });
     }
 
     /// The Mondrian stations whose ID this receiver read, newest first.
