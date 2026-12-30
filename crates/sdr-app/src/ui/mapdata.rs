@@ -4,7 +4,9 @@
 //!   (`aircraftDatabase.csv`, crowdsourced, no licence stated; OpenSky's terms of use apply);
 //! - weather: METARs from the aviationweather.gov Data API (US government, public domain);
 //! - OpenSky Network state vectors as a second aircraft source, off by default (anonymous use:
-//!   400 requests a day, so one a minute while on).
+//!   400 requests a day, so one a minute while on);
+//! - amateur repeaters in view from OpenStreetMap (ODbL) through the Overpass API, on a click,
+//!   kept for the session.
 //!
 //! The two databases are kept in `<config>/mapdata/` on the desktop; in the browser they last the
 //! session. Everything read is untrusted: bad rows are skipped and fields are capped. The
@@ -32,6 +34,8 @@ const COASTLINE_FILE: &str = "ne_50m_land.geojson";
 pub(crate) const POTA_SPOTS_URL: &str = "https://api.pota.app/spot/activator";
 pub(crate) const SOTA_SPOTS_URL: &str = "https://api-db2.sota.org.uk/api/spots/-1/all/all";
 pub(crate) const WWFF_SPOTS_URL: &str = "https://spots.wwff.co/static/spots.json";
+/// Overpass API for OpenStreetMap queries (repeaters in view).
+const OVERPASS_URL: &str = "https://overpass-api.de/api/interpreter?data=";
 /// Longest text kept from any field.
 const FIELD_MAX: usize = 60;
 /// A download larger than this is refused (the aircraft database is about 95 MB).
@@ -238,6 +242,48 @@ pub(crate) fn parse_aircraft_db(text: &str) -> HashMap<String, String> {
     .collect()
 }
 
+/// The Overpass query for amateur repeaters in (south, west, north, east), percent-encoded.
+pub(crate) fn repeaters_query((s, w, n, e): (f64, f64, f64, f64)) -> String {
+    let q = format!("[out:json][timeout:25];nwr[\"communication:amateur_radio:repeater\"]({s:.3},{w:.3},{n:.3},{e:.3});out center 2000;");
+    q.bytes().map(|b| if b.is_ascii_alphanumeric() || b".-_".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// Repeaters from an Overpass answer (OpenStreetMap's `communication:amateur_radio:repeater`
+/// tagging: callsign, output frequency and shift in Hz, CTCSS, emission designator), as map spots.
+pub(crate) fn parse_repeaters(json: &str) -> Vec<ActivationSpot> {
+    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    v["elements"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|el| {
+            let (lat, lon) = match (el["lat"].as_f64(), el["lon"].as_f64()) {
+                (Some(a), Some(b)) => (a, b),
+                _ => (el["center"]["lat"].as_f64()?, el["center"]["lon"].as_f64()?),
+            };
+            let t = &el["tags"];
+            let tag = |k: &str| t[format!("communication:amateur_radio{k}")].as_str().map(cap).unwrap_or_default();
+            let hz = |k: &str| tag(k).replace([' ', '+'], "").parse::<f64>().ok();
+            let value = tag(":repeater");
+            let call = Some(tag(":callsign")).filter(|c| !c.is_empty()).unwrap_or(if value == "yes" { "?".into() } else { value });
+            let freq_mhz = hz(":repeater:frequency_out").map_or(0.0, |f| f / 1e6);
+            let mut about = Vec::new();
+            if let Some(s) = hz(":repeater:shift").filter(|s| *s != 0.0) {
+                about.push(format!("shift {:+.1} kHz", s / 1e3));
+            }
+            if let Some(c) = Some(tag(":repeater:ctcss")).filter(|c| !c.is_empty()) {
+                about.push(format!("CTCSS {c}"));
+            }
+            if let Some(b) = Some(tag(":repeater:toneburst")).filter(|c| !c.is_empty()) {
+                about.push(format!("tone burst {b}"));
+            }
+            let mode = tag(":repeater:modulation");
+            let name = t["name"].as_str().map(cap).unwrap_or_default();
+            Some(ActivationSpot { program: "Repeater", call, freq_mhz, mode, reference: about.join(" · "), name, lat, lon })
+        })
+        .collect()
+}
+
 /// METARs from the aviationweather.gov Data API (`/api/data/metar?bbox=…&format=json`).
 pub(crate) fn parse_metars(json: &str) -> Vec<Metar> {
     let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
@@ -330,6 +376,7 @@ enum Job {
     Pota,
     Sota,
     Wwff,
+    Repeaters,
 }
 
 /// The airports, aircraft database, zone outlines and coastline read from disk.
@@ -352,6 +399,9 @@ pub(crate) struct MapData {
     pub(crate) land: Option<Arc<sdr_session::landmask::Land>>,
     /// POTA, SOTA and WWFF activation spots, fetched on request and kept only for the session.
     pub(crate) spots: Vec<ActivationSpot>,
+    /// Amateur repeaters from OpenStreetMap, fetched for the view on request, for the session.
+    pub(crate) repeaters: Vec<ActivationSpot>,
+    pub(crate) show_repeaters: bool,
     pub(crate) show_airports: bool,
     pub(crate) show_metars: bool,
     pub(crate) show_cq_zones: bool,
@@ -548,6 +598,11 @@ impl MapData {
             Job::Pota => self.merge_spots("POTA", parse_pota(&text)),
             Job::Sota => self.merge_spots("SOTA", parse_sota(&text)),
             Job::Wwff => self.merge_spots("WWFF", parse_wwff(&text)),
+            Job::Repeaters => {
+                self.repeaters = parse_repeaters(&text);
+                self.show_repeaters = true;
+                self.status = Some(format!("{} repeaters in view (OpenStreetMap)", self.repeaters.len()));
+            }
         }
     }
 
@@ -650,7 +705,19 @@ impl MapData {
                 ui.checkbox(&mut self.show_spots, format!("Activations ({})", self.spots.len())).on_hover_text("POTA, SOTA and WWFF activations on the map. Point at one for the callsign, frequency, mode and reference.");
             }
         });
-        if self.jobs.iter().any(|j| matches!(j.0, Job::Airports | Job::AirportFreqs | Job::Aircraft | Job::CqZones | Job::ItuZones | Job::Coastline | Job::Pota | Job::Sota | Job::Wwff)) {
+        ui.horizontal_wrapped(|ui| {
+            let label = if self.repeaters.is_empty() { "Find repeaters in view" } else { "Find again in view" };
+            let r = ui.add_enabled(!self.busy(Job::Repeaters) && self.bounds.is_some(), egui::Button::new(label));
+            if r.on_hover_text("Amateur repeaters mapped in OpenStreetMap (© OpenStreetMap contributors, ODbL), fetched for the area on the map through the Overpass API only when you click; kept for this session. Coverage depends on what people have mapped: many repeaters are missing.").clicked()
+                && let Some(b) = self.bounds
+            {
+                self.start(&ctx, Job::Repeaters, &format!("{OVERPASS_URL}{}", repeaters_query(b)));
+            }
+            if !self.repeaters.is_empty() {
+                ui.checkbox(&mut self.show_repeaters, format!("Repeaters ({})", self.repeaters.len())).on_hover_text("Point at one for its callsign, output frequency, shift and tone.");
+            }
+        });
+        if self.jobs.iter().any(|j| matches!(j.0, Job::Airports | Job::AirportFreqs | Job::Aircraft | Job::CqZones | Job::ItuZones | Job::Coastline | Job::Pota | Job::Sota | Job::Wwff | Job::Repeaters)) {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(dim("Downloading…"));
@@ -791,6 +858,22 @@ mod tests {
         assert_eq!(s.len(), 1);
         assert_eq!((s[0].program, s[0].freq_mhz, s[0].name.as_str()), ("WWFF", 14.328, "Chattahoochee River"));
         assert!(parse_wwff("{}").is_empty());
+    }
+
+    #[test]
+    fn repeaters_from_openstreetmap() {
+        let json = r#"{"elements":[
+            {"type":"node","lat":55.7,"lon":12.5,"tags":{"communication:amateur_radio:repeater":"yes","communication:amateur_radio:callsign":"OZ0ABC","communication:amateur_radio:repeater:frequency_out":"145600000","communication:amateur_radio:repeater:shift":"-600000","communication:amateur_radio:repeater:ctcss":"77.0","communication:amateur_radio:repeater:modulation":"16K0F3E","name":"Mast"}},
+            {"type":"way","center":{"lat":48.1,"lon":11.6},"tags":{"communication:amateur_radio:repeater":"DB0XYZ"}},
+            {"type":"node","tags":{"communication:amateur_radio:repeater":"yes"}}
+        ]}"#;
+        let r = parse_repeaters(json);
+        assert_eq!(r.len(), 2);
+        assert_eq!((r[0].call.as_str(), r[0].freq_mhz, r[0].reference.as_str(), r[0].mode.as_str(), r[0].name.as_str()), ("OZ0ABC", 145.6, "shift -600.0 kHz · CTCSS 77.0", "16K0F3E", "Mast"));
+        assert_eq!((r[1].call.as_str(), r[1].lat, r[1].freq_mhz), ("DB0XYZ", 48.1, 0.0));
+        assert!(parse_repeaters("<html>busy</html>").is_empty());
+        let q = repeaters_query((55.0, 12.0, 56.0, 13.0));
+        assert!(q.starts_with("%5Bout%3Ajson%5D") && q.contains("55.000%2C12.000%2C56.000%2C13.000") && !q.contains(' '), "{q}");
     }
 
     #[test]

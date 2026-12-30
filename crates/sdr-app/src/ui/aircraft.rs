@@ -208,6 +208,7 @@ fn paint_spots(painter: &egui::Painter, pt: &dyn Fn(f64, f64) -> egui::Pos2, spo
         let col = match sp.program {
             "POTA" => Color32::from_rgb(40, 160, 90),
             "SOTA" => Color32::from_rgb(210, 130, 40),
+            "Repeater" => Color32::from_rgb(150, 80, 200),
             _ => Color32::from_rgb(40, 150, 190),
         };
         painter.circle(p, 4.0, col, Stroke::new(1.0, Color32::BLACK));
@@ -217,7 +218,8 @@ fn paint_spots(painter: &egui::Painter, pt: &dyn Fn(f64, f64) -> egui::Pos2, spo
         }
     }
     if let (Some((sp, _)), Some(h)) = (near, hover) {
-        let text = format!("{} · {:.3} MHz {}\n{} — {} ({})", sp.call, sp.freq_mhz, sp.mode, sp.reference, sp.name, sp.program);
+        let freq = if sp.freq_mhz > 0.0 { format!(" · {:.4} MHz", sp.freq_mhz) } else { String::new() };
+        let text = format!("{}{freq} {}\n{} — {} ({})", sp.call, sp.mode, sp.reference, sp.name, sp.program);
         let g = painter.layout(text, font, Color32::BLACK, 320.0);
         let at = h + Vec2::new(12.0, 8.0);
         painter.rect_filled(egui::Rect::from_min_size(at, g.size()).expand(3.0), 0.0, Color32::from_white_alpha(230));
@@ -1278,6 +1280,9 @@ impl App {
                         }
                         if md.show_spots {
                             paint_spots(painter, &pt, &md.spots, resp.hover_pos());
+                        }
+                        if md.show_repeaters {
+                            paint_spots(painter, &pt, &md.repeaters, resp.hover_pos());
                         }
                         if map.wx
                             && let Some(((cols, half, times), s)) = wx

@@ -79,7 +79,8 @@ pub(crate) fn ask_ai(ctx: &egui::Context, cfg: sdr_ai::Config, freq_hz: f64, mea
 pub(crate) fn get(url: &str) -> Result<Vec<u8>, String> {
     reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
-        .user_agent("RustSDR")
+        // Name and version only: some servers (OpenStreetMap's Overpass) refuse a bare name.
+        .user_agent(concat!("RustSDR/", env!("CARGO_PKG_VERSION")))
         .build()
         .and_then(|c| c.get(url).send())
         .and_then(|r| r.error_for_status())

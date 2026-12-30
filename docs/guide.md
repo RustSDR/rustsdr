@@ -1009,6 +1009,9 @@ of use apply; the owner column is never read). On the desktop both are kept in t
 Data API (public domain), every 10 minutes, coloured by flight category; pointing at one shows the
 report. *OpenSky aircraft* (off by default) adds the aircraft the OpenSky Network sees in view, once a
 minute, in blue, as a second source next to your own ADS-B (anonymous use allows 400 requests a day).
+*Find repeaters in view* fetches the amateur repeaters mapped in OpenStreetMap for the area on the
+map (Overpass API; © OpenStreetMap contributors, ODbL), only when you click, for the session: point at
+one for its callsign, output frequency, shift and tone. Many repeaters are not mapped yet.
 In the browser these work only where the site allows it (airports and aircraft types do; METAR and
 OpenSky do not).
 
