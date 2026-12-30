@@ -17,6 +17,7 @@ pub mod fec;
 pub mod lrrp;
 pub mod synth;
 
+mod callwav;
 mod dmr;
 mod dpmr;
 mod dstar;
@@ -103,6 +104,9 @@ pub struct Settings {
     /// public key, 64 octets X‖Y). Empty unless any were entered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub m17_keys: Vec<(String, String)>,
+    /// Save each call's speech as its own WAV file in this folder (needs `voice`); `None` = off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wav_dir: Option<String>,
 }
 
 /// A directory entry the decoder acts on. [`rank`] works on any [`Digital`], so trunking
@@ -166,6 +170,7 @@ impl Default for Settings {
             p25_seed: None,
             probes: false,
             m17_keys: Vec::new(),
+            wav_dir: None,
         }
     }
 }
@@ -979,6 +984,8 @@ impl DigitalChannel {
         let mut rx = Receiver::new(&settings.protocol);
         rx.p25_seed(settings.p25_seed);
         rx.set_m17_keys(&settings.m17_keys);
+        let mut speech = speech::Speech::default();
+        speech.wav = settings.wav_dir.as_ref().filter(|_| settings.voice).map(callwav::CallWavs::new);
         Self {
             // Keeps ±8 kHz: a 12.5 kHz channel with some tuning error.
             filter: Fir::lowpass(41, 8_000.0 / rate),
@@ -992,7 +999,7 @@ impl DigitalChannel {
             demod: Vec::new(),
             events: Vec::new(),
             voice: Vec::new(),
-            speech: Default::default(),
+            speech,
             calls: Vec::new(),
             errors: Vec::new(),
             samples: 0,
@@ -1068,6 +1075,14 @@ impl RxChannel for DigitalChannel {
             }
         }
         if self.settings.voice {
+            if let Some(w) = &mut self.speech.wav {
+                for e in self.events.iter().filter(|e| matches!(e.kind.as_str(), "voice_start" | "voice")) {
+                    if !e.encrypted && cc_ok(e) && rank(&self.settings.rules, e).is_some() {
+                        // A folder that cannot be written loses the recording, not the call.
+                        _ = w.start(e, callwav::utc_now());
+                    }
+                }
+            }
             for v in self.voice.drain(..) {
                 let call = self
                     .calls
@@ -1082,6 +1097,9 @@ impl RxChannel for DigitalChannel {
             }
             self.speech
                 .play(self.demod.len(), self.settings.slot, &mut out.audio);
+            if let Some(w) = &mut self.speech.wav {
+                self.events.iter().filter(|e| e.kind == "voice_end").for_each(|e| w.end(e));
+            }
         }
         out.events
             .extend(self.events.drain(..).map(|e| PluginEvent {
@@ -1113,6 +1131,10 @@ impl RxChannel for DigitalChannel {
         // A seed belongs to the system: a retune without one keeps it.
         self.rx.p25_seed(s.p25_seed);
         self.rx.set_m17_keys(&s.m17_keys);
+        let want = s.wav_dir.as_deref().filter(|_| s.voice).map(std::path::PathBuf::from);
+        if want != self.speech.wav.as_ref().map(|w| w.dir.clone()) {
+            self.speech.wav = want.map(callwav::CallWavs::new);
+        }
         self.settings = s;
         Ok(())
     }

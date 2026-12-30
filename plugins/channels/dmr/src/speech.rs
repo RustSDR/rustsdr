@@ -95,6 +95,8 @@ pub struct Speech {
     owner: Option<usize>,
     pcm: Vec<i16>,
     up: Vec<f32>,
+    /// Each call saved as its own WAV file, when asked for.
+    pub(crate) wav: Option<crate::callwav::CallWavs>,
 }
 
 impl Speech {
@@ -134,6 +136,9 @@ impl Speech {
         s.rank = rank;
         self.pcm.clear();
         s.codec.decode(v.protocol, &v.frame, &mut self.pcm);
+        if let Some(w) = &mut self.wav {
+            w.write(v.protocol, v.slot, &self.pcm);
+        }
         let x: Vec<f32> = self.pcm.iter().map(|&p| p as f32 / 32768.0).collect();
         self.up.clear();
         s.up.process(&x, &mut self.up);

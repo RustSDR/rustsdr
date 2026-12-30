@@ -1750,6 +1750,27 @@ fn real_mpt1327_recordings() {
     }
 }
 
+/// Per-call WAV files: a DMR call heard with `wav_dir` set leaves one finished file of its speech.
+#[test]
+fn a_dmr_call_is_saved_as_its_own_wav() {
+    let dir = std::env::temp_dir().join(format!("rustsdr-dmr-calls-{}", std::process::id()));
+    _ = std::fs::remove_dir_all(&dir);
+    let iq = modulate(&dmr_transmission(), 4800.0, DEV_DMR, 400.0, 0.25, false);
+    let mut ch = DigitalPlugin.create(serde_json::json!({ "wav_dir": dir }), RATE).unwrap();
+    let mut out = ChannelOutput::default();
+    for c in iq.chunks(4096) {
+        ch.process(c, &mut out);
+    }
+    drop(ch);
+    let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().path()).collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    let name = files[0].file_name().unwrap().to_string_lossy().into_owned();
+    assert!(name.ends_with("_DMR_slot1_TG262_from2620123.wav"), "{name}");
+    let wav = std::fs::read(&files[0]).unwrap();
+    assert!(wav.len() > 44 + 1_000 && u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize == wav.len() - 44);
+    _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The eye probe: the four FSK levels at 10 samples a symbol while it is on, nothing while off;
 /// the call decodes either way.
 #[test]

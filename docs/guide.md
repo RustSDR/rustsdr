@@ -938,7 +938,10 @@ speech of DMR, dPMR, NXDN and System Fusion (AMBE+2), D-Star (AMBE) and P25 Phas
 FR (IMBE), with a software vocoder (`crates/sdr-vocoder`). P25 Phase 2 (two-slot TDMA) voice is
 decoded too (6000 Bd TDMA front end), as AMBE+2 on each slot. M17 voice plays through Codec 2
 (3200 and 1600). DMR plays the slot with the current call, or slot 1, 2 or both. Encrypted calls
-are marked and stay silent. On the command line: `rustsdr listen -d rtlsdr -f 438.6125M -m nfm --volume 0 --decode digital`.
+are marked and stay silent. *Save each call as WAV* (desktop, off by default) writes every call with
+speech to its own 8 kHz WAV in the recordings folder's `Calls` folder, named
+`<UTC start>_<protocol>[_slot<n>]_TG<group>|to<radio>_from<caller>.wav` (the `wav_dir` channel
+setting). On the command line: `rustsdr listen -d rtlsdr -f 438.6125M -m nfm --volume 0 --decode digital`.
 
 ### Talkgroups and radios
 

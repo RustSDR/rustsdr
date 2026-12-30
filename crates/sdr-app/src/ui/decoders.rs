@@ -983,6 +983,8 @@ pub(crate) struct DecoderState {
     /// Digital voice: speech not played; DMR slot heard (0 = the one with the call, 3 = both).
     pub speech_off: bool,
     pub slot: u8,
+    /// Digital voice: save each call as its own WAV file in the recordings folder.
+    pub save_calls: bool,
     /// A repeater picked from the list (output Hz, colour code), and the colour code then heard.
     pub repeater: Option<(f64, u8)>,
     /// Start the next decoder here (Hz) instead of on its first band: the signal Identify analysed.
@@ -2722,7 +2724,16 @@ impl App {
     pub(crate) fn speech_settings(&self) -> Value {
         let rules: Vec<_> = self.prefs.talkgroups.iter().filter(|e| e.priority > 0 || e.lockout).collect();
         let d = &self.rig.dec;
-        json!({ "voice": !d.speech_off, "slot": d.slot, "rules": rules, "color_code": d.color_code, "protocol": self.scan_protocol() })
+        json!({ "voice": !d.speech_off, "slot": d.slot, "rules": rules, "color_code": d.color_code, "protocol": self.scan_protocol(), "wav_dir": self.call_wav_dir() })
+    }
+
+    /// Where each digital voice call is saved as WAV, when the card asks for it (desktop only).
+    pub(crate) fn call_wav_dir(&self) -> Option<String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.rig.dec.save_calls {
+            return self.recordings_dir().map(|d| d.join("Calls").display().to_string());
+        }
+        None
     }
 
     /// Tells the running cubesat decoder to follow the Map satellite's Doppler shift itself (or to
@@ -2829,7 +2840,7 @@ impl App {
     /// Digital voice: speech on/off and which DMR time slot to hear.
     fn speech_controls(&mut self, ui: &mut egui::Ui) {
         let st = &mut self.rig.dec;
-        let before = (st.speech_off, st.slot, st.color_code);
+        let before = (st.speech_off, st.slot, st.color_code, st.save_calls);
         ui.horizontal(|ui| {
             let mut on = !st.speech_off;
             ui.checkbox(&mut on, "Play speech")
@@ -2861,7 +2872,12 @@ impl App {
                 ui.add(egui::DragValue::new(cc).range(0..=15));
             }
         });
-        if (st.speech_off, st.slot, st.color_code) != before {
+        #[cfg(not(target_arch = "wasm32"))]
+        ui.add_enabled_ui(!st.speech_off, |ui| {
+            ui.checkbox(&mut st.save_calls, "Save each call as WAV")
+                .on_hover_text("Every call with speech becomes its own WAV file in the Calls folder of the recordings folder, named after its start time (UTC), protocol, slot, talkgroup and caller. Encrypted and locked-out calls are not saved.");
+        });
+        if (st.speech_off, st.slot, st.color_code, st.save_calls) != before {
             self.resend_speech();
         }
     }

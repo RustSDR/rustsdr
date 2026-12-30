@@ -149,6 +149,9 @@ What changed for users, newest first. The git history has the detail.
   issued and the sending station, plus the end of message; the three copies of a burst show once.
 
 ### Decoders improved
+- Digital voice: tick "Save each call as WAV" and each DMR, dPMR, NXDN, P25, YSF, D-Star or M17 call
+  with speech is saved as its own WAV file in the recordings folder, named after its start time,
+  protocol, slot, talkgroup and caller.
 - EDACS trunking: the digital-voice decoder reads EDACS control channels at 9600 and 4800 bit/s
   (standard or extended addressing): site, channel assignments with group (agency-fleet-subfleet),
   caller and LCN, logins and statuses. ProVoice calls show as "ProVoice (not decoded)".

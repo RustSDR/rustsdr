@@ -72,6 +72,7 @@ impl App {
                     mut settings,
                 } => {
                     settings["voice"] = (!self.rig.dec.speech_off).into();
+                    settings["wav_dir"] = self.call_wav_dir().into();
                     self.rig.engine.send(Command::AddChannel {
                         plugin: "digital".into(),
                         offset_hz,
@@ -84,6 +85,7 @@ impl App {
                 } => {
                     if let Some(id) = self.rig.dec.trunk.voice_id() {
                         settings["voice"] = (!self.rig.dec.speech_off).into();
+                        settings["wav_dir"] = self.call_wav_dir().into();
                         self.rig
                             .engine
                             .send(Command::SetChannelOffset { id, offset_hz });
