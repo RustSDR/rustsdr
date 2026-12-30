@@ -4123,6 +4123,10 @@ fn js8_inbox_and_reply_preview() {
     h.get_by_label("Reply to DL2XYZ").click();
     run_for(&mut h, 200);
     assert_eq!(h.state().tx_text(), "DL2XYZ MSG ");
+    // Band hopping moves the receiver into the window's dial, once.
+    let dial = h.state().js8_dial().expect("JS8 receiver dial");
+    h.state_mut().set_js8_hop(dial + 2_000.0);
+    assert!(wait_until(&mut h, |h| h.state().js8_dial().is_some_and(|d| (d - dial - 2_000.0).abs() < 1.0)), "band hopping did not move the receiver");
     _ = std::fs::remove_file(&file);
 }
 

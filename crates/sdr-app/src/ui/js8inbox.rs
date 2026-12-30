@@ -25,6 +25,8 @@ pub(crate) struct Js8Inbox {
     pub(crate) activity: super::js8tools::Activity,
     /// The decoder's last `js8_level` event (input meter).
     pub(crate) level: Value,
+    /// The dial band hopping last moved to: a hand-tuned dial stays until the next window.
+    pub(crate) hopped: Option<f64>,
     /// Free text still arriving, for the missing-frame mark.
     pub(crate) open_text: Vec<super::js8tools::OpenText>,
     /// When the user last typed in the transmit box (UTC s).
@@ -62,6 +64,18 @@ impl App {
     #[doc(hidden)]
     pub fn set_station(&mut self, call: &str, grid: &str) {
         (self.prefs.tx.call, self.prefs.tx.grid) = (call.into(), grid.into());
+    }
+
+    /// Band hopping on, with one all-day window at `hz`; and the JS8 receiver's dial (for UI tests).
+    #[doc(hidden)]
+    pub fn set_js8_hop(&mut self, hz: f64) {
+        self.prefs.js8.hop = true;
+        self.prefs.js8.hops = vec![super::js8tools::Hop { from: "00:00".into(), until: "23:59".into(), hz, about: "test".into() }];
+    }
+
+    #[doc(hidden)]
+    pub fn js8_dial(&self) -> Option<f64> {
+        self.decoder_dial()
     }
 
     /// Where the inbox is kept, and its name. Tests (no audio) only ever use the file they set.

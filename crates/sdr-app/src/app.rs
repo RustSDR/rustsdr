@@ -311,6 +311,8 @@ pub struct App {
     pub(crate) disclaimer: Option<std::path::PathBuf>,
     /// Chosen sound output; `None` = system default.
     pub(crate) audio_output: Option<String>,
+    /// The notification sounds' own output, when the user picked one: (device, stream).
+    pub(crate) notify_out: Option<(String, sdr_audio::AudioOut, sdr_audio::Producer<f32>)>,
     /// Remembered between runs; see [`Prefs`].
     pub(crate) prefs: Prefs,
     pub(crate) win: crate::ui::window::WindowState,
@@ -591,6 +593,7 @@ impl App {
             // Not in tests (no sound): they never touch the real settings folder.
             disclaimer: config_dir().filter(|_| opts.audio).and_then(|d| crate::ui::disclaimer::pending(d.join("disclaimer.log"))),
             audio_output: prefs.audio_output.clone(),
+            notify_out: None,
             prefs,
             win: Default::default(),
             confirm_reset: false,
@@ -4431,8 +4434,9 @@ pub(crate) struct Prefs {
     pub(crate) profiles: std::collections::BTreeMap<String, RadioSettings>,
     /// Theme, scale, keys and layout (Settings › Window).
     pub(crate) window: crate::ui::window::WindowPrefs,
-    /// Events that play a sound with their notice.
+    /// Events that play a sound with their notice, and the output they play through (`None`: the sound output).
     pub(crate) sounds: crate::ui::settings::Sounds,
+    pub(crate) notify_output: Option<String>,
     /// ACARS/VDL2/HFDL alert keywords: a message whose text holds one raises a notice and an MQTT alert.
     pub(crate) acars_alerts: AcarsAlerts,
     /// Watch rules over decodes (`ui::decodewatch`): a match raises a notice, MQTT and an opt-in push.
@@ -4655,6 +4659,8 @@ impl eframe::App for App {
         self.sondehub_poll();
         #[cfg(not(target_arch = "wasm32"))]
         self.spots_poll();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.js8_band_hop();
         #[cfg(not(target_arch = "wasm32"))]
         self.bandopen_listen();
         self.handle_files(&ctx);

@@ -87,6 +87,9 @@ Raw IQ from another program works as a radio too (desktop; start page › *More 
 `iqtcp://HOST:PORT` connects to a program that sends IQ over TCP, `iqudp://HOST:PORT` listens for
 IQ datagrams on that address only (127.0.0.1 accepts them from this computer only), and
 `soundiq://NAME` takes a sound input as IQ, left = I and right = Q (no name: the default input).
+A transceiver's audio output works this way too, as JS8Call's sound card input:
+`soundiq://NAME?freq=7078000` with `freq` the rig's dial, then start JS8 on that band (the stream
+cannot retune, so the rig picks the band).
 Add `?fmt=cu8|cs8|cs16|cf32` (default cu8), `&rate=` the stream's sample rate (needed for TCP and
 UDP) and `&freq=` its centre frequency, e.g. `iqtcp://192.168.1.5:5000?fmt=cs16&rate=2048000&freq=100e6`.
 `loopback://NAME` opens a receiver's IQ that this window sends as a loopback (📡 Radio › *Selected
@@ -208,7 +211,9 @@ to a telnet DX cluster you type in (host:port and your callsign; none is built i
 in view along the top of the spectrum.
 
 Settings › Sound › *Notification sounds* plays a short tone with chosen notices: satellite pass
-alarms, device and watch alerts, JS8 messages for you, errors. All are off by default.
+alarms, device and watch alerts, JS8 messages for you, errors. All are off by default. *Play them
+through* gives them a sound card of their own (JS8Call's notification audio device), e.g. the
+computer's speaker while the radio's sound goes to headphones.
 
 Settings › Window has a light and a night (red) theme next to the dark one, a scale for everything on
 screen, the receiver colours, the mouse wheel tuning instead of zooming, and every key (gqrx's by
@@ -686,7 +691,12 @@ click one to tune there), and the Zigbee scan visits all sixteen channels, 11 to
 Zigbee need 4 MS/s (a HackRF). On the FT8, WSPR, JS8, RTTY, SSTV, NAVTEX and DSC cards the scan
 hops: it goes round the card's dial frequencies, a dwell on each (32 s for FT8 and JS8, 4 minutes for
 a whole WSPR slot, 2 minutes for an SSTV picture), until you stop it, and the list keeps each band's
-latest round. It only changes the dial; nothing is sent. A band the radio cannot tune to is skipped
+latest round. It only changes the dial; nothing is sent. JS8 also has *Band hopping* (decoder
+Settings tab, JS8Call's station hopping list): a daily UTC schedule of dials, each with a note; when a
+window starts the receiver moves there once (not while a transmission is queued; a dial you tune by
+hand stays until the next window), and your rig follows when you send. The dial list on each
+decoder card, with its descriptions, is yours to change in `decoder-bands.json` in the settings
+folder ([config.md](config.md)). A band the radio cannot tune to is skipped
 and listed with why under the button; a scan that could tune none ends with the reason instead of
 "0 found". A narrow radio (the ATS-Mini) is tuned band by band in each band's mode (see its section).
 The DAB, DVB-T, cell and FPV scans and the digital-voice survey run on the same engine, in the

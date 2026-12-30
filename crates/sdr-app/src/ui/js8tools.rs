@@ -34,6 +34,34 @@ pub(crate) struct Heard {
     pub heard_by: BTreeSet<String>,
 }
 
+/// One window of the band hopping schedule: from and until (UTC, `HH:MM`, both included, wrapping
+/// midnight), the dial, and what it is for.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct Hop {
+    pub from: String,
+    pub until: String,
+    pub hz: f64,
+    pub about: String,
+}
+
+/// Minutes into the day of `HH:MM`.
+fn minute_of(t: &str) -> Option<u32> {
+    let (h, m) = t.trim().split_once(':')?;
+    let (h, m) = (h.parse::<u32>().ok()?, m.parse::<u32>().ok()?);
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
+/// The window the schedule is in at `minute` (UTC minutes into the day): as JS8Call, the last
+/// one that holds it.
+pub(crate) fn hop_at(hops: &[Hop], minute: u32) -> Option<&Hop> {
+    hops.iter().rev().find(|h| match (minute_of(&h.from), minute_of(&h.until)) {
+        (Some(a), Some(b)) if a <= b => (a..=b).contains(&minute),
+        (Some(a), Some(b)) => minute >= a || minute <= b,
+        _ => false,
+    } && h.hz > 0.0)
+}
+
 /// Call activity per band (dial frequency rounded to the kHz), kept across restarts.
 pub(crate) type Activity = BTreeMap<u64, BTreeMap<String, Heard>>;
 
@@ -203,6 +231,25 @@ impl App {
         }
     }
 
+    /// Band hopping: when the schedule enters a window, the JS8 receiver moves to its dial (once,
+    /// so a hand-tuned dial stays), not while a transmission is queued or going out. Receive only:
+    /// the rig follows when the user sends.
+    pub(crate) fn js8_band_hop(&mut self) {
+        if !self.prefs.js8.hop || self.rig.dec.running != Some("js8") || self.tx.busy() {
+            return;
+        }
+        let minute = (super::decoders::unix_now().rem_euclid(86_400.0) / 60.0) as u32;
+        let Some(hz) = hop_at(&self.prefs.js8.hops, minute).map(|h| h.hz) else { return };
+        if self.js8.hopped == Some(hz) {
+            return;
+        }
+        self.js8.hopped = Some(hz);
+        if self.decoder_dial().is_some_and(|d| (d - hz).abs() >= 1.0) {
+            self.js8_tune(hz);
+            self.toast(format!("Band hopping: JS8 receiver moved to {}", fmt_hz(hz)), false);
+        }
+    }
+
     /// INBOX.STORE_MESSAGE: holds `text` for `call` (Held for others); its new ID.
     pub(crate) fn js8_hold(&mut self, call: &str, text: &str) -> Option<u64> {
         let (call, text) = (call.trim().to_uppercase(), text.trim().to_uppercase());
@@ -302,6 +349,7 @@ impl App {
                 self.js8_save_activity();
             }
         });
+        self.js8_hop_ui(ui);
         if self.prefs.js8.auto_clock
             && let Some(o) = self.js8.clock["offset_s"].as_f64()
         {
@@ -312,6 +360,49 @@ impl App {
             self.resend_js8();
         }
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+    }
+
+    /// The band hopping schedule (JS8Call's station hopping list).
+    fn js8_hop_ui(&mut self, ui: &mut egui::Ui) {
+        if !theme::fold(ui, "Band hopping", "A daily schedule (UTC) the JS8 receiver follows: at the start of each window it moves to that dial. Receive only: your rig follows when you send.") {
+            return;
+        }
+        let j = &mut self.prefs.js8;
+        ui.checkbox(&mut j.hop, "Follow the schedule").on_hover_text("JS8Call's automatic band switching. Not while a transmission is queued or going out; tune by hand and the receiver stays until the next window.");
+        let (mut delete, now) = (None, (super::decoders::unix_now().rem_euclid(86_400.0) / 60.0) as u32);
+        let active = hop_at(&j.hops, now).cloned();
+        egui::Grid::new("js8hops").num_columns(5).spacing([8.0, 4.0]).show(ui, |ui| {
+            for (i, h) in j.hops.iter_mut().enumerate() {
+                for t in [&mut h.from, &mut h.until] {
+                    let bad = minute_of(t).is_none();
+                    let mut edit = egui::TextEdit::singleline(t).hint_text("HH:MM").desired_width(48.0);
+                    if bad {
+                        edit = edit.text_color(theme::BAD.into());
+                    }
+                    ui.add(edit).on_hover_text("UTC, HH:MM; from and until both count, and a window may run past midnight");
+                }
+                let mut mhz = h.hz / 1e6;
+                if ui.add(egui::DragValue::new(&mut mhz).range(0.0..=6_000.0).speed(0.001).fixed_decimals(6).suffix(" MHz")).changed() {
+                    h.hz = (mhz * 1e6).round();
+                }
+                ui.add(egui::TextEdit::singleline(&mut h.about).hint_text("what for").desired_width(160.0));
+                let mark = if active.as_ref() == Some(h) { "▶" } else { "" };
+                ui.horizontal(|ui| {
+                    if ui.small_button("🗑").on_hover_text("Remove this window").clicked() {
+                        delete = Some(i);
+                    }
+                    ui.label(RichText::new(mark).color(theme::ACCENT)).on_hover_text("The window the schedule is in now");
+                });
+                ui.end_row();
+            }
+        });
+        if let Some(i) = delete {
+            j.hops.remove(i);
+        }
+        if ui.small_button("➕ Add a window").clicked() {
+            let hz = self.decoder_dial().unwrap_or(7_078_000.0);
+            self.prefs.js8.hops.push(Hop { from: "00:00".into(), until: "23:59".into(), hz, about: String::new() });
+        }
     }
 
     /// JS8 on the waterfall: the band your signal would take (from your audio offset) and the
@@ -501,6 +592,21 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn band_hopping_windows() {
+        let h = |from: &str, until: &str, mhz: f64| Hop { from: from.into(), until: until.into(), hz: mhz * 1e6, about: String::new() };
+        let hops = [h("00:00", "23:59", 7.078), h("12:00", "14:30", 14.078), h("22:00", "02:00", 3.578), h("25:00", "26:00", 1.0), h("10:00", "11:00", 0.0)];
+        let at = |hh: u32, mm: u32| hop_at(&hops, hh * 60 + mm).map(|h| h.hz / 1e6);
+        assert_eq!(at(8, 0), Some(7.078));
+        // Both ends count; the last window that holds the time wins.
+        assert_eq!((at(12, 0), at(14, 30), at(14, 31)), (Some(14.078), Some(14.078), Some(7.078)));
+        // Past midnight.
+        assert_eq!((at(23, 0), at(1, 59), at(2, 0), at(2, 1)), (Some(3.578), Some(3.578), Some(3.578), Some(7.078)));
+        // A bad time or no dial is never in force.
+        assert_eq!(at(10, 30), Some(7.078));
+        assert!(hop_at(&[], 0).is_none());
+    }
+
     #[test]
     fn call_activity_keeps_the_latest_stations_per_band() {
         let mut act = super::Activity::new();

@@ -803,13 +803,7 @@ impl App {
             s.beep = sdr_audio::start(rate as u32, 1.0, self.audio_output.as_deref()).ok();
         }
         let Some((_, p)) = &mut s.beep else { return };
-        let n = ((secs * rate) as usize).min(p.slots() / 2);
-        for i in 0..n {
-            let t = i as f32 / rate;
-            let v = 0.25 * (1.0 - t / secs) * (std::f32::consts::TAU * pitch * t).sin();
-            _ = p.push(v);
-            _ = p.push(v);
-        }
+        push_tone(p, pitch, secs);
     }
 
     /// Plays a short piece of sound (at the audio rate), through the same output as the beeps.
@@ -1905,6 +1899,19 @@ impl App {
                 self.tune_centred(hz);
             }
         }
+    }
+}
+
+
+/// A fading tone (`pitch` 0: silence) as stereo frames at the audio rate, as far as the buffer takes it.
+pub(crate) fn push_tone(p: &mut sdr_audio::Producer<f32>, pitch: f32, secs: f32) {
+    let rate = sdr_ch_radio::AUDIO_RATE as f32;
+    let n = ((secs * rate) as usize).min(p.slots() / 2);
+    for i in 0..n {
+        let t = i as f32 / rate;
+        let v = 0.25 * (1.0 - t / secs) * (std::f32::consts::TAU * pitch * t).sin();
+        _ = p.push(v);
+        _ = p.push(v);
     }
 }
 

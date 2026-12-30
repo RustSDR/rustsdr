@@ -53,6 +53,9 @@ pub(crate) struct Js8Prefs {
     pub mfi: String,
     /// The transmit box shows the addressee and command as pills.
     pub pills: bool,
+    /// Band hopping (JS8Call's station hopping list): the receiver follows the schedule when on.
+    pub hop: bool,
+    pub hops: Vec<super::js8tools::Hop>,
 }
 
 impl Default for Js8Prefs {
@@ -74,6 +77,8 @@ impl Default for Js8Prefs {
             eot: "♦".into(),
             mfi: "……".into(),
             pills: true,
+            hop: false,
+            hops: Vec::new(),
         }
     }
 }

@@ -620,6 +620,25 @@ mod tests {
         assert_eq!((p["record"]["cmd"].as_str(), p["record"]["text"].as_str(), p["last"].as_bool()), (Some(" MSG"), Some("HELLO THERE"), Some(true)));
     }
 
+    /// A rig's audio output through a sound card (`soundiq://NAME?freq=DIAL`, Q = 0 on a mono
+    /// input, Q = I on a stereo one) is a real signal: the decoder still hears it at its offset.
+    #[test]
+    fn decodes_a_rigs_audio_from_a_sound_card() {
+        let mode = Submode::Turbo;
+        let rate = 48_000.0;
+        let frames = js8::build_frames("W9XYZ MSG HELLO THERE", "K1ABC", "FN42", None, mode);
+        let t_start = 1_700_000_100.0 - 2.5;
+        let analytic = iq(&[(&frames, mode, 1_500.0)], rate, t_start, 2.5 + 2.0 * 6.0 + 0.5);
+        for q_is_i in [false, true] {
+            let input: Vec<Complex32> = analytic.iter().map(|c| Complex32::new(c.re, if q_is_i { c.re } else { 0.0 })).collect();
+            let events = run(Settings { submode: mode, ..Default::default() }, &input, rate, t_start, 1);
+            let js8: Vec<_> = events.iter().filter(|e| e.kind == "js8").collect();
+            assert_eq!(js8.len(), 1, "Q = I: {q_is_i}");
+            assert_eq!(js8[0].payload["text"].as_str(), Some("HELLO THERE"));
+            assert!((js8[0].payload["freq_hz"].as_f64().unwrap() - 1_500.0).abs() < 2.0);
+        }
+    }
+
     #[test]
     fn a_two_frame_message_round_trips_through_noise() {
         // The frame decoder is tested at low SNR per submode; this checks a whole multi-frame

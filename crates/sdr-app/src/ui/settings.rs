@@ -59,8 +59,20 @@ impl Event {
 impl App {
     /// The sound for `e`, when chosen in Settings › Sound.
     pub(crate) fn notify_sound(&mut self, e: Event) {
-        for &(hz, secs) in e.tones(&self.prefs.sounds) {
-            self.sweep_beep(hz, secs);
+        let tones = e.tones(&self.prefs.sounds);
+        let Some(name) = self.prefs.notify_output.clone().filter(|_| self.audio_enabled && !tones.is_empty()) else {
+            for &(hz, secs) in tones {
+                self.sweep_beep(hz, secs);
+            }
+            return;
+        };
+        if self.notify_out.as_ref().is_none_or(|o| o.0 != name) {
+            self.notify_out = sdr_audio::start(sdr_ch_radio::AUDIO_RATE as u32, 1.0, Some(&name)).ok().map(|(a, p)| (name, a, p));
+        }
+        if let Some((_, _, p)) = &mut self.notify_out {
+            for &(hz, secs) in tones {
+                super::sweep::push_tone(p, hz, secs);
+            }
         }
     }
 }
@@ -580,7 +592,7 @@ impl App {
         }
         self.recording_settings(ui);
         theme::more(ui, "sound settings", |ui| {
-            if theme::fold(ui, "Notification sounds", "A short tone with the notice, through the sound output above. All off by default.") {
+            if theme::fold(ui, "Notification sounds", "A short tone with the notice, through the sound output above or one of their own. All off by default.") {
             ui.horizontal_wrapped(|ui| {
                 let s = &mut self.prefs.sounds;
                 ui.checkbox(&mut s.alarms, "Satellite pass alarms");
@@ -588,6 +600,17 @@ impl App {
                 ui.checkbox(&mut s.messages, "JS8 messages for you");
                 ui.checkbox(&mut s.errors, "Error notices");
             });
+            let out = &mut self.prefs.notify_output;
+            egui::ComboBox::from_label("Play them through")
+                .selected_text(out.clone().unwrap_or("The sound output".into()))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(out, None, "The sound output");
+                    for name in sdr_audio::outputs() {
+                        ui.selectable_value(out, Some(name.clone()), name);
+                    }
+                })
+                .response
+                .on_hover_text("A sound card of their own (JS8Call's notification audio device), e.g. the computer's speaker while the radio's sound goes to headphones or a rig");
             }
         });
     }
