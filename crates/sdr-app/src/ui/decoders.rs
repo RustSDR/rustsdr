@@ -142,6 +142,13 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
         bandwidth_hz: 1_200_000.0,
     },
     DecoderDef {
+        id: "sigfox",
+        title: "Sigfox sensors (868.13 MHz)",
+        what: "Sigfox sensors and trackers in Europe: ultra-narrow 100 bit/s bursts anywhere in the 192 kHz band around 868.13 MHz, each message sent up to three times on different frequencies. Device ID, sequence number, payload bytes and the MAC (not checked); payloads are not decrypted. Needs a radio at 250 kS/s or more.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 200_000.0,
+    },
+    DecoderDef {
         id: "dect",
         title: "DECT cordless phones (base stations)",
         what: "Cordless-phone base stations nearby (DECT, 1880–1900 MHz): whether each supports GAP and what else it announces, which carriers and time slots are busy, how many handsets are in a call, signal level and whether a call switched encryption on. Metadata only: never voice, numbers or handset identities, and nothing is decrypted. Base IDs are codes that change every session. Needs a HackRF: the RTL-SDR's tuner does not reach 1.88 GHz.",
@@ -807,7 +814,7 @@ pub(crate) type Raw = VecDeque<(f64, Value)>;
 
 /// Decoders whose weak bursts or wide spread signals must not sit on a zero-IF radio's centre spike.
 fn beside_spike(id: &str, preset: &str) -> bool {
-    matches!(id, "ism" | "zwave" | "wmbus" | "ble_adv" | "remote_id" | "zigbee" | "nrf24" | "ant" | "badger_orion" | "homeauto" | "wisun" | "zigbee_subghz" | "zwave_lr" | "gnss") || (id == "dect" && preset != "band")
+    matches!(id, "ism" | "zwave" | "wmbus" | "ble_adv" | "remote_id" | "zigbee" | "nrf24" | "ant" | "badger_orion" | "homeauto" | "wisun" | "zigbee_subghz" | "zwave_lr" | "sigfox" | "gnss") || (id == "dect" && preset != "band")
 }
 
 /// The lowest sample rate that fits a channel `bw` wide beside the centre spike, inside the band edge.
@@ -835,7 +842,7 @@ fn sends(id: &str) -> bool {
 }
 
 /// Decoders whose Table lists devices by ID, with their pulses or bits in the Signal tab.
-const DEVICE_LISTS: [&str; 12] = ["ism", "zwave", "wmbus", "ble_adv", "zigbee", "nrf24", "ant", "badger_orion", "homeauto", "wisun", "zigbee_subghz", "zwave_lr"];
+const DEVICE_LISTS: [&str; 13] = ["ism", "zwave", "wmbus", "ble_adv", "zigbee", "nrf24", "ant", "badger_orion", "homeauto", "wisun", "zigbee_subghz", "zwave_lr", "sigfox"];
 
 /// Station symbols another decoder puts on the map; APRS stations carry any other one.
 const OWN_SYMBOLS: [&str; 12] = ["ship", "sonde", "gnss", "tetra", "stdc", "wspr", "hfdl", "beacon", "iridium", "iridium_beam", "radio", "mesh"];
@@ -2413,7 +2420,7 @@ impl App {
                 let eot = "♦";
                 st.log.push_front((now, js8_line(&p, &text.replace(sdr_ch_js8::js8::message::EOT, eot)), p));
             }
-            "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" | "nrf24" | "ant" | "badger_orion" | "homeauto" | "wisun" | "zigbee_subghz" | "zwave_lr" => {
+            "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" | "nrf24" | "ant" | "badger_orion" | "homeauto" | "wisun" | "zigbee_subghz" | "zwave_lr" | "sigfox" => {
                 // Frames that failed their check name nothing reliably.
                 if p["crc_ok"] == false {
                     return;
@@ -3779,7 +3786,7 @@ impl App {
                         });
                 }
             }
-            "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" | "nrf24" | "ant" | "badger_orion" | "homeauto" | "wisun" | "zigbee_subghz" | "zwave_lr" => {
+            "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" | "nrf24" | "ant" | "badger_orion" | "homeauto" | "wisun" | "zigbee_subghz" | "zwave_lr" | "sigfox" => {
                 if !st.devices.values().any(|d| d.kind == id) {
                     let hint = match id {
                         "zwave" => "Listening… Z-Wave devices send when used or when they report (sensors every few minutes; switch a light to test).",
@@ -3787,6 +3794,7 @@ impl App {
                         "wisun" => "Listening… a Wi-SUN network hops over many channels, so one channel hears each device now and then.",
                         "zigbee_subghz" => "Listening… devices send when used or when they report; 868.3 MHz in Europe, 906–924 MHz in North America.",
                         "zwave_lr" => "Listening… Z-Wave LR devices send when used or when they report; a network uses 912 MHz or 920 MHz, so try the other band too.",
+                        "sigfox" => "Listening… Sigfox devices send a few times an hour to a few times a day (at most 140 messages a day), so give it time; each message takes 1–2 s and comes up to three times.",
                         "ble_adv" | "zigbee" | "ant" => "Listening… needs a radio running at 4 MS/s or more on 2.4 GHz (HackRF).",
                         "nrf24" => "Listening… nRF24 links send when used or when a sensor reports. Try the other channels and rates in the card; each device found shows its channel.",
                         "badger_orion" => "Listening… a meter is on this channel for 150 s at a time, then hops to another.",

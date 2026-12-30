@@ -816,6 +816,16 @@ fn zwave_long_range_sensor() {
     }
 }
 
+/// The Sigfox sensor's three copies on 868.13 MHz, read as one message.
+#[test]
+fn sigfox_sensor() {
+    let rate = 250e3;
+    let ev = decode(sdr_ch_packets::register, "sigfox", Value::Null, rate, &tuned(868.13e6, rate, 0.0, 7.0));
+    let s = of_kind(&ev, "sigfox");
+    assert_eq!(s.len(), 1, "{ev:?}");
+    assert!(s[0]["id"] == "002BEEF1" && s[0]["seq"] == 1234 && s[0]["payload"] == "DEADBEEF", "{s:?}");
+}
+
 /// The MAX! thermostat and the Homematic weather sensor on 868.3 MHz, addresses as device numbers.
 #[test]
 fn home_automation_868() {

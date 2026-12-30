@@ -1700,6 +1700,7 @@ impl App {
                         | "wisun"
                         | "zigbee_subghz"
                         | "zwave_lr"
+                        | "sigfox"
                         | "falcon9"
                         | "dect_base"
                         | "dect_occupancy"

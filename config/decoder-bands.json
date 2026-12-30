@@ -184,6 +184,16 @@
   ]
  },
  {
+  "decoder": "sigfox",
+  "bands": [
+   {
+    "label": "868.13 MHz · RC1",
+    "hz": 868130000,
+    "about": "Europe, Middle East and Africa: the whole 192 kHz uplink band, 100 bit/s"
+   }
+  ]
+ },
+ {
   "decoder": "wisun",
   "bands": [
    {

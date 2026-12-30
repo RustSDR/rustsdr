@@ -2351,7 +2351,7 @@ pub struct IqEmitter {
 }
 
 pub fn iq_all() -> Vec<IqEmitter> {
-    vec![dab_ensemble(), drm_station(), gnss_l1(), stdc_egc(), aero_p_channel(), sgb_beacon(), qpsk31(), mondrian_station(), test_screen(), qo100_beacon(), zigbee_915(), zwave_lr(912e6), zwave_lr(920e6), dji_drone(2414.5e6), dji_drone(5741.5e6)]
+    vec![dab_ensemble(), drm_station(), gnss_l1(), stdc_egc(), aero_p_channel(), sgb_beacon(), qpsk31(), mondrian_station(), test_screen(), qo100_beacon(), zigbee_915(), zwave_lr(912e6), zwave_lr(920e6), dji_drone(2414.5e6), dji_drone(5741.5e6), sigfox(868.0688e6, || sigfox_copy(1)), sigfox(868.1423e6, || sigfox_copy(2)), sigfox(868.2015e6, || sigfox_copy(3))]
 }
 
 /// A Zigbee switch on 906 MHz (IEEE 802.15.4 channel 1, BPSK at 600 kchip/s, 40 kbit/s): an
@@ -2372,6 +2372,23 @@ fn zigbee_bpsk(chip_rate: f64) -> (f64, Vec<Complex32>) {
     let f = zigbee::synth::zigbee_data(0x1A62, 0x4F21, 0x0000, false, 0x0006);
     let mut iq = synth::bpsk(&synth::ppdu_bits(&f), chip_rate, rate, 0.0);
     iq.resize((2.0 * rate) as usize, Complex32::default());
+    (rate, iq)
+}
+
+/// One copy of a Sigfox sensor's message on `hz`: device 002BEEF1 sends DEADBEEF as sequence number
+/// 1234, its three copies one after the other on three frequencies of the 868.13 MHz band, every 8 s.
+fn sigfox(hz: f64, build: fn() -> (f64, Vec<Complex32>)) -> IqEmitter {
+    IqEmitter { hz, half_bw: 200.0, level: 0.02, build, built: None, phase: 0 }
+}
+
+/// Copy `copy` (1–3) of [`sigfox`]'s message, 1.7 s after the one before.
+fn sigfox_copy(copy: u8) -> (f64, Vec<Complex32>) {
+    use sdr_ch_packets::sigfox::synth;
+    // 8 kHz: the demo's linear interpolation leaves images 38 dB down.
+    let rate = 8e3;
+    let mut iq = vec![Complex32::default(); (0.2 * rate + 1.7 * rate * (copy - 1) as f64) as usize];
+    iq.extend(synth::iq(&synth::frame(0x002B_EEF1, 1234, &[0xDE, 0xAD, 0xBE, 0xEF], copy, &[]), rate, 0.0));
+    iq.resize((8.0 * rate) as usize, Complex32::default());
     (rate, iq)
 }
 

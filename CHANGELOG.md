@@ -127,6 +127,9 @@ What changed for users, newest first. The git history has the detail.
   you know to lower the gain.
 
 ### New decoders
+- Sigfox sensors on 868.13 MHz: each message's device ID, sequence number, payload bytes and MAC
+  (shown, not checked), found anywhere in the 192 kHz band and its three copies counted as one;
+  payloads are not decrypted. With a demo sensor.
 - Falcon 9 telemetry: a Falcon 9 second stage's downlink on 2232.5 MHz (3.57 Mbit/s FSK, CCSDS
   frames with Reed-Solomon): its GPS lines as text, and its onboard video saved as a .ts file in the
   recordings folder (ported from SDR++, GPL-3.0).

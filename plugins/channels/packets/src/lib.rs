@@ -19,6 +19,7 @@
 //! - `remote_id`: drone Remote ID (ASTM F3411) in BLE adverts; the `ble_adv` receiver reporting
 //!   only `remote_id` events (`ble_adv` sends them too, next to its own).
 //! - `droneid`: DJI DroneID bursts (OFDM, 15.36 MS/s) as `remote_id` events; opt-in.
+//! - `sigfox`: Sigfox uplink (868.034–868.226 MHz, 100 bit/s D-BPSK, ~100 Hz wide bursts).
 //!
 //! Each sends events of its own kind with at least `{protocol, id, crc_ok, summary}`; frames whose
 //! check fails are reported with `crc_ok: false` and no decoded content. Written from the public
@@ -48,6 +49,7 @@ pub mod homeauto;
 pub mod nrf24;
 pub mod orion;
 pub mod phy;
+pub mod sigfox;
 pub mod wmbus;
 pub mod thread;
 pub mod wisun;
@@ -77,6 +79,7 @@ pub fn register(reg: &mut Registry) {
         Proto::WiSun,
         Proto::ZigbeeSubGhz,
         Proto::ZWaveLr,
+        Proto::Sigfox,
     ] {
         reg.add_rx_channel(Plugin(p));
     }
@@ -97,6 +100,7 @@ enum Proto {
     WiSun,
     ZigbeeSubGhz,
     ZWaveLr,
+    Sigfox,
 }
 
 struct Plugin(Proto);
@@ -157,6 +161,7 @@ impl RxChannelPlugin for Plugin {
                 zigbee_subghz::MIN_RATE,
             ),
             Proto::ZWaveLr => ("zwave_lr", "Z-Wave Long Range (912 / 920 MHz)", zwave_lr::MIN_RATE),
+            Proto::Sigfox => ("sigfox", "Sigfox sensors (868.13 MHz)", sigfox::MIN_RATE),
         };
         ChannelDescriptor {
             id,
@@ -213,6 +218,7 @@ impl RxChannelPlugin for Plugin {
             Proto::WiSun => Box::new(wisun::Rx::new(rate)),
             Proto::ZigbeeSubGhz => Box::new(zigbee_subghz::Rx::new(rate)),
             Proto::ZWaveLr => Box::new(zwave_lr::Rx::new(rate)),
+            Proto::Sigfox => Box::new(sigfox::Rx::new(rate)),
         })
     }
 }
@@ -270,7 +276,7 @@ mod tests {
     fn conformance() {
         let mut reg = Registry::default();
         register(&mut reg);
-        assert_eq!(reg.rx_channels().len(), 13);
+        assert_eq!(reg.rx_channels().len(), 14);
         for p in reg.rx_channels() {
             sdr_plugin_api::test_rx_channel(p.as_ref());
         }

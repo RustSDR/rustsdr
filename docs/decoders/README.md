@@ -59,6 +59,7 @@ The APRS, ISM, pager, RTTY, AIS, DTMF & selective call and weather-satellite car
 - [868 MHz home automation](homeauto.md): MAX! and Homematic thermostats, KNX RF switches and sensors, PCA 301 energy plugs.
 - [Zigbee](zigbee.md): Zigbee lights and sensors on 2.4 GHz.
 - [Z-Wave Long Range](zwave_lr.md): Z-Wave LR devices on 912 / 920 MHz (North America).
+- [Sigfox](sigfox.md): Sigfox sensors and trackers on 868.13 MHz.
 - [Zigbee on 868 / 915 MHz](zigbee_subghz.md): Zigbee and IEEE 802.15.4 devices on the older sub-GHz BPSK radio.
 - [Wi-SUN](wisun.md): smart electricity meters and street lights on 868 MHz.
 - [Badger ORION water meters (915 MHz)](badger_orion.md): North American water meters of the fast GIF2020 kind.

@@ -730,7 +730,7 @@ pub fn classify(freq_hz: f64, m: &Measurements) -> Vec<Candidate> {
         out.push(cand("Z-Wave smart home", 0.6, "FSK on a Z-Wave channel — try the Z-Wave decoder".into()));
     }
     if near(&[868.13], 100.0) && bw_khz < 1.0 {
-        out.push(cand("Sigfox sensor", 0.5, "an ultra-narrow (~100 Hz) burst around 868.13 MHz".into()));
+        out.push(cand("Sigfox sensor", 0.5, "an ultra-narrow (~100 Hz) burst around 868.13 MHz — try the Sigfox decoder".into()));
     }
     if band(1525.0, 1559.0) && bw_khz < 40.0 {
         out.push(cand("Inmarsat satellite (STD-C, AERO)", 0.5, "a narrow L-band carrier from an Inmarsat satellite — try Inmarsat STD-C".into()));

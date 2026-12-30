@@ -1131,7 +1131,8 @@
   "width_hz": [50.0, 200.0],
   "modulation": "DBPSK",
   "symbol_rate": [100],
-  "listen": {"mode": "Usb", "bandwidth_hz": 2800.0}
+  "listen": {"mode": "Usb", "bandwidth_hz": 2800.0},
+  "decode": [{"id": "sigfox", "mode": "Nfm", "bandwidth_hz": 200000.0}]
  },
  {
   "id": "ble",
