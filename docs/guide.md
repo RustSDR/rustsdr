@@ -481,6 +481,12 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   when it settles* says it aloud (e.g. "145.5 megahertz") once it has stayed put for a second, with
   the computer's own speech: `say` on macOS, System.Speech on Windows, `spd-say` or `espeak` on
   Linux if installed. It keeps speaking while the tab is closed.
+- **📊 Packet error rate test** (☰ menu): measures a link with packets from another transmitter.
+  Start the decoder for them (APRS, an ISM sensor, pagers…), type a pattern every test packet
+  carries (a callsign, a comment, a sensor id), how many packets are sent and how often, and click
+  *Start* as the first one goes out. The tab counts the decoded frames containing the pattern
+  against the packets sent so far and shows the PER. A transmitter that repeats each packet (many
+  ISM sensors send two or three copies) counts every copy that decodes. RustSDR sends nothing here.
 - **Stations:** the list of stations a decoder heard belongs to that decoder: starting another clears
   it, and it keeps the 2000 heard most recently.
 - **When something breaks:** a decoder that crashes is removed with an error, and the radio carries

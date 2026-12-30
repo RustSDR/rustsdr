@@ -5416,3 +5416,18 @@ fn big_frequency_display() {
     assert!(h.query_by_label_contains("Speak the frequency").is_some(), "no speech option");
     save(&mut h, "big_frequency");
 }
+
+/// The packet error rate test opens from the menu as a tab; Start waits for a pattern.
+#[test]
+fn packet_error_rate_tab() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(None);
+    run_for(&mut h, 200);
+    h.get_by_label("Menu").click();
+    run_for(&mut h, 200);
+    h.get_by_label_contains("Packet error rate test").click();
+    run_for(&mut h, 300);
+    assert!(h.query_by_label("Pattern").is_some() && h.query_by_label("Packets sent").is_some(), "setup missing");
+    assert!(h.query_by_label("▶  Start").is_some(), "no Start button");
+    save(&mut h, "packet_error_rate");
+}

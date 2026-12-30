@@ -104,6 +104,7 @@ pub mod js8log;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod heardlog;
 pub mod pattern;
+pub mod per;
 pub mod freedv;
 pub mod position;
 pub mod position_sat;

@@ -488,6 +488,7 @@ pub struct App {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) jog: Option<crate::ui::jog::Jog>,
     pub(crate) bigfreq: crate::ui::bigfreq::BigFreq,
+    pub(crate) per: crate::ui::per::Per,
 }
 
 /// (label, what it is for, bandwidth presets in Hz, tuning step in Hz)
@@ -743,6 +744,7 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             jog: None,
             bigfreq: Default::default(),
+            per: Default::default(),
             ai_keys: if opts.audio {
                 crate::ui::analysis::load_keys()
             } else {
@@ -1274,6 +1276,7 @@ impl App {
                 }
             }
             self.presence_observe(&p.kind, &p.payload);
+            self.per.observe(&p.payload);
             self.vehicles_observe(&p.payload);
             if p.kind == "ism" {
                 self.remotes_observe(&p.payload);
@@ -4863,6 +4866,7 @@ impl eframe::App for App {
         }
         self.aircraft_window(&ctx);
         self.bigfreq_window(&ctx);
+        self.per_window(&ctx);
         self.instruments_window(&ctx);
         self.identify_window(&ctx);
         self.picks_frame();

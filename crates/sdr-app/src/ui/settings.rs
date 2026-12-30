@@ -193,6 +193,14 @@ impl App {
                 self.bigfreq.show = true;
                 ui.close();
             }
+            if ui
+                .add(egui::Button::new("📊  Packet error rate test").min_size(Vec2::new(250.0, 0.0)))
+                .on_hover_text("Count decoded test packets (APRS, ISM, pagers…) from another transmitter against how many it sent")
+                .clicked()
+            {
+                self.per.show = true;
+                ui.close();
+            }
             #[cfg(not(target_arch = "wasm32"))]
             {
                 if ui
