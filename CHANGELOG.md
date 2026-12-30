@@ -26,6 +26,9 @@ What changed for users, newest first. The git history has the detail.
   `rustsdr/tracker`. A small page at `GET /api/track` draws the path and the battery over time.
 
 ### Transmit
+- Flowgraph transmit blocks: Transmit signal, AM and FM modulators and Radio sink. A graph never
+  transmits from a receiver; *Send graph…* opens it in the Transmit tab as `flow:`, which sends it
+  only through the same gate, after Enable transmit and a click on Send.
 - HackRF transmit for learning, behind one gate: conducted, licence-free SRD and amateur modes,
   protected bands refused in every mode, power caps, duty cycle, timeout, a log and Stop.
 - A Transmit tab: Enable per session, mode, frequency, gain up to the cap, the gate's verdict live,
@@ -41,6 +44,15 @@ What changed for users, newest first. The git history has the detail.
   there is nothing to stop.
 
 ### Analysis
+- Radio astronomy tab: a hydrogen-line spectrometer (frequency switching or a recorded reference,
+  radial velocity, the local-standard-of-rest correction, CSV), a long spectrogram with Radio JOVE
+  and VLF presets, and a Y-factor noise-figure meter with an ENR table.
+- Passive radar with two receivers on a GSM base station: the reference is rebuilt as the clean
+  transmitted carrier from its demodulated bits (GMSK), so echoes and neighbours stay out of the map.
+- Flowgraph: impairment blocks (noise, frequency offset and drift, sample-rate offset, IQ imbalance,
+  multipath), a generic OFDM receiver, wavelet denoising, UDP, TCP and ZeroMQ PUB sinks, and graphs
+  run at the rate their Receiver IQ asks for. The graphs opened from decoders are tested on real
+  recordings.
 - Fake base station (IMSI catcher) warning: while decoding GSM cells, RustSDR flags a cell that
   shows two or more signs of a rogue cell in its public broadcast — no neighbour cells listed, a very
   short re-registration timer, accepting very weak phones, or an area code (LAC) unlike the network's
@@ -299,6 +311,23 @@ What changed for users, newest first. The git history has the detail.
   WAV's auxi chunk or from kHz or MHz in an HDSDR file name.
 
 ### App
+- Conversation hunter: another source tab's radio can listen to each conversation while this one
+  keeps sweeping.
+- Callsign lookup: right-click a decoded FT8, JS8, WSPR, APRS, PSK, RTTY, FreeDV or skimmer line
+  (or a JS8 station) to open QRZ.com, HamQTH, HamCall or your own lookup page.
+- Map: *Find repeaters in view* shows amateur repeaters from OpenStreetMap (downloaded on request).
+- Antenna tab: an axial-mode helix (satellites, GPS, QO-100, Wi-Fi) with coil, reflector, gain,
+  beam, axial ratio, the 50 Ω match, a drawing and a build spec.
+- Bench instruments over SCPI (LXI, port 5025): a command panel, a signal generator set to the
+  receiver's frequency, a spectrum analyser's marker read back.
+- Jog dial: a Contour ShuttleXpress or ShuttlePRO tunes by step and by shuttle rate, with five
+  mappable buttons.
+- Big frequency display as a tab, optionally spoken when the frequency settles.
+- Packet error rate test (receive side): decoded frames carrying a test pattern counted against
+  what was sent.
+- Digital FPV from a ground station: MAVLink telemetry over UDP into the drone list and map, RTP
+  H.264 video saved as a file.
+- Connections tab: every network server and client the app has open, with its state and address.
 - `sdr-app --instance NAME` runs a second instance with its own settings folder and its name in the
   window title (another radio, another JS8 or rig setup).
 - Screen (TEMPEST) mode picker now shows the chosen visible resolution beside the total it expands
