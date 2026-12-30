@@ -183,6 +183,12 @@ pub(crate) fn has_checksum(code: u8) -> bool {
     matches!(code, 5 | 9 | 10 | 11 | 12 | 13 | 24)
 }
 
+/// A directed command to `to` carries a checksum: JS8Call sends `@APRSIS MSG` and `@APRSIS MSG TO:`
+/// (its APRS-IS relay) without one.
+fn checksummed(code: u8, to: &str) -> bool {
+    has_checksum(code) && !(to == "@APRSIS" && matches!(code, 9 | 10))
+}
+
 pub(crate) fn is_snr_cmd(code: u8) -> bool {
     matches!(code, 25 | 29)
 }
@@ -1006,7 +1012,7 @@ fn unit(rest: &str, structured: &mut bool, my_call: &str, my_grid: &str, mode: S
                     out.push((b.0, false));
                 }
             }
-            return Some(Unit { frames: out, used: d.used, trim: true, checksum: has_checksum(d.code) });
+            return Some(Unit { frames: out, used: d.used, trim: true, checksum: checksummed(d.code, &d.to) });
         }
     }
     *structured = false;
@@ -1322,7 +1328,7 @@ impl Reassembler {
         }
         m.kind = Kind::Directed;
         let text = b.text.trim_end();
-        m.text = if m.cmd.is_some_and(has_checksum) && !text.is_empty() {
+        m.text = if m.cmd.is_some_and(|c| checksummed(c, m.to.as_deref().unwrap_or(""))) && !text.is_empty() {
             let t = text.trim_start();
             let n = t.chars().count();
             if n < 4 {
@@ -1594,6 +1600,21 @@ mod tests {
         let mut t = Typeahead::new("K1ABC", "FN42", None, mode);
         let frames = typeahead(&mut t, |k| if k == 0 { start.to_string() } else { format!("J{}", &start[1..]) });
         assert_eq!(frames, build_frames(start, "K1ABC", "FN42", None, mode));
+    }
+
+    /// `@APRSIS MSG TO:` (JS8Call's APRS-IS relay) goes without a checksum, both ways.
+    #[test]
+    fn aprsis_messages_have_no_checksum() {
+        let mode = Submode::Normal;
+        let frames = build_frames("@APRSIS MSG TO:K1ABC HELLO DE W1AW-9", "W9XYZ", "EN52", None, mode);
+        let mut r = Reassembler::new(mode);
+        let msgs: Vec<Message> = frames.iter().enumerate().flat_map(|(k, f)| r.push(f, 1500.0, k as f64 * 15.0)).collect();
+        assert_eq!((msgs.len(), msgs[0].to.as_deref(), msgs[0].text.as_str()), (1, Some("@APRSIS"), "K1ABC HELLO DE W1AW-9"));
+        // The same command to a station keeps its checksum.
+        let with = build_frames("K2DEF MSG TO:K1ABC HELLO DE W1AW-9", "W9XYZ", "EN52", None, mode);
+        let joined = |f: &[Frame]| f.iter().map(|f| unpack(f).unwrap().text).collect::<String>();
+        let sum = checksum("K1ABC HELLO DE W1AW-9");
+        assert!(joined(&with).contains(&sum) && !joined(&frames).contains(&sum), "{} / {}", joined(&with), joined(&frames));
     }
 
     #[test]

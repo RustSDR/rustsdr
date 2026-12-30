@@ -409,7 +409,11 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   to PSK Reporter (one UDP report every five minutes, each callsign once an hour), your WSPR decodes
   to WSPRnet, your JS8 decodes to JS8Call's JS8NET (once a minute), and the locators stations send
   to `@APRSIS` to APRS-IS as positions, under the callsign and locator you type there (the same as
-  for Transmit). Nothing is sent by radio.
+  for Transmit). Two more JS8Call relays are there, each off by default: the APRS messages stations
+  send to `@APRSIS CMD` (`:ADDRESSEE:text`, only well-formed ones, each once per 10 minutes) go to
+  APRS-IS; and APRS-IS messages for a station your JS8 decoder heard in the last hour show in the
+  JS8 inbox as a relay (`@APRSIS MSG TO:CALL text DE SENDER`), sent by radio only when you click
+  *Send* (no acknowledgement is sent for the station). Nothing else is sent by radio.
 - **Home Assistant (MQTT):** Settings › Network › *Send detected devices* (off by default) sends
   the devices the decoders read to your MQTT broker; Home Assistant finds them by itself (MQTT
   discovery), remotes and buttons as device triggers. That includes 433/868 MHz sensors and tyre

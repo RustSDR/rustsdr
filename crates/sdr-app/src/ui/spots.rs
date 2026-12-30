@@ -2,9 +2,10 @@
 //! format from pskreporter.info/pskdev.html), WSPR decodes to WSPRnet (one form POST per spot,
 //! the fields WSPR programs send), and as JS8Call does, JS8 decodes to JS8NET (its JSON messages
 //! RX.SPOT, RX.DIRECTED and RX.LOCAL by UDP, once a minute) and the grids stations send to
-//! `@APRSIS` to APRS-IS (a position report per station, filed by the user's callsign). Off until
-//! the user ticks it in Settings › Network, and only with the callsign and locator they typed.
-//! Receive side only: nothing goes out by radio. Desktop only.
+//! `@APRSIS` to APRS-IS (a position report per station, filed by the user's callsign), the APRS
+//! messages they send to `@APRSIS CMD`, and APRS-IS messages for JS8 stations offered as replies
+//! (JS8Call's inbound relay). Off until the user ticks it in Settings › Network, and only with the
+//! callsign and locator they typed. Nothing goes out by radio unless the user clicks Send. Desktop only.
 
 use super::decoders::unix_now;
 use super::theme;
@@ -243,6 +244,121 @@ pub(crate) fn aprs_spot(by: &str, dial_hz: f64, p: &Value) -> Option<(String, St
     Some((call.clone(), format!("{call}>{APRS_TOCALL},qAS,{}:={lat}/{lon}G#JS8 {comment}\n", aprs_call(by))))
 }
 
+/// An APRS message (`:ADDRESSEE:text{id}`): a 9-character addressee, at most 67 printable
+/// characters, an optional message number.
+fn aprs_message_ok(t: &str) -> bool {
+    if !t.is_ascii() || t.len() < 12 || !t.starts_with(':') || t.as_bytes()[10] != b':' {
+        return false;
+    }
+    let to = &t[1..10];
+    if to.trim().is_empty() || !to.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'-' || c == b' ') {
+        return false;
+    }
+    let (msg, id) = match t[11..].rsplit_once('{') {
+        Some((m, id)) => (m, Some(id)),
+        None => (&t[11..], None),
+    };
+    !msg.trim().is_empty()
+        && msg.len() <= 67
+        && msg.bytes().all(|c| (0x20..0x7f).contains(&c) && !matches!(c, b'|' | b'~' | b'{'))
+        && id.is_none_or(|id| (1..=5).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_alphanumeric()))
+}
+
+/// The APRS-IS frame for an APRS message a station sent to `@APRSIS CMD` (a `js8` event), heard by
+/// `by`, as JS8Call files it: `FROM>TOCALL,qAS,BY::ADDRESSEE:text`; with its key for repeats.
+/// Unlike JS8Call only a well-formed APRS message passes: it goes out under the user's callsign.
+pub(crate) fn aprs_cmd(by: &str, p: &Value) -> Option<(String, String)> {
+    if p["to"].as_str() != Some("@APRSIS") || p["cmd"].as_str() != Some("CMD") {
+        return None;
+    }
+    let from = p["from"].as_str().filter(|f| !f.is_empty() && !f.starts_with('<'))?;
+    let text = p["text"].as_str()?.trim_end();
+    if !aprs_message_ok(text) {
+        return None;
+    }
+    let call = aprs_call(from);
+    Some((format!("{call}|{text}"), format!("{call}>{APRS_TOCALL},qAS,{}:{text}\n", aprs_call(by))))
+}
+
+/// An APRS message from APRS-IS (`FROM>PATH::ADDRESSEE:text{id}`): (from, to, text without its
+/// number). Acknowledgements, rejections and the server's `#` lines are not messages.
+pub(crate) fn aprs_message_in(line: &str) -> Option<(String, String, String)> {
+    if line.starts_with('#') {
+        return None;
+    }
+    let (head, info) = line.split_once(':')?;
+    let from = head.split_once('>')?.0.trim();
+    let m = info.strip_prefix(':')?;
+    if m.len() < 10 || !m.is_char_boundary(9) || m.as_bytes()[9] != b':' {
+        return None;
+    }
+    let to = m[..9].trim();
+    let text = m[10..].rsplit_once('{').map_or(&m[10..], |(t, _)| t).trim();
+    let reply = ["ack", "rej"].iter().any(|w| text.starts_with(w));
+    (!from.is_empty() && !to.is_empty() && !text.is_empty() && !reply).then(|| (from.to_string(), to.to_string(), text.to_string()))
+}
+
+/// A connection reading APRS-IS messages (`filter t/m`, as JS8Call's inbound relay), reconnecting
+/// after 30 s when it drops. Read only: nothing is sent but the login. Stops when dropped.
+pub(crate) struct AprsIn {
+    stop: Arc<AtomicBool>,
+    rx: std::sync::mpsc::Receiver<(String, String, String)>,
+}
+
+impl Drop for AprsIn {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+impl AprsIn {
+    pub(crate) fn start(addr: String, login: String, wake: impl Fn() + Send + 'static) -> Self {
+        use std::io::{BufRead, Read, Write};
+        let (stop, (tx, rx)) = (Arc::new(AtomicBool::new(false)), std::sync::mpsc::channel());
+        let flag = stop.clone();
+        std::thread::spawn(move || {
+            let timeout = std::time::Duration::from_secs(5);
+            while !flag.load(Ordering::Relaxed) {
+                let conn = std::net::ToSocketAddrs::to_socket_addrs(&addr.as_str())
+                    .ok()
+                    .and_then(|mut a| a.next())
+                    .and_then(|sa| std::net::TcpStream::connect_timeout(&sa, timeout).ok());
+                if let Some(mut s) = conn
+                    && s.set_read_timeout(Some(std::time::Duration::from_secs(1))).is_ok()
+                    && s.write_all(login.as_bytes()).is_ok()
+                {
+                    let mut reader = std::io::BufReader::new(s);
+                    let mut line = String::new();
+                    while !flag.load(Ordering::Relaxed) {
+                        match (&mut reader).take(4096).read_line(&mut line) {
+                            Ok(0) => break,
+                            Ok(_) if !line.ends_with('\n') && line.len() < 4096 => continue,
+                            Ok(_) => {
+                                if let Some(m) = aprs_message_in(line.trim_end()) {
+                                    if tx.send(m).is_err() {
+                                        return;
+                                    }
+                                    wake();
+                                }
+                                line.clear();
+                            }
+                            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+                            Err(_) => break,
+                        }
+                    }
+                }
+                for _ in 0..30 {
+                    if flag.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+            }
+        });
+        Self { stop, rx }
+    }
+}
+
 /// The APRS-IS login line for `call`.
 pub(crate) fn aprs_login(call: &str) -> String {
     let call = aprs_call(call);
@@ -316,6 +432,9 @@ pub(crate) struct Spots {
     aprs_last: HashMap<String, f64>,
     aprs_posting: Arc<AtomicBool>,
     pub(crate) aprs_sent: Arc<std::sync::atomic::AtomicU32>,
+    /// APRS-IS messages for JS8 stations: the connection, and what was offered when (repeats).
+    aprs_in: Option<AprsIn>,
+    aprs_offered: HashMap<String, f64>,
 }
 
 impl App {
@@ -347,6 +466,18 @@ impl App {
                 st.aprs.push(frame);
             }
         }
+        if kind == "js8"
+            && self.prefs.net.aprsis_cmd
+            && let Some((key, frame)) = aprs_cmd(&call, p)
+        {
+            // A sender repeats until acknowledged: each message once per 10 minutes.
+            let now = unix_now();
+            let st = &mut self.spots;
+            if st.aprs_last.get(&key).is_none_or(|t| now - t >= APRS_SAME_CALL_S) {
+                st.aprs_last.insert(key, now);
+                st.aprs.push(frame);
+            }
+        }
         if kind == "wspr" {
             if self.prefs.net.wsprnet
                 && let Some(f) = wspr_form(&call, &grid, dial, p)
@@ -367,6 +498,7 @@ impl App {
 
     /// Every frame: a PSK Reporter datagram every five minutes, WSPRnet forms as they come.
     pub(crate) fn spots_poll(&mut self) {
+        self.aprs_inbound_poll();
         let now = unix_now();
         let me = (self.prefs.tx.call.trim().to_uppercase(), self.prefs.tx.grid.trim().to_string());
         let js8net = self.prefs.net.js8net;
@@ -450,6 +582,50 @@ impl App {
     }
 
     /// Settings › Network: the two upload switches.
+    /// JS8Call's inbound relay, offered: an APRS-IS message for a station heard on JS8 in the last
+    /// hour becomes a reply in the JS8 inbox (`@APRSIS MSG TO:CALL text DE SENDER`), sent only on Send.
+    fn aprs_inbound_poll(&mut self) {
+        let call = self.prefs.tx.call.trim().to_uppercase();
+        let want = self.prefs.net.aprsis_inbound && !call.is_empty();
+        match (want, self.spots.aprs_in.is_some()) {
+            (true, false) => {
+                let ctx = self.ctx.clone();
+                let login = format!("{} filter t/m\n", aprs_login(&call).trim_end());
+                self.spots.aprs_in = Some(AprsIn::start(APRSIS_ADDR.into(), login, move || ctx.request_repaint()));
+            }
+            (false, true) => self.spots.aprs_in = None,
+            _ => {}
+        }
+        let got: Vec<_> = self.spots.aprs_in.as_ref().map(|a| a.rx.try_iter().collect()).unwrap_or_default();
+        if got.is_empty() {
+            return;
+        }
+        self.js8_load();
+        let now = unix_now();
+        self.spots.aprs_offered.retain(|_, t| now - *t < APRS_SAME_CALL_S);
+        for (from, to, text) in got {
+            let bare = to.split('-').next().unwrap_or(&to);
+            let base = sdr_ch_js8::js8::directed::base_call;
+            let Some(js8_call) = self.js8.inbox.heard.iter().rev().find(|h| now - h.2 < 3600.0 && (h.0 == to || base(&h.0) == bare)).map(|h| h.0.clone()) else { continue };
+            let key = format!("{from}|{to}|{text}");
+            if self.spots.aprs_offered.insert(key, now).is_some() {
+                continue;
+            }
+            let relay = format!("@APRSIS MSG TO:{js8_call} {text} DE {from}").to_uppercase();
+            self.js8.inbox.previews.insert(0, sdr_ch_js8::js8::directed::Preview {
+                request: format!("APRS-IS: {from} to {to}: {text}"),
+                utc: now,
+                submode: self.prefs.tx.js8_speed,
+                outcome: sdr_ch_js8::js8::directed::Outcome::Reply(relay),
+                hb: false,
+                approximate: false,
+                at: now,
+            });
+            self.js8.inbox.previews.truncate(50);
+            self.toast(format!("An APRS message for {js8_call} (heard on JS8): the JS8 inbox offers to relay it"), false);
+        }
+    }
+
     pub(crate) fn spots_settings(&mut self, ui: &mut egui::Ui) {
         let p = &mut self.prefs;
         // Checked folded or not: the callsign and locator are also set under Transmit.
@@ -483,14 +659,20 @@ impl App {
         ui.add_enabled(ready, egui::Checkbox::new(&mut p.net.aprsis, "Send @APRSIS grid reports to APRS-IS (as JS8Call)"))
             .on_hover_text("When a station sends its locator to @APRSIS (asking to be put on the APRS map), its position goes to APRS-IS (rotate.aprs2.net) filed under your callsign, at most every 10 minutes per station. Nothing else is sent there.")
             .on_disabled_hover_text("Type your callsign and locator first");
+        ui.add_enabled(ready, egui::Checkbox::new(&mut p.net.aprsis_cmd, "Relay APRS messages sent to @APRSIS CMD (as JS8Call)"))
+            .on_hover_text("When a station sends an APRS message to @APRSIS CMD (\":ADDRESSEE:text\", e.g. to an e-mail or SMS gateway or another station), it goes to APRS-IS filed under your callsign. Only well-formed APRS messages pass, each once per 10 minutes.")
+            .on_disabled_hover_text("Type your callsign and locator first");
+        ui.add_enabled(ready, egui::Checkbox::new(&mut p.net.aprsis_inbound, "Offer APRS-IS messages for JS8 stations as replies (as JS8Call)"))
+            .on_hover_text("Reads the APRS messages on APRS-IS (rotate.aprs2.net, read only). One for a station your JS8 decoder heard in the last hour shows in the JS8 inbox as a relay to send (@APRSIS MSG TO:…): it goes out by radio only when you click Send. No acknowledgement is sent for the station.")
+            .on_disabled_hover_text("Type your callsign and locator first");
         if !ready {
-            (p.net.pskreporter, p.net.wsprnet, p.net.js8net, p.net.aprsis) = (false, false, false, false);
+            (p.net.pskreporter, p.net.wsprnet, p.net.js8net, p.net.aprsis, p.net.aprsis_cmd, p.net.aprsis_inbound) = (false, false, false, false, false, false);
         }
-        if p.net.pskreporter || p.net.wsprnet || p.net.js8net || p.net.aprsis {
+        if p.net.pskreporter || p.net.wsprnet || p.net.js8net || p.net.aprsis || p.net.aprsis_cmd {
             let st = &self.spots;
             ui.label(
                 RichText::new(format!(
-                    "This session: {} spot(s) to PSK Reporter, {} waiting; {} to WSPRnet; {} message(s) to JS8NET; {} position(s) to APRS-IS",
+                    "This session: {} spot(s) to PSK Reporter, {} waiting; {} to WSPRnet; {} message(s) to JS8NET; {} position(s) and message(s) to APRS-IS",
                     st.psk_sent,
                     st.queue.len(),
                     st.wspr_sent.load(Ordering::Relaxed),
@@ -590,6 +772,45 @@ mod tests {
         let got = server.join().unwrap();
         assert!(got.starts_with("user OZ1ABC pass 20410 ") && got.ends_with(&frame), "{got}");
         assert!(aprs_send("127.0.0.1:1", "", &[]).is_err());
+    }
+
+    #[test]
+    fn aprsis_cmd_relay_and_inbound_messages() {
+        // @APRSIS CMD: only well-formed APRS messages, filed as JS8Call files them.
+        let cmd = |text: &str| json!({ "from": "K1ABC/7", "to": "@APRSIS", "cmd": "CMD", "text": text });
+        let (key, frame) = aprs_cmd("OZ1ABC", &cmd(":EMAIL-2  :ME@EXAMPLE.COM HELLO{12")).unwrap();
+        assert_eq!(frame, "K1ABC-7>APZRSD,qAS,OZ1ABC::EMAIL-2  :ME@EXAMPLE.COM HELLO{12\n");
+        assert_eq!(key, "K1ABC-7|:EMAIL-2  :ME@EXAMPLE.COM HELLO{12");
+        assert!(aprs_cmd("OZ1ABC", &cmd(":W1AW     :HELLO")).is_some());
+        for bad in ["HELLO", ":W1AW:HELLO", ":         :HELLO", ":W1AW     :", ":W1AW     :A|B", ":W1AW     :HI{TOOLONG", &format!(":W1AW     :{}", "X".repeat(68)), "=4233.75N/07122.50WG"] {
+            assert!(aprs_cmd("OZ1ABC", &cmd(bad)).is_none(), "{bad}");
+        }
+        assert!(aprs_cmd("OZ1ABC", &json!({ "from": "K1ABC", "to": "@ALLCALL", "cmd": "CMD", "text": ":W1AW     :HELLO" })).is_none());
+
+        // APRS-IS messages: sender, addressee, text without its number; no acks or server lines.
+        assert_eq!(aprs_message_in("W1AW-9>APRS,TCPIP*,qAC,T2TEST::K1ABC    :HELLO THERE{7"), Some(("W1AW-9".into(), "K1ABC".into(), "HELLO THERE".into())));
+        for line in ["W1AW>APRS::K1ABC    :ack7", "W1AW>APRS::K1ABC    :rej7", "# aprsc 2.1", "W1AW>APRS:=4233.75N/07122.50WG", "W1AW>APRS::K1ABC:HI", "garbage"] {
+            assert!(aprs_message_in(line).is_none(), "{line}");
+        }
+
+        // The connection logs in once and hands over the messages it reads.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let server = std::thread::spawn(move || {
+            use std::io::{BufRead, Write};
+            let (mut c, _) = l.accept().unwrap();
+            let mut login = String::new();
+            std::io::BufReader::new(c.try_clone().unwrap()).read_line(&mut login).unwrap();
+            c.write_all(b"# aprsc\r\nW1AW>APRS::K1ABC    :ack3\r\nW1AW>APRS::K1ABC    :SEE YOU{3\r\n").unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            login
+        });
+        let a = AprsIn::start(addr, format!("{} filter t/m\n", aprs_login("OZ1ABC").trim_end()), || {});
+        let got = a.rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(got, ("W1AW".into(), "K1ABC".into(), "SEE YOU".into()));
+        let login = server.join().unwrap();
+        assert!(login.starts_with("user OZ1ABC pass 20410 vers RustSDR") && login.trim_end().ends_with(" filter t/m"), "{login}");
+        drop(a);
     }
 
     #[test]

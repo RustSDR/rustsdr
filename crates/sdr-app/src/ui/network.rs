@@ -26,6 +26,10 @@ pub(crate) struct NetPrefs {
     /// JS8 spots to JS8Call's JS8NET, and `@APRSIS GRID` reports to APRS-IS (`ui::spots`).
     pub js8net: bool,
     pub aprsis: bool,
+    /// Relay the APRS messages JS8 stations send to `@APRSIS CMD`, and offer APRS-IS messages for
+    /// JS8 stations heard as replies to send (`ui::spots`).
+    pub aprsis_cmd: bool,
+    pub aprsis_inbound: bool,
     /// The aircraft decoder's frames as dump1090 serves them: Beast binary and BaseStation (SBS) text.
     pub beast: bool,
     pub beast_port: u16,
@@ -49,6 +53,8 @@ impl Default for NetPrefs {
             wsprnet: false,
             js8net: false,
             aprsis: false,
+            aprsis_cmd: false,
+            aprsis_inbound: false,
             beast: false,
             beast_port: 30005,
             sbs: false,

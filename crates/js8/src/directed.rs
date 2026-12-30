@@ -700,6 +700,12 @@ impl Inbox {
                             delivered: false,
                         });
                     }
+                } else if r.to == "@APRSIS" && (c2 == me || c2 == base_call(me)) {
+                    // An APRS message relayed from APRS-IS (JS8Call's inbound relay): `… DE SENDER`.
+                    let sender = rest.rsplit_once(" DE ").map(|(_, c)| c.trim()).filter(|c| !c.is_empty() && !c.contains(' '));
+                    let note = format!("from APRS-IS, relayed by {}", r.from);
+                    let suggest = sender.map_or(String::new(), |c| format!("@APRSIS CMD :{c:<9}:[MESSAGE]"));
+                    self.add(r, EntryKind::Message, rest, note, suggest);
                 } else if c2 == me || c2 == base_call(me) {
                     let note = format!("{} asked {} to store for you", r.from, r.to);
                     self.add(r, EntryKind::Overheard, rest, note, String::new());
@@ -1251,6 +1257,21 @@ mod tests {
         mine.take(&push, ME, GRID);
         let w = mine.entries.last().unwrap();
         assert_eq!((w.kind, w.note.as_str(), w.suggest.as_str()), (EntryKind::Waiting, "W9XYZ holds message 6 for you", "W9XYZ QUERY MSG 6"));
+    }
+
+    /// An APRS message relayed to the user from APRS-IS (`@APRSIS MSG TO:ME … DE SENDER`) is a
+    /// message, with the APRS reply to its sender suggested.
+    #[test]
+    fn aprs_message_relayed_from_aprs_is() {
+        let mut inbox = Inbox::default();
+        let r = Record { from: "W9XYZ".into(), to: "@APRSIS".into(), cmd: " MSG TO:".into(), text: format!("{ME} HELLO FROM THE MAP DE W1AW-9"), utc: 1_000.0, ..Default::default() };
+        inbox.take(&r, ME, GRID);
+        let e = &inbox.entries[0];
+        assert_eq!((e.kind, e.text.as_str(), e.note.as_str(), e.suggest.as_str()), (EntryKind::Message, "HELLO FROM THE MAP DE W1AW-9", "from APRS-IS, relayed by W9XYZ", "@APRSIS CMD :W1AW-9   :[MESSAGE]"));
+        // For someone else: nothing filed.
+        let other = Record { text: "K2DEF HELLO DE W1AW".into(), utc: 2_000.0, ..r };
+        inbox.take(&other, ME, GRID);
+        assert_eq!(inbox.entries.len(), 1);
     }
 
     /// JS8Call-improved's Message Panel Reply menu: one target, or three when the text names its originator.
