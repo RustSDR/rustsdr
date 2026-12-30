@@ -1,11 +1,14 @@
 //! FreeDV digital voice receiver: RADE V1 (FreeDV 2) or V2 (FreeDV 3), through librade (see
-//! `sdr_freedv`). The channel centre is the dial frequency, as on a radio in USB: the signal lies
+//! `sdr_freedv`), or Mondrian (see the `mondrian` crate). The channel centre is the dial frequency, as on a radio in USB: the signal lies
 //! 0–4 kHz above it. That slice is filtered, resampled to 8 kHz complex baseband for librade, and
 //! its 16 kHz speech, resampled to 48 kHz like every channel's sound, is the channel's audio.
 //!
 //! Emits `freedv` twice a second: `{state, mode, sync, snr_db, freq_offset_hz, mistune, overs,
 //! message}`, where `state` is `listening`, `sync`, `not_installed`, `desktop_only` or `error`
-//! (with `message`), and `overs` counts the transmissions that ended while it listened.
+//! (with `message`), and `overs` counts the transmissions that ended while it listened. Mondrian
+//! adds `signal`, `callsign` and `grid` (the station ID, empty until decoded), and emits
+//! `freedv_station` `{signal, callsign, grid, snr_db, freq_offset_hz}` once per transmission when
+//! its station ID decodes.
 
 // The browser build only reports that FreeDV needs the desktop app: the decoding parts stay idle.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -29,6 +32,8 @@ pub enum Mode {
     V1,
     /// RADE V2: FreeDV 3's narrower mode.
     V2,
+    /// Mondrian: neural HF voice outside FreeDV, 350–2650 Hz.
+    Mondrian,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -41,7 +46,7 @@ struct FreeDvPlugin;
 
 impl RxChannelPlugin for FreeDvPlugin {
     fn descriptor(&self) -> ChannelDescriptor {
-        ChannelDescriptor { id: "freedv", name: "FreeDV digital voice (RADE)", min_sample_rate: sdr_freedv::MODEM_RATE }
+        ChannelDescriptor { id: "freedv", name: "FreeDV digital voice (RADE, Mondrian)", min_sample_rate: sdr_freedv::MODEM_RATE }
     }
 
     fn create(&self, settings: Value, input_rate: f64) -> Result<Box<dyn RxChannel>> {
@@ -80,6 +85,9 @@ pub struct FreeDv {
     base: Vec<Complex32>,
     speech: Vec<f32>,
     up: Resampler,
+    mondrian: Option<Box<mondrian::Receiver>>,
+    /// The callsign last announced for the Mondrian signal now heard.
+    heard: String,
 }
 
 impl FreeDv {
@@ -103,6 +111,43 @@ impl FreeDv {
             base: Vec::new(),
             speech: Vec::new(),
             up: Resampler::new(sdr_freedv::SPEECH_RATE, AUDIO_RATE),
+            mondrian: None,
+            heard: String::new(),
+        }
+    }
+
+    /// The input slice as 8 kHz complex baseband, in `self.base`.
+    fn baseband(&mut self, iq: &[Complex32]) {
+        // The filter appends.
+        self.iq.clear();
+        self.filter.process(iq, &mut self.iq);
+        let (re, im, ro, io) = &mut self.tmp;
+        re.clear();
+        im.clear();
+        re.extend(self.iq.iter().map(|c| c.re));
+        im.extend(self.iq.iter().map(|c| c.im));
+        ro.clear();
+        io.clear();
+        self.re.process(re, ro);
+        self.im.process(im, io);
+        self.base.clear();
+        self.base.extend(ro.iter().zip(io.iter()).map(|(&r, &i)| Complex32::new(r, i)));
+    }
+
+    /// Mondrian: receive, count the ends, and announce a station ID once per transmission.
+    fn mondrian(&mut self, iq: &[Complex32], out: &mut ChannelOutput) {
+        self.baseband(iq);
+        let rx = self.mondrian.get_or_insert_with(Default::default);
+        let ends = rx.ends();
+        rx.push(&self.base);
+        self.overs += rx.ends() - ends;
+        let s = rx.status();
+        if s.callsign.is_empty() {
+            self.heard.clear();
+        } else if s.callsign != self.heard {
+            self.heard = s.callsign.clone();
+            let payload = json!({ "signal": mondrian::SIGNAL, "callsign": s.callsign, "grid": s.grid, "snr_db": s.snr_db, "freq_offset_hz": s.freq_offset_hz });
+            out.events.push(PluginEvent { source: 0, kind: "freedv_station".into(), payload });
         }
     }
 
@@ -132,6 +177,20 @@ impl FreeDv {
 
     fn status(&self) -> Value {
         let mode = self.settings.mode;
+        if mode == Mode::Mondrian {
+            let s = self.mondrian.as_ref().map(|r| r.status()).unwrap_or_default();
+            return json!({
+                "state": if s.sync { "sync" } else { "listening" },
+                "mode": mode,
+                "signal": mondrian::SIGNAL,
+                "sync": s.sync,
+                "snr_db": s.snr_db,
+                "freq_offset_hz": s.freq_offset_hz,
+                "callsign": s.callsign,
+                "grid": s.grid,
+                "overs": self.overs,
+            });
+        }
         if let Some((state, message)) = &self.problem {
             return json!({ "state": state, "mode": mode, "sync": false, "overs": self.overs, "message": message });
         }
@@ -156,23 +215,15 @@ impl RxChannel for FreeDv {
     fn process(&mut self, iq: &[Complex32], out: &mut ChannelOutput) {
         self.since_try += iq.len() as f64;
         self.since_status += iq.len() as f64;
-        self.ensure_open();
+        if self.settings.mode == Mode::Mondrian {
+            self.mondrian(iq, out);
+        } else {
+            self.ensure_open();
+        }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(rade) = &mut self.rade {
-            // The filter appends.
-            self.iq.clear();
-            self.filter.process(iq, &mut self.iq);
-            let (re, im, ro, io) = &mut self.tmp;
-            re.clear();
-            im.clear();
-            re.extend(self.iq.iter().map(|c| c.re));
-            im.extend(self.iq.iter().map(|c| c.im));
-            ro.clear();
-            io.clear();
-            self.re.process(re, ro);
-            self.im.process(im, io);
-            self.base.clear();
-            self.base.extend(ro.iter().zip(io.iter()).map(|(&r, &i)| Complex32::new(r, i)));
+        if self.rade.is_some() {
+            self.baseband(iq);
+            let rade = self.rade.as_mut().expect("checked");
             self.speech.clear();
             if rade.push(&self.base, &mut self.speech) {
                 self.overs += 1;
@@ -202,6 +253,8 @@ impl RxChannel for FreeDv {
                 self.rade = None;
             }
             self.since_try = f64::INFINITY;
+            self.problem = None;
+            self.mondrian = None;
         }
         self.settings = new;
         Ok(())
@@ -231,6 +284,40 @@ mod tests {
         assert_eq!(ev.payload["state"], "not_installed");
         assert!(ev.payload["message"].as_str().unwrap().contains("rustsdr freedv install"));
         assert_eq!(ch.settings(), json!({ "mode": "v1" }));
+    }
+
+    /// A Mondrian station 80 Hz above the dial, at 48 kHz: the channel locks without any
+    /// download, names the station once and counts the transmission's end.
+    #[test]
+    fn mondrian_names_the_station_without_weights() {
+        let mut tx = mondrian::tx::Transmitter::new();
+        tx.set_id("K1ABC", "FN42").unwrap();
+        let mut env = vec![Complex32::default(); 4000];
+        for n in 0..4 * 50 {
+            let v = std::array::from_fn(|i| (((n * 88 + i) * 7919 % 1000) as f32 / 500.0) - 1.0);
+            tx.push(&v, &mut env);
+        }
+        tx.end(&mut env);
+        env.extend(vec![Complex32::default(); 8000]);
+        let shift = |(i, c): (usize, &Complex32)| c * Complex32::from_polar(1.0, (2.0 * std::f64::consts::PI * 80.0 * i as f64 / 8000.0) as f32);
+        let env: Vec<Complex32> = env.iter().enumerate().map(shift).collect();
+        let (mut re, mut im) = (Vec::new(), Vec::new());
+        Resampler::new(8000.0, 48_000.0).process(&env.iter().map(|c| c.re).collect::<Vec<_>>(), &mut re);
+        Resampler::new(8000.0, 48_000.0).process(&env.iter().map(|c| c.im).collect::<Vec<_>>(), &mut im);
+        let iq: Vec<Complex32> = re.iter().zip(&im).map(|(&r, &i)| Complex32::new(r, i)).collect();
+        let mut ch = FreeDv::new(Settings { mode: Mode::Mondrian }, 48_000.0);
+        let mut out = ChannelOutput::default();
+        for b in iq.chunks(4800) {
+            ch.process(b, &mut out);
+        }
+        let named: Vec<_> = out.events.iter().filter(|e| e.kind == "freedv_station").collect();
+        assert_eq!(named.len(), 1, "{named:?}");
+        assert_eq!(named[0].payload["callsign"], "K1ABC");
+        assert_eq!(named[0].payload["grid"], "FN42");
+        assert!((named[0].payload["freq_offset_hz"].as_f64().unwrap() - 80.0).abs() < 3.0);
+        let last = &out.events.last().unwrap().payload;
+        assert_eq!((last["state"].as_str(), last["signal"].as_str(), last["overs"].as_u64()), (Some("listening"), Some("Mondrian 1"), Some(1)));
+        assert_eq!(ch.settings(), json!({ "mode": "mondrian" }));
     }
 }
 

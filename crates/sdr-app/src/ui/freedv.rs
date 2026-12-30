@@ -1,5 +1,6 @@
 //! The FreeDV decoder page: installing the decoder (the FreeDV project's librade, built on this
-//! computer on request), what the receiver hears, the mode and transcription.
+//! computer on request), what the receiver hears, the mode and transcription. In Mondrian mode:
+//! the signal number, SNR, tuning, the station ID and the stations heard.
 
 use crate::app::App;
 use crate::ui::theme;
@@ -10,12 +11,25 @@ use serde_json::{Value, json};
 /// The decoder's status in a few words, for the running decoder's card.
 pub(crate) fn summary(s: &Value) -> String {
     match s["state"].as_str() {
+        Some("sync") if s["callsign"].as_str().is_some_and(|c| !c.is_empty()) => format!("{} · {:.0} dB SNR", s["callsign"].as_str().unwrap_or(""), s["snr_db"].as_f64().unwrap_or(0.0)),
         Some("sync") => format!("receiving · {:.0} dB SNR", s["snr_db"].as_f64().unwrap_or(0.0)),
         Some("not_installed") => "decoder not installed".into(),
         Some("desktop_only") => "needs the desktop app".into(),
         Some("error") => "decoder error".into(),
         _ => "listening…".into(),
     }
+}
+
+/// One station heard on Mondrian, for the decoder's log.
+pub(crate) fn station_line(p: &Value) -> String {
+    format!(
+        "{:<10} {:<6} {:>+4.0} dB  {:>+5.0} Hz  {}",
+        p["callsign"].as_str().unwrap_or(""),
+        p["grid"].as_str().unwrap_or(""),
+        p["snr_db"].as_f64().unwrap_or(0.0),
+        p["freq_offset_hz"].as_f64().unwrap_or(0.0),
+        p["signal"].as_str().unwrap_or("")
+    )
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -60,14 +74,31 @@ impl App {
     pub(crate) fn freedv_body(&mut self, ui: &mut egui::Ui) {
         #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut s = self.rig.dec.freedv.clone();
+        let mondrian = s["mode"] == "mondrian";
         // Before the receiver's first report, or right after an install, the file decides.
         #[cfg(not(target_arch = "wasm32"))]
-        if sdr_freedv::library().is_none() {
+        if sdr_freedv::library().is_none() && !mondrian {
             s["state"] = "not_installed".into();
         }
         #[cfg(not(target_arch = "wasm32"))]
-        self.freedv_install(ui, &s);
+        if !mondrian {
+            self.freedv_install(ui, &s);
+        }
         let status = match s["state"].as_str() {
+            Some("sync") if mondrian => {
+                let mut t = format!(
+                    "Receiving {} · {:.0} dB SNR · {:+.0} Hz off tune",
+                    s["signal"].as_str().unwrap_or("Mondrian"),
+                    s["snr_db"].as_f64().unwrap_or(0.0),
+                    s["freq_offset_hz"].as_f64().unwrap_or(0.0)
+                );
+                match s["callsign"].as_str().filter(|c| !c.is_empty()) {
+                    Some(c) => t += &format!(" · {c} {}", s["grid"].as_str().unwrap_or("")),
+                    None => t += " · station ID not read yet",
+                }
+                t
+            }
+            _ if mondrian => "Listening for Mondrian… tune the dial to the frequency stations give (USB); the signal sits 350–2650 Hz above it and is found up to about 200 Hz off.".into(),
             Some("sync") => {
                 let mut t = format!(
                     "Receiving FreeDV · {:.0} dB SNR · {:+.0} Hz off tune",
@@ -99,13 +130,16 @@ impl App {
         let Some(id) = self.rig.dec.channel else { return };
         ui.horizontal(|ui| {
             ui.label("Mode");
-            let v2 = s["mode"] == "v2";
+            let now = s["mode"].as_str().unwrap_or("v1");
             let mut pick = None;
-            if ui.selectable_label(!v2, "RADE V1").on_hover_text("FreeDV 2's mode, which most stations use").clicked() && v2 {
-                pick = Some("v1");
-            }
-            if ui.selectable_label(v2, "RADE V2").on_hover_text("FreeDV 3's newer, narrower mode").clicked() && !v2 {
-                pick = Some("v2");
+            for (m, label, tip) in [
+                ("v1", "RADE V1", "FreeDV 2's mode, which most stations use"),
+                ("v2", "RADE V2", "FreeDV 3's newer, narrower mode"),
+                ("mondrian", "Mondrian", "Mondrian, neural HF voice outside FreeDV (signal Mondrian 1): 2.3 kHz wide, sends the station's callsign and locator"),
+            ] {
+                if ui.selectable_label(now == m, label).on_hover_text(tip).clicked() && now != m {
+                    pick = Some(m);
+                }
             }
             if let Some(m) = pick {
                 self.rig.engine.send(Command::SetChannelSettings { id, settings: json!({ "mode": m }) });
@@ -120,6 +154,25 @@ impl App {
                 ui.label(RichText::new("Transcribe what is said").small().color(theme::TEXT_DIM));
             }
         });
+        if mondrian {
+            self.mondrian_stations(ui);
+        }
+    }
+
+    /// The Mondrian stations whose ID this receiver read, newest first.
+    fn mondrian_stations(&self, ui: &mut egui::Ui) {
+        let heard: Vec<_> = self.rig.dec.log.iter().filter(|(_, _, p)| p["signal"].is_string()).take(30).collect();
+        if heard.is_empty() {
+            ui.label(RichText::new("No station ID read yet: it repeats every 4.8 s and needs no voice download.").small().color(theme::TEXT_DIM));
+            return;
+        }
+        ui.label(RichText::new("Stations heard").strong());
+        for (t, line, _) in heard {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(crate::ui::decoders::clock(self.now, *t)).small().color(theme::TEXT_DIM));
+                ui.label(RichText::new(line).monospace());
+            });
+        }
     }
 
     /// The install section: only while the decoder is missing, or being built.

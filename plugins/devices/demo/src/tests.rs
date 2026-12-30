@@ -1393,6 +1393,16 @@ fn drm_station_decodes() {
     assert_eq!(label, Some("RustSDR DRM"), "{s}");
 }
 
+/// The Mondrian station on the 20 m FreeDV dial names itself: lock, station ID and the end marker.
+#[test]
+fn mondrian_station_names_itself() {
+    let rate = 250e3;
+    let ev = decode(sdr_ch_freedv::register, "freedv", serde_json::json!({ "mode": "mondrian" }), rate, &tuned(14.236e6, rate, 0.0, 14.0));
+    let s = of_kind(&ev, "freedv_station").pop().cloned().unwrap_or_else(|| panic!("no station: {ev:?}"));
+    assert_eq!((s["callsign"].as_str(), s["grid"].as_str()), (Some("W1MDR"), Some("FN31")), "{s}");
+    assert!(s["freq_offset_hz"].as_f64().unwrap().abs() < 5.0, "{s}");
+}
+
 /// The Inmarsat STD-C EGC scene decodes: one full 8.64 s frame on 1537.70 MHz carries a NAVAREA
 /// warning. Slow (a whole frame), so run it on demand.
 #[test]

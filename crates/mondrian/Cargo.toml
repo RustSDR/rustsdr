@@ -1,0 +1,13 @@
+[package]
+name = "mondrian"
+description = "Mondrian HF digital voice, receive side: the OFDM modem, its station ID and the speech network, ported from the MIT-licensed mondrian-vocoder C library. The weights are downloaded on the user's request, never bundled."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+num-complex.workspace = true
+rustfft = "6"
+sdr-dsp.workspace = true

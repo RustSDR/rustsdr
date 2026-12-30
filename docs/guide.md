@@ -1060,6 +1060,13 @@ hand); `RUSTSDR_RADE_LIB` points to a librade built elsewhere. The browser build
 the command line: `rustsdr listen --device rtlsdr --freq 14.236M --decode freedv`. Full guide:
 [decoders/freedv.md](decoders/freedv.md).
 
+The same page's **Mondrian** mode receives Mondrian (github.com/ibelinp/mondrian-vocoder, MIT), a
+neural HF voice outside FreeDV: 47 carriers from 350 to 2650 Hz above the dial, found up to about
+200 Hz off tune. Its receiver is RustSDR's own port and needs no download: it shows the signal number
+(Mondrian 1), the SNR, the tuning offset and the callsign and locator each station sends every 4.8 s,
+and lists the stations heard. The demo radio has a Mondrian station on 14.236 MHz.
+`--decode 'freedv:{"mode":"mondrian"}'` picks it on the command line.
+
 ### TETRA (professional radio)
 
 Decode › *TETRA (professional radio)* follows a TETRA (TMO) downlink

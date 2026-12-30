@@ -146,6 +146,10 @@ What changed for users, newest first. The git history has the detail.
   issued and the sending station, plus the end of message; the three copies of a burst show once.
 
 ### Decoders improved
+- Mondrian: the FreeDV card also receives Mondrian, neural digital voice for HF (signal
+  Mondrian 1), with its SNR, how far off tune it is, and the callsign and locator each station
+  sends, listed as stations heard; this part needs no download and works in the browser too.
+  A demo station is on 14.236 MHz.
 - LTE cells too weak for their Master Information Block are listed too, from their sync signals
   alone (PCI, RSRP, frequency offset), marked "no MIB"; each look picks the right 200 Hz step of
   the offset from the reference signals, so a weak cell's offset is no longer a few hundred hertz off.

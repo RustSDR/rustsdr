@@ -3504,6 +3504,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mondrian"
+version = "0.1.0"
+dependencies = [
+ "num-complex",
+ "rustfft",
+ "sdr-dsp",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5815,6 +5824,7 @@ dependencies = [
 name = "sdr-ch-freedv"
 version = "0.1.0"
 dependencies = [
+ "mondrian",
  "sdr-core",
  "sdr-dsp",
  "sdr-freedv",
@@ -6200,6 +6210,7 @@ dependencies = [
  "ft8",
  "js8",
  "jt",
+ "mondrian",
  "rustfft",
  "sdr-ch-acars",
  "sdr-ch-adsb",
@@ -6214,6 +6225,7 @@ dependencies = [
  "sdr-ch-dmr",
  "sdr-ch-drm",
  "sdr-ch-dvbt",
+ "sdr-ch-freedv",
  "sdr-ch-fsk",
  "sdr-ch-ft8",
  "sdr-ch-gnss",

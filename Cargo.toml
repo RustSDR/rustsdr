@@ -25,6 +25,9 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.jt]
 opt-level = 3
+# The Mondrian receiver searches for pilots in real time; its tests receive seconds of signal.
+[profile.dev.package.mondrian]
+opt-level = 3
 [profile.dev.package.wspr]
 opt-level = 3
 [profile.dev.package.sdr-ch-wspr]

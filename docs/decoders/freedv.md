@@ -57,6 +57,14 @@ The decoder follows a signal that is a few tens of Hz off by itself. For RADE V2
 
 To listen beside another receiver, add the decoder on its own VFO as with the other decoders: it decodes the signal above that receiver's frequency.
 
+## Mondrian
+
+**Mondrian** is another neural digital voice for HF, made outside the FreeDV project (github.com/ibelinp/mondrian-vocoder, MIT licence). Pick **Mondrian** next to RADE V1 and V2 on the page. Its signal is 2.3 kHz wide, 47 carriers from 350 to 2650 Hz above the dial in USB, and the receiver finds it by itself up to about 200 Hz off tune, in about a fifth of a second.
+
+RustSDR's Mondrian receiver is its own port of the Mondrian library and needs no download for this part. While it hears a station the page says **Receiving Mondrian 1** with the SNR (in 3 kHz) and how far off tune it is. "Mondrian 1" is the signal number: stations with the same number understand each other. Every station sends its callsign and locator, repeated every 4.8 s, and the page shows them once read and lists the **stations heard**, newest first. The end of each transmission is marked, so the receiver stops at once; the page counts the transmissions heard.
+
+The demo radio has a Mondrian station on 14.236 MHz (W1MDR, FN31): it sends 10 s overs with made-up voice values, so its station ID is real and its voice is not.
+
 ## Writing down what is said
 
 Press **💬** on the FreeDV page (next to Mode) to transcribe the speech, as with any receiver. Each transmission becomes one line in the **Transcript** window, with the time and frequency, and is saved to the day's transcript file. The speech model runs on your computer; nothing is sent anywhere. The first time, RustSDR asks you to download a speech model in **Settings › Transcription** (the "base" model is a good start).
@@ -65,7 +73,7 @@ FreeDV speech is clean once it is decoded, so it transcribes well. Callsigns spe
 
 ## From the command line and from assistants
 
-- `rustsdr listen --device rtlsdr --freq 14.236M --decode freedv` plays FreeDV through the speakers and prints its status twice a second as JSON lines. `--decode 'freedv:{"mode":"v2"}'` picks RADE V2, and `--out speech.wav` writes the speech to a file instead.
+- `rustsdr listen --device rtlsdr --freq 14.236M --decode freedv` plays FreeDV through the speakers and prints its status twice a second as JSON lines. `--decode 'freedv:{"mode":"v2"}'` picks RADE V2, `'freedv:{"mode":"mondrian"}'` Mondrian (each station ID read is one `freedv_station` line), and `--out speech.wav` writes the speech to a file instead.
 - `rustsdr freedv install` and `rustsdr freedv status` install the decoder and say where it is.
 - AI assistants connected over MCP can add the decoder with `add_channel` (plugin `freedv`), read its status from the channel's events, and transcribe it with `set_transcription`, the same as a receiver; `freedv_install` builds the decoder.
 
@@ -87,9 +95,12 @@ Amateur radio is meant to be heard by anyone: in most countries listening to it 
 
 RustSDR gives the decoder the slice from the dial frequency to 3.9 kHz above it, as complex samples at 8 kHz. The decoder finds the OFDM signal, follows its timing and frequency, and turns it into the features of a speech vocoder (FARGAN), which make 16 kHz speech. When a station stops sending, a short end-of-over frame marks the end of the transmission; RustSDR counts those. The decoder's callsign text in that frame is not read yet.
 
+Mondrian sends 120 ms frames of one pilot symbol and four data symbols. The pilots are Zadoff-Chu chirps whose direction alternates from frame to frame, so a tuning error and a timing error move their correlation peaks in opposite directions and the receiver can tell them apart. It measures the channel at each pilot, smooths it across the carriers, interpolates between pilots and equalizes each carrier. Three carriers of every data symbol carry the station ID at 25 bit/s: the callsign packed as in FT8 (28 bits) and a 4-character locator (15 bits), with an 11-bit CRC and a rate-1/2 convolutional code; the receiver adds up every repeat until the CRC holds. The other 44 carriers are the voice.
+
 ## Links
 
 - [FreeDV](https://freedv.org/): the project, with the FreeDV program for your own station.
 - [freedv/rade_c](https://github.com/freedv/rade_c): the decoder RustSDR builds, with its API notes.
 - [FreeDV Reporter](https://qso.freedv.org/): who is on the air now.
+- [ibelinp/mondrian-vocoder](https://github.com/ibelinp/mondrian-vocoder): Mondrian, its signal (`docs/waveform.md`) and its C library.
 - [Signal Identification Wiki: FreeDV](https://www.sigidwiki.com/wiki/FreeDV)

@@ -242,7 +242,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "freedv",
         title: "FreeDV digital voice (shortwave)",
-        what: "Radio amateurs talking with FreeDV, an open digital voice mode for shortwave: the hiss-free speech of FreeDV's RADE V1 and V2 modes, plus the signal's strength and how far off tune it is. You can transcribe what is said, like any receiver. The decoder is the FreeDV project's own, built on this computer the first time you press Install (about a minute; needs CMake and a C compiler); RustSDR does not include it. Needs shortwave reception (an RTL-SDR in direct-sampling mode or with an upconverter) and an HF antenna; most activity is on 14.236 and 7.174 MHz.",
+        what: "Radio amateurs talking with FreeDV, an open digital voice mode for shortwave: the hiss-free speech of FreeDV's RADE V1 and V2 modes, plus the signal's strength and how far off tune it is. You can transcribe what is said, like any receiver. The decoder is the FreeDV project's own, built on this computer the first time you press Install (about a minute; needs CMake and a C compiler); RustSDR does not include it. Its Mondrian mode receives Mondrian, another neural HF voice, and names each station by the callsign and locator it sends (no install needed for that). Needs shortwave reception (an RTL-SDR in direct-sampling mode or with an upconverter) and an HF antenna; most activity is on 14.236 and 7.174 MHz. The demo radio has a Mondrian station on 14.236 MHz.",
         mode: Mode::Usb,
         bandwidth_hz: 3_000.0,
     },
@@ -2033,6 +2033,10 @@ impl App {
                 return;
             }
             "freedv" => st.freedv = p,
+            "freedv_station" => {
+                let line = crate::ui::freedv::station_line(&p);
+                st.log.push_front((now, line, p));
+            }
             "drm_station" | "drm_status" => {
                 st.drm[&kind[4..]] = p;
                 return;

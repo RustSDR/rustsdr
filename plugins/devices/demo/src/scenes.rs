@@ -2331,7 +2331,7 @@ pub struct IqEmitter {
 }
 
 pub fn iq_all() -> Vec<IqEmitter> {
-    vec![dab_ensemble(), drm_station(), gnss_l1(), stdc_egc(), aero_p_channel(), sgb_beacon(), qpsk31(), test_screen(), qo100_beacon(), zigbee_915(), zwave_lr(912e6), zwave_lr(920e6)]
+    vec![dab_ensemble(), drm_station(), gnss_l1(), stdc_egc(), aero_p_channel(), sgb_beacon(), qpsk31(), mondrian_station(), test_screen(), qo100_beacon(), zigbee_915(), zwave_lr(912e6), zwave_lr(920e6)]
 }
 
 /// A Zigbee switch on 906 MHz (IEEE 802.15.4 channel 1, BPSK at 600 kchip/s, 40 kbit/s): an
@@ -2482,6 +2482,33 @@ fn qpsk31() -> IqEmitter {
             let mut iq = sdr_ch_psk::synth::qpsk("QPSK31 test de OZ9QPK OZ9QPK k\n", 31.25, rate);
             iq.extend(vec![Complex32::default(); (3.0 * rate) as usize]);
             (rate, iq)
+        },
+        built: None,
+        phase: 0,
+    }
+}
+
+/// A Mondrian digital voice station on the 20 m FreeDV dial (14.236 MHz, USB): 10 s overs with its
+/// station ID (W1MDR, FN31) and an end marker, then 3 s quiet. The voice carriers hold made-up
+/// values (the tree has no speech encoder), so the ID, SNR and lock are real and the voice is not.
+fn mondrian_station() -> IqEmitter {
+    IqEmitter {
+        hz: 14.2375e6,
+        half_bw: 1_300.0,
+        level: 0.01,
+        build: || {
+            let mut tx = mondrian::tx::Transmitter::new();
+            tx.set_id("W1MDR", "FN31").expect("a valid callsign");
+            let mut iq = Vec::new();
+            for n in 0..4 * 83 {
+                tx.push(&std::array::from_fn(|i| ((n * 88 + i) * 7919 % 1000) as f32 / 500.0 - 1.0), &mut iq);
+            }
+            tx.end(&mut iq);
+            iq.resize(iq.len() + 3 * 8000, Complex32::default());
+            // The dial is 1.5 kHz below the emitter's centre; unit RMS like the others.
+            let rms = (iq.iter().map(|z| z.norm_sqr()).sum::<f32>() / iq.len() as f32).sqrt();
+            let to = |(i, z): (usize, &Complex32)| z / rms * Complex32::from_polar(1.0, (-2.0 * std::f64::consts::PI * 1500.0 * i as f64 / 8000.0) as f32);
+            (mondrian::MODEM_RATE, iq.iter().enumerate().map(to).collect())
         },
         built: None,
         phase: 0,

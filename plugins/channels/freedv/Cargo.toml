@@ -1,6 +1,6 @@
 [package]
 name = "sdr-ch-freedv"
-description = "FreeDV digital voice (RADE V1 and V2) receiver, through librade built on the user's request."
+description = "FreeDV digital voice (RADE V1 and V2) receiver, through librade built on the user's request, and the Mondrian HF digital voice receiver."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,3 +14,4 @@ sdr-plugin-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sdr-freedv = { path = "../../../adapters/freedv" }
+mondrian = { path = "../../../crates/mondrian" }

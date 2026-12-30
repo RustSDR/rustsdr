@@ -1,6 +1,6 @@
 [package]
 name = "sdr-dev-demo"
-description = "Demo radio: a virtual receiver that tunes 100 kHz–6 GHz and generates realistic signals (FM, airband, Morse, RTTY, NAVTEX, DSC, JS8, FT8, WSPR, APRS, pagers, DTMF/selcall, DMR, dPMR, ISM, ADS-B, ACARS/VDL2, AIS, LoRa, NOAA APT, SSTV, weather fax, amateur TV, DAB/DAB+) in real time."
+description = "Demo radio: a virtual receiver that tunes 100 kHz–6 GHz and generates realistic signals (FM, airband, Morse, RTTY, NAVTEX, DSC, JS8, FT8, WSPR, Mondrian, APRS, pagers, DTMF/selcall, DMR, dPMR, ISM, ADS-B, ACARS/VDL2, AIS, LoRa, NOAA APT, SSTV, weather fax, amateur TV, DAB/DAB+) in real time."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,6 +16,7 @@ js8 = { path = "../../../crates/js8" }
 ft8 = { path = "../../../crates/ft8" }
 jt = { path = "../../../crates/jt" }
 wspr = { path = "../../../crates/wspr" }
+mondrian = { path = "../../../crates/mondrian" }
 sdr-ch-js8 = { path = "../../channels/js8" }
 sdr-ch-aprs = { path = "../../channels/aprs" }
 sdr-ch-pager = { path = "../../channels/pager" }
@@ -58,3 +59,4 @@ sdr-session = { path = "../../../crates/sdr-session" }
 sdr-ch-radio = { path = "../../channels/radio" }
 sdr-ch-ft8 = { path = "../../channels/ft8" }
 sdr-ch-wspr = { path = "../../channels/wspr" }
+sdr-ch-freedv = { path = "../../channels/freedv" }
