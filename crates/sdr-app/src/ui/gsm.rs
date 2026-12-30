@@ -29,7 +29,7 @@ pub(crate) struct Gsm {
     written: usize,
     /// Live GSMTAP loopback to 127.0.0.1:4729 (native only).
     #[cfg(not(target_arch = "wasm32"))]
-    loopback: Option<std::net::UdpSocket>,
+    pub(crate) loopback: Option<std::net::UdpSocket>,
 }
 
 /// Opens Wireshark capturing the loopback, only the GSMTAP port, decoded as GSMTAP.

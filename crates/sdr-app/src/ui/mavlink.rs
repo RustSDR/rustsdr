@@ -200,7 +200,7 @@ fn rtp_payload(b: &[u8]) -> Option<&[u8]> {
 
 // ---- listeners ----
 
-struct Listener {
+pub(crate) struct Listener {
     stop: Arc<AtomicBool>,
     rx: Receiver<Value>,
 }
@@ -236,10 +236,10 @@ fn listen(port: u16, ctx: egui::Context, mut handle: impl FnMut(&[u8]) -> Vec<Va
 }
 
 pub(crate) struct GroundStation {
-    port: u16,
-    video_port: u16,
-    mav: Option<Listener>,
-    video: Option<(Listener, PathBuf, Arc<AtomicU64>)>,
+    pub(crate) port: u16,
+    pub(crate) video_port: u16,
+    pub(crate) mav: Option<Listener>,
+    pub(crate) video: Option<(Listener, PathBuf, Arc<AtomicU64>)>,
     status: String,
 }
 

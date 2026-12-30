@@ -489,6 +489,8 @@ pub struct App {
     pub(crate) jog: Option<crate::ui::jog::Jog>,
     pub(crate) bigfreq: crate::ui::bigfreq::BigFreq,
     pub(crate) per: crate::ui::per::Per,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) show_connections: bool,
 }
 
 /// (label, what it is for, bandwidth presets in Hz, tuning step in Hz)
@@ -745,6 +747,8 @@ impl App {
             jog: None,
             bigfreq: Default::default(),
             per: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            show_connections: false,
             ai_keys: if opts.audio {
                 crate::ui::analysis::load_keys()
             } else {
@@ -4924,6 +4928,8 @@ impl eframe::App for App {
         self.space_weather_window(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.scpi_window(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.connections_window(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.licences_frame();
         self.pairing_window(&ctx);

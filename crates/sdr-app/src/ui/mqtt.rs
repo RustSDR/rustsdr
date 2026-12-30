@@ -48,6 +48,11 @@ pub(crate) struct Mqtt {
 }
 
 impl Mqtt {
+    /// The link's state, for the Connections tab; `None` when not connecting.
+    pub(crate) fn state(&self) -> Option<sdr_mqtt::State> {
+        self.link.as_ref().map(|l| l.state())
+    }
+
     /// The link, once a (re)connect since the last call has made every config go out again.
     pub(crate) fn link(&mut self, ha: &mut Bridge) -> Option<&sdr_mqtt::Link> {
         let link = self.link.as_ref()?;

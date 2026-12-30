@@ -37,7 +37,7 @@ impl Default for McpPrefs {
 type Job = Box<dyn FnOnce(&mut App) + Send>;
 
 pub(crate) struct McpServer {
-    _http: net::HttpServer,
+    pub(crate) _http: net::HttpServer,
     jobs: Receiver<Job>,
     live: Arc<Mutex<Live>>,
     /// Which tab `live` describes.

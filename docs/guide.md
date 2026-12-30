@@ -487,6 +487,12 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   *Start* as the first one goes out. The tab counts the decoded frames containing the pattern
   against the packets sent so far and shows the PER. A transmitter that repeats each packet (many
   ISM sensors send two or three copies) counts every copy that decodes. RustSDR sends nothing here.
+- **🌐 Connections** (☰ menu, desktop): one tab listing every network server and client RustSDR
+  can open, with its state and address: the rigctl server, UDP audio, the assistants (MCP)
+  endpoint, GSMTAP to Wireshark, the transmit rig's rigctld, MAVLink telemetry and RTP video, the
+  bench instrument, and radios over the network (rtl_tcp, rustsdr-node) in any source tab. It only
+  shows what the features themselves have open; each is switched on where it lives. One-off
+  downloads (space weather, Signal ID, licence registers) are not listed.
 - **Stations:** the list of stations a decoder heard belongs to that decoder: starting another clears
   it, and it keeps the 2000 heard most recently.
 - **When something breaks:** a decoder that crashes is removed with an error, and the radio carries

@@ -227,6 +227,14 @@ impl App {
                     self.scpi.show = true;
                     ui.close();
                 }
+                if ui
+                    .add(egui::Button::new("🌐  Connections").min_size(Vec2::new(250.0, 0.0)))
+                    .on_hover_text("Every network server and client RustSDR has open (rigctl, MCP, UDP audio, MAVLink, network radios…), with its state and address")
+                    .clicked()
+                {
+                    self.show_connections = true;
+                    ui.close();
+                }
             }
             ui.separator();
             if item(ui, "⚙  Settings…", &cmd(","))

@@ -19,6 +19,8 @@ pub mod keys;
 pub mod calibrate;
 pub mod channel_lists;
 pub mod chanscan;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod connections;
 pub mod calllookup;
 pub mod dab;
 pub mod decoders;

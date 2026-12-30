@@ -98,7 +98,7 @@ pub(crate) struct Picked {
 pub(crate) struct Tx {
     pub text: String,
     pub to: Option<Picked>,
-    running: Option<Running>,
+    pub(crate) running: Option<Running>,
     /// Result of "Test connection", and the test still running (on its own thread: an address
     /// that does not answer takes up to 2 s).
     test: Option<Result<String, String>>,
@@ -119,7 +119,7 @@ pub(crate) struct Tx {
 type Outcome = Result<String, String>;
 type Shared = Arc<Mutex<(Option<Status>, Option<Result<String, String>>)>>;
 
-struct Running {
+pub(crate) struct Running {
     what: String,
     /// JS8: the transmit box as the sending thread reads it before each slot (typeahead).
     typed: Option<Arc<transmit::Typed>>,

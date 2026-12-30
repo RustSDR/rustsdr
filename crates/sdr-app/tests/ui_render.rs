@@ -5482,3 +5482,23 @@ fn mavlink_telemetry_from_a_ground_station() {
     assert!(h.query_by_label("armed").is_some() && h.query_by_label("42.0 m").is_some(), "state or height missing");
     save(&mut h, "mavlink_telemetry");
 }
+
+/// Connections: one tab listing the network services; the MCP endpoint shows as listening
+/// on its address once on, the rest as off.
+#[test]
+fn connections_view_lists_services() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(None);
+    let port = h.state_mut().start_mcp_for_test("connections-view-test-token").unwrap();
+    run_for(&mut h, 200);
+    h.get_by_label("Menu").click();
+    run_for(&mut h, 200);
+    h.get_by_label("🌐  Connections").click();
+    run_for(&mut h, 300);
+    for label in ["Remote control (rigctl server)", "Audio over UDP", "Assistants (MCP server)", "MAVLink telemetry (UDP)", "Bench instrument (SCPI)"] {
+        assert!(h.query_by_label(label).is_some(), "{label} is missing");
+    }
+    assert!(h.query_by_label(&format!("127.0.0.1:{port}")).is_some(), "the MCP address is missing");
+    assert!(h.query_by_label("listening").is_some(), "the MCP endpoint is not shown as listening");
+    save(&mut h, "connections");
+}

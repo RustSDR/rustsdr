@@ -72,11 +72,11 @@ pub(crate) fn run(addr: &str, cmds: &[String]) -> Vec<String> {
 
 pub(crate) struct Scpi {
     pub(crate) show: bool,
-    addr: String,
+    pub(crate) addr: String,
     cmd: String,
     level_dbm: f64,
     log: Vec<String>,
-    pending: Option<Receiver<Vec<String>>>,
+    pub(crate) pending: Option<Receiver<Vec<String>>>,
 }
 
 impl Default for Scpi {
