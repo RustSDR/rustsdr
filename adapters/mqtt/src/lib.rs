@@ -10,7 +10,7 @@ pub mod ha;
 use ha::Msg;
 use rumqttc::{Client, Event, LastWill, MqttOptions, Outgoing, Packet, QoS, TlsConfiguration, Transport};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, TryIter};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -63,7 +63,8 @@ pub struct Link {
     stop: Arc<AtomicBool>,
     state: Arc<Mutex<State>>,
     topics: Arc<Mutex<Vec<String>>>,
-    rx: Receiver<(String, String)>,
+    /// In a Mutex so the link stays `Sync` (the web server shares it between threads).
+    rx: std::sync::Mutex<Receiver<(String, String)>>,
 }
 
 impl Link {
@@ -137,7 +138,7 @@ impl Link {
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Self { client, status_topic: status_topic.to_string(), stop, state, topics, rx })
+        Ok(Self { client, status_topic: status_topic.to_string(), stop, state, topics, rx: std::sync::Mutex::new(rx) })
     }
 
     /// Queues the messages; while the broker is away readings that do not fit are dropped.
@@ -161,8 +162,8 @@ impl Link {
     }
 
     /// The (topic, payload) pairs that arrived on subscribed topics since the last call.
-    pub fn incoming(&self) -> TryIter<'_, (String, String)> {
-        self.rx.try_iter()
+    pub fn incoming(&self) -> Vec<(String, String)> {
+        self.rx.lock().map(|r| r.try_iter().collect()).unwrap_or_default()
     }
 
     pub fn state(&self) -> State {

@@ -64,7 +64,7 @@ impl Mqtt {
             link.subscribe(topics.clone());
             self.subscribed = topics;
         }
-        link.incoming().collect()
+        link.incoming()
     }
 
     /// The link, once a (re)connect since the last call has made every config go out again.
