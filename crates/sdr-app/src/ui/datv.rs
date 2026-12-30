@@ -67,7 +67,7 @@ impl App {
             if s["standard"] == "DVB-S2" {
                 state += &format!(" · {} frames, {} lost", s["frames"].as_u64().unwrap_or(0), s["bad_frames"].as_u64().unwrap_or(0));
             }
-            ui.label(RichText::new(state).color(theme::TEXT_DIM)).on_hover_text("Transport stream packets after error correction; damaged ones could not be repaired. MER is the signal quality: QPSK needs about 4 dB, 8PSK about 8.");
+            ui.label(RichText::new(state).color(theme::TEXT_DIM)).on_hover_text("Transport stream packets after error correction; damaged ones could not be repaired. MER is the signal quality: QPSK needs about 4 dB, 8PSK about 8, 16APSK about 11, 32APSK about 14.");
         } else if s.is_null() {
             ui.label(RichText::new("Starting…").color(theme::TEXT_DIM));
         } else {

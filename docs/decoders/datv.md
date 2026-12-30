@@ -4,7 +4,7 @@ Radio amateurs send live digital TV through the QO-100 satellite and on their ow
 
 ## What it is
 
-DATV is amateur television sent the way satellite TV is: DVB-S (the first satellite standard, QPSK with a convolutional code and Reed-Solomon) or DVB-S2 (its successor, QPSK or 8PSK with much stronger LDPC and BCH codes). Hams use low symbol rates, from 66 000 to 2 million symbols a second, so a picture fits into a few hundred kilohertz. What comes out is an MPEG transport stream: the same container a TV broadcast uses, with the station's name in its service table.
+DATV is amateur television sent the way satellite TV is: DVB-S (the first satellite standard, QPSK with a convolutional code and Reed-Solomon) or DVB-S2 (its successor, QPSK, 8PSK, 16APSK or 32APSK with much stronger LDPC and BCH codes). Hams use low symbol rates, from 66 000 to 2 million symbols a second, so a picture fits into a few hundred kilohertz. What comes out is an MPEG transport stream: the same container a TV broadcast uses, with the station's name in its service table.
 
 RustSDR receives both standards. It finds by itself whether a signal is DVB-S or DVB-S2, its modulation and code rate (the MODCOD), the frame size and pilots, and the carrier phase. You pick the symbol rate. It shows the signal quality, the service names and the codecs, and records the whole transport stream as a `.ts` file that VLC or ffmpeg play. RustSDR does not show the picture itself.
 
@@ -28,8 +28,8 @@ The standard, MODCOD and frame type ("DVB-S2 · QPSK 4/5 · short, pilots"), the
 - Check the symbol rate: the receiver does not find it by itself. The QO-100 beacon is 1500 kS/s.
 - Look at the spectrum: the signal should be a flat-topped block about 1.35 times the symbol rate wide, in the middle of the view.
 - An LNB's oscillator can be off by a few hundred kilohertz: tune onto the block you see.
-- MER under about 4 dB (QPSK) or 8 dB (8PSK) is too weak: point the dish more carefully or use a bigger one.
-- 16APSK and 32APSK, DVB-S2X, several streams in one signal and GSE are not received.
+- MER under about 4 dB (QPSK), 8 dB (8PSK), 11 dB (16APSK) or 14 dB (32APSK) is too weak: point the dish more carefully or use a bigger one.
+- DVB-S2X, several streams in one signal and GSE are not received.
 
 ## Legal and privacy
 

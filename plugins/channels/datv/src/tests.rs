@@ -2,7 +2,7 @@
 //! plugin, and straight into the DVB-S2 receiver for normal frames.
 
 use crate::pl::Pls;
-use crate::{DatvPlugin, s2, synth};
+use crate::{DatvPlugin, pl, s2, synth};
 use num_complex::Complex32;
 use sdr_ch_dvbt::ofdm::CodeRate;
 use sdr_ch_dvbt::synth::test_packet;
@@ -150,3 +150,37 @@ fn demo_beacon_decodes() {
     assert_eq!(names(&ev), ["RustSDR One", "RustSDR Radio"]);
 }
 
+
+#[test]
+fn dvbs2_apsk_round_trip_with_noise() {
+    // 16APSK 3/4 and 32APSK 4/5, short frames with pilots, through the whole receiver.
+    for (pls, esn0, name) in [(Pls { modcod: 19, short: true, pilots: true }, 14.0, "16APSK 3/4"), (Pls { modcod: 25, short: true, pilots: true }, 18.0, "32APSK 4/5")] {
+        let (st, names) = s2_round_trip(pls, 40, esn0);
+        assert_eq!(st["modulation"].as_str(), Some(name), "{st}");
+        assert!(st["packets"].as_u64().unwrap() > 60 && st["errors"] == 0 && st["bad_frames"] == 0, "{st}");
+        assert_eq!(names, ["RustSDR One", "RustSDR Radio"]);
+    }
+}
+
+#[test]
+fn dvbs2_apsk_normal_frames_with_other_ring_scale() {
+    // Symbol level, normal frames, the data scaled 0.8 against the header (a transmitter that
+    // puts the outer ring at 1): the receiver measures the rings itself.
+    for pls in [Pls { modcod: 22, short: false, pilots: true }, Pls { modcod: 26, short: false, pilots: false }] {
+        let sym = synth::dvbs2(pls, 6);
+        let len = pls.symbols().unwrap();
+        let mut n = Noise(5);
+        let sym: Vec<Complex32> = sym.iter().enumerate().map(|(i, s)| {
+            let k = i % len;
+            let s = if k >= pl::SLOT && !pl::is_pilot(pls, k - pl::SLOT) { s * 0.8 } else { *s };
+            s * Complex32::from_polar(1.0, 1.0 + 1e-4 * i as f32) + n.gauss(0.03)
+        }).collect();
+        let mut rx = s2::Rx::default();
+        let mut got = Vec::new();
+        rx.push(&sym, &mut |p, ok| got.push((*p, ok)));
+        assert_eq!((rx.stats.pls, rx.stats.bad_frames), (Some(pls), 0), "{:?}", rx.stats);
+        assert!(got.len() > 40, "{pls:?}: {}", got.len());
+        let first = (0..2000).find(|&i| test_packet(i) == got[0].0).expect("a sent packet");
+        assert!(got.iter().enumerate().all(|(k, (p, ok))| *ok && *p == test_packet(first + k as u64)), "{pls:?}");
+    }
+}

@@ -1,11 +1,12 @@
-//! DVB-S2 physical layer (EN 302 307-1 §5.4–5.5): QPSK and 8PSK mapping with the 8PSK bit
-//! interleaver, the PLHEADER (SOF and the PLS code, π/2-BPSK), pilot blocks and PL scrambling.
+//! DVB-S2 physical layer (EN 302 307-1 §5.4–5.5): QPSK, 8PSK, 16APSK and 32APSK mapping with the
+//! bit interleaver, the PLHEADER (SOF and the PLS code, π/2-BPSK), pilot blocks and PL scrambling.
 //!
 //! The PLS code construction and the PL scrambling sequence are ported from leandvb
-//! (`leansdr/dvbs2.h`, `s2_plscodes`, `s2_scrambling`; © Pierre Brugere (pabr), GPL-3.0).
+//! (`leansdr/dvbs2.h`, `s2_plscodes`, `s2_scrambling`; © Pierre Brugere (pabr), GPL-3.0), and
+//! the APSK point order from its `sdr.h` (`cstln_lut`).
 
 use num_complex::Complex32;
-use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_4};
+use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_4, TAU};
 use std::sync::OnceLock;
 
 pub const SLOT: usize = 90;
@@ -42,11 +43,14 @@ impl Pls {
             _ => None,
         }
     }
-    /// The code rate (index into [`RATES`]) of the QPSK and 8PSK MODCODs RustSDR decodes.
+    /// The code rate (index into [`RATES`]); `None` for dummy frames and reserved MODCODs.
     pub fn rate(self) -> Option<usize> {
-        match self.modcod {
-            1..=11 => Some(self.modcod as usize - 1),
-            12..=17 => Some([4, 5, 6, 8, 9, 10][self.modcod as usize - 12]),
+        let m = self.modcod as usize;
+        match m {
+            1..=11 => Some(m - 1),
+            12..=17 => Some([4, 5, 6, 8, 9, 10][m - 12]),
+            18..=23 => Some(m - 13),
+            24..=28 => Some(m - 18),
             _ => None,
         }
     }
@@ -65,14 +69,12 @@ impl Pls {
         let s = self.slots()?;
         Some(SLOT + s * SLOT + self.pilot_blocks(s) * PILOT_LEN)
     }
-    /// "QPSK 4/5", "8PSK 2/3", "dummy", "16APSK".
+    /// "QPSK 4/5", "8PSK 2/3", "16APSK 3/4", "dummy".
     pub fn name(self) -> String {
-        match (self.modcod, self.rate()) {
-            (0, _) => "dummy".into(),
-            (1..=11, Some(r)) => format!("QPSK {}", RATES[r]),
-            (_, Some(r)) => format!("8PSK {}", RATES[r]),
-            (18..=23, _) => "16APSK".into(),
-            _ => "32APSK".into(),
+        match (self.bits(), self.rate()) {
+            (Some(b), Some(r)) => format!("{} {}", ["QPSK", "8PSK", "16APSK", "32APSK"][b - 2], RATES[r]),
+            _ if self.modcod == 0 => "dummy".into(),
+            _ => "reserved".into(),
         }
     }
 }
@@ -137,44 +139,69 @@ pub fn pilot() -> Complex32 {
 
 /// 8PSK point of bits (b0 b1 b2), figure 10: in eighths of a turn.
 const PSK8: [u8; 8] = [1, 0, 4, 5, 2, 7, 3, 6];
+/// APSK points of bits (b0 b1 …), figures 12 and 13: ring (0 = inner: 4 points, 1: 12, 2: 16)
+/// and the angle in steps of that ring (1/4, 1/12 or 1/16 of a turn).
+const APSK16: [(u8, f32); 16] = [(1, 1.5), (1, 10.5), (1, 4.5), (1, 7.5), (1, 0.5), (1, 11.5), (1, 5.5), (1, 6.5), (1, 2.5), (1, 9.5), (1, 3.5), (1, 8.5), (0, 0.5), (0, 3.5), (0, 1.5), (0, 2.5)];
+const APSK32: [(u8, f32); 32] = [
+    (1, 1.5), (1, 2.5), (1, 10.5), (1, 9.5), (1, 4.5), (1, 3.5), (1, 7.5), (1, 8.5),
+    (2, 1.0), (2, 3.0), (2, 14.0), (2, 12.0), (2, 6.0), (2, 4.0), (2, 9.0), (2, 11.0),
+    (1, 0.5), (0, 0.5), (1, 11.5), (0, 3.5), (1, 5.5), (0, 1.5), (1, 6.5), (0, 2.5),
+    (2, 0.0), (2, 2.0), (2, 15.0), (2, 13.0), (2, 7.0), (2, 5.0), (2, 8.0), (2, 10.0),
+];
 
-fn point(bits: usize, sym: usize) -> Complex32 {
-    if bits == 2 {
-        Complex32::new(if sym & 2 == 0 { FRAC_1_SQRT_2 } else { -FRAC_1_SQRT_2 }, if sym & 1 == 0 { FRAC_1_SQRT_2 } else { -FRAC_1_SQRT_2 })
-    } else {
-        Complex32::from_polar(1.0, PSK8[sym] as f32 * FRAC_PI_4)
+/// The constellation of a MODCOD, by bit pattern (b0 the top bit), average energy 1 (§5.4).
+/// APSK ring ratios by code rate: tables 9 and 10.
+pub fn points(pls: Pls) -> Vec<Complex32> {
+    let (bits, rate) = (pls.bits().expect("a MODCOD"), pls.rate().unwrap_or(10));
+    let apsk = |table: &[(u8, f32)], radii: [f32; 3]| -> Vec<Complex32> {
+        let p: Vec<Complex32> = table.iter().map(|&(ring, a)| Complex32::from_polar(radii[ring as usize], TAU * a / [4.0, 12.0, 16.0][ring as usize])).collect();
+        let rms = (p.iter().map(|c| c.norm_sqr()).sum::<f32>() / p.len() as f32).sqrt();
+        p.iter().map(|c| c / rms).collect()
+    };
+    match bits {
+        2 => (0..4).map(|s| Complex32::new(if s & 2 == 0 { FRAC_1_SQRT_2 } else { -FRAC_1_SQRT_2 }, if s & 1 == 0 { FRAC_1_SQRT_2 } else { -FRAC_1_SQRT_2 })).collect(),
+        3 => PSK8.iter().map(|&e| Complex32::from_polar(1.0, e as f32 * FRAC_PI_4)).collect(),
+        4 => apsk(&APSK16, [1.0, [3.15, 2.85, 2.75, 2.70, 2.60, 2.57][rate.clamp(5, 10) - 5], 0.0]),
+        _ => {
+            let r = rate.clamp(6, 10) - 6;
+            apsk(&APSK32, [1.0, [2.84, 2.72, 2.64, 2.54, 2.53][r], [5.27, 4.87, 4.64, 4.33, 4.30][r]])
+        }
     }
 }
 
-/// Where symbol `s`'s bit `b` (0 = first) sits in the FEC frame: QPSK pairs in order; 8PSK
-/// written down 3 columns and read across (8PSK 3/5 reads the columns the other way).
+/// Where symbol `s`'s bit `b` (0 = first) sits in the FEC frame: QPSK pairs in order; 8PSK,
+/// 16APSK and 32APSK written down 3, 4 or 5 columns and read across (8PSK 3/5 reads the columns
+/// the other way, table 7).
 fn bit_index(pls: Pls, rows: usize, s: usize, b: usize) -> usize {
     match (pls.bits(), pls.rate()) {
         (Some(2), _) => 2 * s + b,
-        (_, Some(4)) => (2 - b) * rows + s,
+        (Some(3), Some(4)) => (2 - b) * rows + s,
         _ => b * rows + s,
     }
 }
 
-/// A FEC frame's bits → its symbols (QPSK or 8PSK).
+/// A FEC frame's bits → its symbols.
 pub fn map(pls: Pls, frame: &[u8]) -> Vec<Complex32> {
-    let bits = pls.bits().expect("QPSK or 8PSK");
+    let bits = pls.bits().expect("a MODCOD");
+    let pts = points(pls);
     let rows = frame.len() / bits;
-    (0..rows).map(|s| point(bits, (0..bits).fold(0, |a, b| a << 1 | frame[bit_index(pls, rows, s, b)] as usize))).collect()
+    (0..rows).map(|s| pts[(0..bits).fold(0, |a, b| a << 1 | frame[bit_index(pls, rows, s, b)] as usize)]).collect()
 }
 
-/// Soft bits (> 0 for 1) of descrambled, phase-corrected symbols, in FEC-frame order. 8PSK is
-/// max-log: the best point with the bit set against the best without.
+/// Soft bits (> 0 for 1) of descrambled, phase-corrected symbols at unit average energy, in
+/// FEC-frame order. Max-log: the nearest point with the bit clear against the nearest with it set.
 pub fn demap(pls: Pls, syms: &[Complex32]) -> Vec<f32> {
-    let bits = pls.bits().expect("QPSK or 8PSK");
+    let bits = pls.bits().expect("a MODCOD");
     let rows = syms.len();
     let mut llr = vec![0f32; rows * bits];
-    let points: Vec<Complex32> = (0..1 << bits).map(|p| point(bits, p)).collect();
+    let points = points(pls);
+    let mut d = vec![0f32; points.len()];
     for (s, y) in syms.iter().enumerate() {
+        d.iter_mut().zip(&points).for_each(|(d, c)| *d = (y - c).norm_sqr());
         for b in 0..bits {
             let mask = 1 << (bits - 1 - b);
-            let best = |set: bool| points.iter().enumerate().filter(|(p, _)| (p & mask != 0) == set).map(|(_, c)| (y * c.conj()).re).fold(f32::MIN, f32::max);
-            llr[bit_index(pls, rows, s, b)] = 2.0 * (best(true) - best(false));
+            let nearest = |set: bool| d.iter().enumerate().filter(|(p, _)| (p & mask != 0) == set).map(|(_, &v)| v).fold(f32::MAX, f32::min);
+            llr[bit_index(pls, rows, s, b)] = nearest(false) - nearest(true);
         }
     }
     llr
@@ -238,8 +265,36 @@ mod tests {
     }
 
     #[test]
+    fn apsk_rings_and_energy() {
+        let radii = |modcod: u8| {
+            let p = points(Pls { modcod, short: false, pilots: false });
+            assert!((p.iter().map(|c| c.norm_sqr()).sum::<f32>() / p.len() as f32 - 1.0).abs() < 1e-5);
+            let mut r: Vec<f32> = p.iter().map(|c| c.norm()).collect();
+            r.sort_by(f32::total_cmp);
+            r.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+            (p, r)
+        };
+        // 16APSK 2/3: 4 + 12 points, γ = 3.15; 0000 on the outer ring at 45°, 1100 on the inner.
+        let (p, r) = radii(18);
+        assert_eq!(r.len(), 2);
+        assert!((r[1] / r[0] - 3.15).abs() < 1e-4);
+        assert!((p[0].arg() - FRAC_PI_4).abs() < 1e-5 && (p[0].norm() - r[1]).abs() < 1e-5 && (p[12].norm() - r[0]).abs() < 1e-5);
+        // 32APSK 9/10: 4 + 12 + 16 points, γ1 = 2.53, γ2 = 4.30.
+        let (p, r) = radii(28);
+        assert_eq!(r.len(), 3);
+        assert!((r[1] / r[0] - 2.53).abs() < 1e-4 && (r[2] / r[0] - 4.30).abs() < 1e-4);
+        assert_eq!(p.iter().filter(|c| (c.norm() - r[2]).abs() < 1e-4).count(), 16);
+        // Every point is distinct, and the set survives a quarter turn (the PL scrambling).
+        for c in &p {
+            assert_eq!(p.iter().filter(|d| (*d - c).norm() < 1e-4).count(), 1);
+            assert!(p.iter().any(|d| (d - c * quarter(1)).norm() < 1e-4));
+        }
+    }
+
+    #[test]
     fn map_demap_round_trip_and_pilot_positions() {
-        for pls in [Pls { modcod: 4, short: true, pilots: false }, Pls { modcod: 12, short: true, pilots: true }, Pls { modcod: 13, short: true, pilots: true }] {
+        let all = [4, 12, 13, 18, 23, 24, 28].map(|modcod| Pls { modcod, short: true, pilots: modcod != 4 });
+        for pls in all {
             let bits: Vec<u8> = (0..pls.n()).map(|i| ((i * 31 + i / 7) % 3 == 0) as u8).collect();
             let syms = map(pls, &bits);
             assert_eq!(syms.len() * pls.bits().unwrap(), pls.n());

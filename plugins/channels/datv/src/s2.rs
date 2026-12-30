@@ -1,7 +1,8 @@
-//! DVB-S2 (EN 302 307-1) for amateur TV: QPSK and 8PSK in short and normal frames, with or
-//! without pilots, single transport stream. Frame sync on the SOF and PLS code by differential
-//! correlation; the header gives the phase, a decision-directed loop (pilots and header as known
-//! symbols) follows it through the frame; then LDPC, BCH, BB descrambling and the TS deframer.
+//! DVB-S2 (EN 302 307-1) for amateur TV: QPSK, 8PSK, 16APSK and 32APSK in short and normal
+//! frames, with or without pilots, single transport stream. Frame sync on the SOF and PLS code by
+//! differential correlation; the header gives the phase and level, the data its own ring scale, a
+//! decision-directed loop (pilots and header as known symbols) follows the phase through the
+//! frame; then LDPC, BCH, BB descrambling and the TS deframer.
 
 use crate::bb::{self, Deframer, Framer};
 use crate::bch::Bch;
@@ -62,7 +63,7 @@ impl Tx {
 
     pub fn frame(&mut self, next: &mut dyn FnMut() -> [u8; TS]) -> Vec<Complex32> {
         let pls = self.pls;
-        let fec = self.codes.get(pls).expect("a QPSK or 8PSK MODCOD");
+        let fec = self.codes.get(pls).expect("a MODCOD with a code");
         let mut bytes = self.framer.frame(fec.kbch, next);
         bb::scramble(&mut bytes);
         let mut bits: Vec<u8> = bytes.iter().flat_map(|b| (0..8).rev().map(move |i| b >> i & 1)).collect();
@@ -251,19 +252,25 @@ impl Rx {
         let (amp, mut phase) = (z.norm() / SLOT as f32, z.arg());
         let err: f32 = s[..SLOT].iter().zip(h).enumerate().map(|(n, (x, r))| (x * Complex32::from_polar(1.0 / amp.max(1e-12), -phase - self.freq * n as f32) - r).norm_sqr()).sum();
         self.stats.mer_db = 10.0 * (SLOT as f32 / err.max(1e-9)).log10();
-        let Some(bits) = pls.bits().filter(|&b| b <= 3 && pls.modcod != 0) else {
-            return; // dummy or APSK frames: skipped
+        let Some(bits) = pls.bits().filter(|_| pls.modcod != 0) else {
+            return; // dummy frames carry nothing
         };
+        // The data's own scale: its mean power less the header's noise. Transmitters differ in
+        // where the APSK rings sit against the unit-amplitude header (unit energy, or outer ring 1).
+        let (pw, n) = s[SLOT..].iter().enumerate().filter(|(i, _)| !pl::is_pilot(pls, *i)).fold((0f32, 0usize), |(p, n), (_, x)| (p + x.norm_sqr(), n + 1));
+        let amp = amp * (pw / (n.max(1) as f32 * amp * amp).max(1e-12) - err / SLOT as f32).max(0.05).sqrt();
         // Data symbols: turned back, descrambled, pilots set aside.
         let (kp, ki) = self.gains;
         let r = pl::scrambling();
         let mut data = Vec::with_capacity(len - SLOT);
         phase += self.freq * SLOT as f32;
+        let points = pl::points(pls);
         let snap = |y: Complex32| -> Complex32 {
-            if bits == 2 {
-                Complex32::new(y.re.signum(), y.im.signum()) * std::f32::consts::FRAC_1_SQRT_2
-            } else {
-                Complex32::from_polar(1.0, (y.arg() / FRAC_PI_4).round() * FRAC_PI_4)
+            match bits {
+                2 => Complex32::new(y.re.signum(), y.im.signum()) * std::f32::consts::FRAC_1_SQRT_2,
+                3 => Complex32::from_polar(1.0, (y.arg() / FRAC_PI_4).round() * FRAC_PI_4),
+                // APSK: the nearest point (the set survives the scrambling's quarter turns).
+                _ => *points.iter().min_by(|a, b| (y - *a).norm_sqr().total_cmp(&(y - *b).norm_sqr())).unwrap_or(&y),
             }
         };
         for (i, x) in s[SLOT..].iter().enumerate() {

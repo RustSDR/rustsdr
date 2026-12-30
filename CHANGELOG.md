@@ -152,6 +152,8 @@ What changed for users, newest first. The git history has the detail.
   issued and the sending station, plus the end of message; the three copies of a burst show once.
 
 ### Decoders improved
+- Amateur digital TV: DVB-S2 16APSK and 32APSK are received, in short and normal frames, with the
+  rings measured from the signal itself.
 - NAVTEX / SITOR-B: selective calls (SELFEC) are read: the addressed ship's identification letters
   with the 5-digit selective call number or 9-digit MMSI they stand for, and the message text.
 - Digital voice: tick "Save each call as WAV" and each DMR, dPMR, NXDN, P25, YSF, D-Star or M17 call
