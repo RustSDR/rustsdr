@@ -490,6 +490,25 @@ pub struct Entry {
     pub key: String,
 }
 
+impl Entry {
+    /// JS8Call's inbox Reply menu: (label, text for the transmit box). To the sender (its path);
+    /// and for a message that names its originator (`… FROM K2DEF`), to the originator through the
+    /// sender (`MSG TO:`) or directly. The text ends where the message is typed.
+    pub fn replies(&self) -> Vec<(String, String)> {
+        if !matches!(self.kind, EntryKind::Message | EntryKind::Relayed | EntryKind::Delivered) || self.path.is_empty() {
+            return Vec::new();
+        }
+        let path = &self.path;
+        let mut out = vec![(format!("Reply to {}", path_display(path)), format!("{path} MSG "))];
+        let orig = self.text.rsplit_once(" FROM ").map(|(_, c)| c.trim()).filter(|c| is_relay_call(c) && *c != path);
+        if let Some(o) = orig {
+            out.push((format!("Reply to {o} via {}", path_display(path)), format!("{path} MSG TO:{o} ")));
+            out.push((format!("Reply to {o}"), format!("{o} MSG ")));
+        }
+        out
+    }
+}
+
 /// A message someone asked the user's station to store for another (Held for others).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1232,6 +1251,21 @@ mod tests {
         mine.take(&push, ME, GRID);
         let w = mine.entries.last().unwrap();
         assert_eq!((w.kind, w.note.as_str(), w.suggest.as_str()), (EntryKind::Waiting, "W9XYZ holds message 6 for you", "W9XYZ QUERY MSG 6"));
+    }
+
+    /// JS8Call-improved's Message Panel Reply menu: one target, or three when the text names its originator.
+    #[test]
+    fn inbox_reply_targets() {
+        let e = |kind, text: &str| Entry { kind, path: "W9XYZ".into(), text: text.into(), ..Default::default() };
+        assert_eq!(e(EntryKind::Message, "HELLO").replies(), [("Reply to W9XYZ".to_string(), "W9XYZ MSG ".to_string())]);
+        let three = e(EntryKind::Delivered, "SEE YOU FROM K2DEF").replies();
+        let texts: Vec<&str> = three.iter().map(|r| r.1.as_str()).collect();
+        assert_eq!(texts, ["W9XYZ MSG ", "W9XYZ MSG TO:K2DEF ", "K2DEF MSG "]);
+        assert_eq!(three[1].0, "Reply to K2DEF via W9XYZ");
+        // Not a callsign after FROM, or nothing to reply to.
+        assert_eq!(e(EntryKind::Message, "COME FROM AFAR").replies().len(), 1);
+        assert!(e(EntryKind::Ack, "").replies().is_empty());
+        assert!(e(EntryKind::Waiting, "MSG ID 4").replies().is_empty());
     }
 
     #[test]

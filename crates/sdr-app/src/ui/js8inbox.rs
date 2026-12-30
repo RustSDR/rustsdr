@@ -52,6 +52,12 @@ impl App {
         self.js8 = Js8Inbox { file: Some((Store::at(dir), name)), ..Default::default() };
     }
 
+    /// The text in the transmit box (for UI tests).
+    #[doc(hidden)]
+    pub fn tx_text(&self) -> &str {
+        &self.tx.text
+    }
+
     /// Sets the station's callsign and locator as Settings › Transmit would (for UI tests).
     #[doc(hidden)]
     pub fn set_station(&mut self, call: &str, grid: &str) {
@@ -139,6 +145,8 @@ impl App {
         let title = if unread > 0 { format!("📥 Inbox ({unread} new)") } else { "📥 Inbox".to_string() };
         let mut changed = false;
         let mut send: Option<String> = None;
+        // A reply started from an entry's Reply menu, for the transmit box.
+        let mut compose: Option<String> = None;
         let can_send = self.tx_ready().is_some() && !self.tx.busy();
         let grid = self.prefs.tx.grid.clone();
         egui::CollapsingHeader::new(RichText::new(title).strong())
@@ -202,9 +210,24 @@ impl App {
                                         }
                                     });
                                 }
-                                if ui.small_button("Delete").clicked() {
-                                    delete = Some(i);
-                                }
+                                ui.horizontal(|ui| {
+                                    let replies = e.replies();
+                                    if !replies.is_empty() {
+                                        ui.menu_button("↩ Reply ⏷", |ui| {
+                                            for (label, text) in replies {
+                                                if ui.button(label).clicked() {
+                                                    compose = Some(text);
+                                                    ui.close();
+                                                }
+                                            }
+                                        })
+                                        .response
+                                        .on_hover_text("Start a reply in the transmit box: type the message after it and press Send. A message that names its originator can go back to them through the sender, or straight to them.");
+                                    }
+                                    if ui.small_button("Delete").clicked() {
+                                        delete = Some(i);
+                                    }
+                                });
                             });
                         if shown.body_returned.is_some() && !e.read {
                             e.read = true;
@@ -266,6 +289,12 @@ impl App {
             });
         if changed {
             self.js8_save();
+        }
+        if let Some(text) = compose
+            && !self.tx.busy()
+        {
+            self.tx.to = None;
+            self.tx.text = text;
         }
         if let Some(text) = send
             && let Some((dial, mode)) = self.tx_ready()

@@ -4115,6 +4115,14 @@ fn js8_inbox_and_reply_preview() {
     assert!(h.query_all_by_label("Send").count() <= 2, "a preview Send button without a licence");
     let saved = std::fs::read_to_string(&file).expect("inbox saved in the temp file");
     assert!(saved.contains("OZ7TST") && saved.contains("\"HI\""), "{saved}");
+    // The entry's Reply menu starts a reply to the sender in the transmit box.
+    h.query_all_by_label_contains("Message · DL2XYZ").next().unwrap().click();
+    run_for(&mut h, 200);
+    h.get_by_label("↩ Reply ⏷").click();
+    run_for(&mut h, 200);
+    h.get_by_label("Reply to DL2XYZ").click();
+    run_for(&mut h, 200);
+    assert_eq!(h.state().tx_text(), "DL2XYZ MSG ");
     _ = std::fs::remove_file(&file);
 }
 
