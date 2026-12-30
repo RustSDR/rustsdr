@@ -5441,6 +5441,29 @@ fn packet_error_rate_tab() {
     save(&mut h, "packet_error_rate");
 }
 
+/// Send test packets fills the Transmit tab with a repeat of the test message and opens it;
+/// nothing goes on air.
+#[test]
+fn packet_error_rate_fills_the_transmit_tab() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(None);
+    run_for(&mut h, 200);
+    h.get_by_label("Menu").click();
+    run_for(&mut h, 200);
+    h.get_by_label_contains("Packet error rate test").click();
+    run_for(&mut h, 300);
+    h.get_by_label("Test pattern").set_text_value_accesskit("PERTEST");
+    run_for(&mut h, 100);
+    h.get_by_label("📶  Send test packets…").scroll_to_me();
+    run_for(&mut h, 100);
+    h.get_by_label("📶  Send test packets…").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Transmit signal").is_some()), "the Transmit tab did not open");
+    let signal = h.get_by_label("Transmit signal").value().unwrap_or_default();
+    assert!(signal.starts_with("repeat:100,") && signal.contains(",aprs:") && signal.contains(">PERTEST"), "{signal}");
+    assert!(h.query_by_label_contains("ON AIR").is_none(), "on air without Send");
+    assert!(h.query_by_label_contains("not enabled").is_some(), "transmit is not off");
+}
+
 /// A ground station's MAVLink over UDP: once started in the drone controls, the craft appears
 /// in the telemetry panel with its state, battery and height.
 #[test]

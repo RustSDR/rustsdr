@@ -495,12 +495,17 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   when it settles* says it aloud (e.g. "145.5 megahertz") once it has stayed put for a second, with
   the computer's own speech: `say` on macOS, System.Speech on Windows, `spd-say` or `espeak` on
   Linux if installed. It keeps speaking while the tab is closed.
-- **📊 Packet error rate test** (☰ menu): measures a link with packets from another transmitter.
-  Start the decoder for them (APRS, an ISM sensor, pagers…), type a pattern every test packet
-  carries (a callsign, a comment, a sensor id), how many packets are sent and how often, and click
-  *Start* as the first one goes out. The tab counts the decoded frames containing the pattern
-  against the packets sent so far and shows the PER. A transmitter that repeats each packet (many
-  ISM sensors send two or three copies) counts every copy that decodes. RustSDR sends nothing here.
+- **📊 Packet error rate test** (☰ menu): measures a link with packets from another transmitter
+  or from the HackRF. Start the decoder for them (APRS, an ISM sensor, pagers…), type a pattern
+  every test packet carries (a callsign, a comment, a sensor id), how many packets are sent and how
+  often, and click *Start* as the first one goes out. The tab counts the decoded frames containing
+  the pattern against the packets sent so far and shows the PER. A transmitter that repeats each
+  packet (many ISM sensors send two or three copies) counts every copy that decodes. On the desktop,
+  **📶 Send test packets…** fills the Transmit tab with those packets as APRS or POCSAG (a
+  `repeat:` signal; the interval grows to fit a packet longer than it) and opens it; the count
+  starts when it goes on air. Nothing is sent from this tab: the packets go out only after Enable
+  transmit and Send there, through the same gate, so a test longer than the timeout (60 s unless
+  raised, at most 600 s) or the segment's duty cycle is refused.
 - **🌐 Connections** (☰ menu, desktop): one tab listing every network server and client RustSDR
   can open, with its state and address: the rigctl server, UDP audio, the assistants (MCP)
   endpoint, GSMTAP to Wireshark, the transmit rig's rigctld, MAVLink telemetry and RTP video, the
@@ -572,8 +577,10 @@ is sent, what to send, then Enable and Send. Set the frequency, power (the gain;
 shows beside it) and length; the sample rate, timeout and dry run are under *More transmit settings*
 in Simple mode. Set the signal: pick one from the
 list (the test signals, voice from a WAV file, CW, RTTY, PSK31, FT8, FT4, JS8, WSPR, SSTV, APRS,
-POCSAG, one of your own recordings, or a flowgraph saved with a Radio sink as `flow:FILE`, which the
-Flowgraph tab's 📶 Send graph… fills in) or type it as for `--signal`. A message sends for its own
+POCSAG, a message repeated N times with GAP_S seconds of silence after each as
+`repeat:N,GAP_S,SIGNAL`, which the Packet error rate tab's 📶 Send test packets… fills in, one of
+your own recordings, or a flowgraph saved with a Radio sink as `flow:FILE`, which the Flowgraph
+tab's 📶 Send graph… fills in) or type it as for `--signal`. A message sends for its own
 length, shown in the tab, with a warning when it is longer than the timeout (long SSTV modes need a
 higher one). FT8, FT4, JS8 and WSPR start when you click, not at the next slot: click on a slot
 boundary. The gate's verdict shows as you change anything: the segment it lies in, or why it is
@@ -1404,7 +1411,8 @@ rustsdr packet-bbs --bbs 127.0.0.1:2323 --call OZ1ABC-1 --licence amateur --dial
 digital mode: `cw:TEXT[,WPM]`, `rtty:TEXT`, `psk31:TEXT`, `ft8:MESSAGE`, `ft4:MESSAGE`,
 `js8:CALL,TEXT`, `wspr:CALL,GRID,DBM`, `sstv:IMAGE[,MODE]`, `aprs:SOURCE>DEST:TEXT` or
 `pocsag:RIC,TEXT`. The SSB digital modes sit 1500 Hz above `--freq` (RTTY at 2210 Hz). `,id=CALL`
-ends any of them with a CW identification. Without `--seconds` a voice file or message is sent
+ends any of them with a CW identification. `repeat:N,GAP_S,SIGNAL` sends a message N times (1–1000)
+with GAP_S seconds of silence after each. Without `--seconds` a voice file or message is sent
 whole. `--mode conducted` (dummy load, a
 cable with at least 40 dB attenuation or a shielded box: any frequency outside the protected bands,
 gain at most 20 dB, amplifier off), `srd` (the licence-free segments; gain capped from the segment's

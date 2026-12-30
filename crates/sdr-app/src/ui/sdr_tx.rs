@@ -129,7 +129,7 @@ mod desktop {
         stop: Arc<AtomicBool>,
         /// Stop was clicked: kept set until it ends (the gate clears the flag as it starts).
         stopping: bool,
-        dry: bool,
+        pub(crate) dry: bool,
         what: String,
     }
 
@@ -595,6 +595,13 @@ mod desktop {
             assert_eq!(measure("tone:-100000", 2e6), Ok((200e3, None)));
             assert!(measure("tone:3000000", 2e6).is_err(), "outside the rate");
             assert!(measure("cw:TEST", 2e6).unwrap().1.is_some_and(|d| d > 1.0), "a message has a length");
+            // A repeat: the message's width, and its length with the gaps, all of it before the gate.
+            assert!(k.iter().any(|x| x == "repeat:N,GAP_S,SIGNAL"), "{k:?}");
+            let (w, d) = measure("cw:TEST", 2e6).unwrap();
+            let (rw, rd) = measure("repeat:3,0.5,cw:TEST", 2e6).unwrap();
+            assert_eq!(rw, w);
+            assert!((rd.unwrap() - 3.0 * (d.unwrap() + 0.5)).abs() < 1e-9);
+            assert!(measure("repeat:3,0.5,carrier", 2e6).is_err(), "an endless signal is not repeated");
             // A saved graph ending in Radio sink: the message's own width and length.
             let path = std::env::temp_dir().join(format!("rustsdr-tx-graph-{}.json", std::process::id()));
             let g = r#"{"blocks": [{"id": "sig", "kind": "tx_signal", "params": {"signal": "tone:-100000"}}, {"id": "tx", "kind": "radio_sink"}], "edges": [["sig", 0, "tx", 0]]}"#;

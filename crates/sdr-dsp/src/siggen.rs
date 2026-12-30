@@ -22,6 +22,8 @@ pub enum Signal {
     /// Voice, a digital mode's audio or a keyed carrier, modulated and resampled to the IQ rate
     /// (`crate::modulate`; `sdr_txmodes::parse` builds them from text).
     Baseband(Baseband),
+    /// A message `times` times, each followed by `gap_s` of silence (the transmitter off).
+    Repeat { signal: Box<Signal>, times: u32, gap_s: f64 },
 }
 
 /// A chirp's period: 1 ms.
@@ -53,6 +55,7 @@ impl Signal {
             Signal::Sweep { from_hz, to_hz, .. } => from_hz.abs().max(to_hz.abs()),
             Signal::Noise => rate / 2.0,
             Signal::Baseband(b) => b.half_width_hz,
+            Signal::Repeat { signal, .. } => signal.half_width_hz(rate),
         }
     }
 
@@ -60,6 +63,7 @@ impl Signal {
     pub fn duration_s(&self) -> Option<f64> {
         match self {
             Signal::Baseband(b) => Some(b.duration_s()),
+            Signal::Repeat { signal, times, gap_s } => signal.duration_s().map(|d| f64::from(*times) * (d + gap_s)),
             _ => None,
         }
     }
@@ -92,6 +96,17 @@ pub struct Generator {
     n: u64,
     rng: u64,
     up: Option<Upsampler>,
+    rep: Option<Box<Repeat>>,
+}
+
+/// A [`Signal::Repeat`] under way: each round lasts exactly the message plus the gap, so the whole
+/// takes the length the gate was told (a message's resampler tail runs into the gap).
+struct Repeat {
+    inner: Generator,
+    /// Samples per round, samples into this one, and rounds left.
+    period: usize,
+    at: usize,
+    left: u32,
 }
 
 impl Generator {
@@ -119,7 +134,18 @@ impl Generator {
             }),
             _ => None,
         };
-        Ok(Self { signal, rate, level, phase: [0.0; 2], n: 0, rng: 0x9E37_79B9_7F4A_7C15, up })
+        let rep = match &signal {
+            Signal::Repeat { signal: inner, times, gap_s } => {
+                let d = inner.duration_s().ok_or("only a message can be repeated, not an endless signal")?;
+                if !(gap_s.is_finite() && *gap_s >= 0.0) {
+                    return Err("the gap must be 0 s or more".into());
+                }
+                let period = (((d + gap_s) * rate).round() as usize).max(1);
+                Some(Box::new(Repeat { inner: Generator::new((**inner).clone(), rate, level)?, period, at: 0, left: *times }))
+            }
+            _ => None,
+        };
+        Ok(Self { signal, rate, level, phase: [0.0; 2], n: 0, rng: 0x9E37_79B9_7F4A_7C15, up, rep })
     }
 
     fn step(&mut self, i: usize, hz: f64) -> Complex32 {
@@ -142,6 +168,20 @@ impl Generator {
         if let (Some(up), Signal::Baseband(b)) = (&mut self.up, &self.signal) {
             return up.fill(b, level, out);
         }
+        if let (Some(r), Signal::Repeat { signal, .. }) = (&mut self.rep, &self.signal) {
+            let mut n = 0;
+            while n < out.len() && r.left > 0 {
+                let k = (r.period - r.at).min(out.len() - n);
+                let got = r.inner.fill(&mut out[n..n + k]);
+                out[n + got..n + k].fill(Complex32::default());
+                (n, r.at) = (n + k, r.at + k);
+                if r.at == r.period {
+                    (r.at, r.left) = (0, r.left - 1);
+                    r.inner = Generator::new((**signal).clone(), self.rate, level).expect("built once already");
+                }
+            }
+            return n;
+        }
         for s in out.iter_mut() {
             *s = match self.signal {
                 Signal::Carrier => Complex32::new(level, 0.0),
@@ -158,7 +198,7 @@ impl Generator {
                     let c = |v: f64| (v as f32).clamp(-level, level);
                     Complex32::new(c(r * a.cos()), c(r * a.sin()))
                 }
-                Signal::Baseband(_) => unreachable!("resampled above"),
+                Signal::Baseband(_) | Signal::Repeat { .. } => unreachable!("generated above"),
             };
             self.n += 1;
         }

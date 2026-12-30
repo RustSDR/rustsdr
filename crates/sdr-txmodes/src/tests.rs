@@ -246,3 +246,38 @@ fn bad_signals_are_refused() {
     assert_eq!(parse("tone:1000"), Ok(Signal::Tone(1000.0)));
     assert!(parse("tone:1000").unwrap().duration_s().is_none());
 }
+
+#[test]
+fn repeat_sends_the_message_with_silent_gaps() {
+    const RATE: f64 = 48_000.0;
+    let one = parse("pocsag:1234567,PERTEST packet error rate test").unwrap();
+    let msg_s = one.duration_s().unwrap();
+    let signal = "repeat:3,0.5,pocsag:1234567,PERTEST packet error rate test";
+    let sig = parse(signal).unwrap();
+    assert_eq!(sig.half_width_hz(RATE), one.half_width_hz(RATE));
+    assert!((sig.duration_s().unwrap() - 3.0 * (msg_s + 0.5)).abs() < 1e-9);
+    let x = iq(signal, RATE);
+    let period = ((msg_s + 0.5) * RATE).round() as usize;
+    assert_eq!(x.len(), 3 * period);
+    let msg = iq("pocsag:1234567,PERTEST packet error rate test", RATE);
+    let len = (msg_s * RATE) as usize;
+    for k in 0..3 {
+        let round = &x[k * period..(k + 1) * period];
+        assert_eq!(&round[..len], &msg[..len], "round {k} is the message");
+        // Past the resampler's tail the transmitter is off.
+        assert!(round[len + (0.05 * RATE) as usize..].iter().all(|s| s.norm() == 0.0), "round {k}: a gap that is not silent");
+    }
+    check_width(signal, &x, RATE);
+    let (_, _, ev) = receive(sdr_ch_pager::register, "pager", Value::Null, RATE, &x);
+    assert_eq!(ev.iter().filter(|e| e.0 == "pager" && e.1["text"].as_str().is_some_and(|t| t.contains("PERTEST"))).count(), 3, "every packet decodes, its text intact");
+}
+
+#[test]
+fn repeat_refuses_endless_signals_and_silly_counts() {
+    for bad in ["repeat:3,1,carrier", "repeat:3,1,noise", "repeat:3,1,tone:1000", "repeat:3,1,sweep:-1000,1000", "repeat:0,1,cw:HI", "repeat:1001,1,cw:HI", "repeat:-1,1,cw:HI", "repeat:3,-1,cw:HI", "repeat:3,4000,cw:HI", "repeat:3,1", "repeat:3,1,cw:"] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
+    // The inner message keeps its own CW identification.
+    let with_id = parse("repeat:2,0,cw:TEST,id=N0CALL").unwrap().duration_s().unwrap();
+    assert_eq!(with_id, 2.0 * parse("cw:TEST DE N0CALL").unwrap().duration_s().unwrap());
+}

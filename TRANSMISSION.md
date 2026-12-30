@@ -94,6 +94,9 @@ sends today.
     on voice, inside the passband on the digital modes; `DE CALL` on CW).
   - FT8, FT4, JS8 and WSPR start with the protocol's offset into the slot: send them on a slot
     boundary.
+  - `repeat:N,GAP_S,SIGNAL`: a message (never an endless test signal) N times, 1–1000, with GAP_S
+    seconds of silence after each; its width is the message's and its length N × (message + gap),
+    so the gate's timeout and duty cycle cover the whole run (the packet error rate test's packets).
 - **Flowgraphs** (desktop): a graph ending in Radio sink (Transmit signal, AM and FM modulators and
   the other blocks) is sent as the Transmit tab's `flow:FILE` signal, through the same gate, Enable,
   Send, timeout, Stop and log; run on a receiver it never transmits (docs/specs/flowgraph.md).

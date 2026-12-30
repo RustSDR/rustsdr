@@ -18,16 +18,22 @@ const SSB_HI: f64 = 2700.0;
 const SPEECH_HZ: f64 = 3000.0;
 /// Speed of CW, and of the CW identification.
 const WPM: f64 = 20.0;
+/// Most messages one repeat sends, and the longest gap after each, s.
+const REPEAT_MAX: u32 = 1000;
+const GAP_MAX_S: f64 = 3600.0;
 
 /// The signals [`parse`] knows, for help texts and errors.
 pub const HELP: &str = "carrier, tone:HZ, two-tone:HZ,HZ, sweep:FROM,TO, chirp:FROM,TO, noise; \
 am:WAV, nfm:WAV[,DEV], wfm:WAV, usb:WAV, lsb:WAV; cw:TEXT[,WPM], rtty:TEXT, psk31:TEXT, \
 ft8:MESSAGE, ft4:MESSAGE, js8:CALL,TEXT, wspr:CALL,GRID,DBM, sstv:IMAGE[,MODE], \
-aprs:SOURCE>DEST[,PATH]:TEXT, pocsag:RIC,TEXT; add ,id=CALL to end with a CW identification";
+aprs:SOURCE>DEST[,PATH]:TEXT, pocsag:RIC,TEXT; repeat:N,GAP_S,SIGNAL; add ,id=CALL to end with a CW identification";
 
 /// A signal from its text form ([`HELP`]). Files are read and the whole signal is built here.
 pub fn parse(s: &str) -> Result<Signal, String> {
     let (kind, args) = s.split_once(':').unwrap_or((s, ""));
+    if kind == "repeat" {
+        return repeat(args);
+    }
     let (args, id) = match args.rsplit_once(",id=") {
         Some((a, call)) => (a, Some(callsign(call)?)),
         None => (args, None),
@@ -147,6 +153,21 @@ pub fn parse(s: &str) -> Result<Signal, String> {
         _ => return Signal::parse(s).map_err(|_| format!("unknown signal {s}: use {HELP}")),
     };
     Ok(Signal::Baseband(bb))
+}
+
+/// `N,GAP_S,SIGNAL`: a message (its own `,id=` included) N times, GAP_S of silence after each.
+fn repeat(args: &str) -> Result<Signal, String> {
+    let mut a = args.splitn(3, ',');
+    let (Some(n), Some(gap), Some(inner)) = (a.next(), a.next(), a.next()) else {
+        return Err("repeat:N,GAP_S,SIGNAL".into());
+    };
+    let times = n.trim().parse().ok().filter(|n| (1..=REPEAT_MAX).contains(n)).ok_or(format!("repeat: N is 1–{REPEAT_MAX}"))?;
+    let gap_s = gap.trim().parse().ok().filter(|g| (0.0..=GAP_MAX_S).contains(g)).ok_or(format!("repeat: the gap is 0–{GAP_MAX_S} s"))?;
+    let signal = parse(inner.trim())?;
+    if signal.duration_s().is_none() {
+        return Err(format!("repeat: {} never ends; repeat a message (cw, aprs, pocsag…)", inner.trim()));
+    }
+    Ok(Signal::Repeat { signal: Box::new(signal), times, gap_s })
 }
 
 /// A digital mode's audio (tones between `lo` and `hi` Hz) on USB, with room around it.
