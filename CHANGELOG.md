@@ -122,7 +122,22 @@ What changed for users, newest first. The git history has the detail.
   warning, read as who sent it, the event, the counties it covers, how long it is valid, when it was
   issued and the sending station, plus the end of message; the three copies of a burst show once.
 
-### Decoders improved- AM broadcast: C-QUAM AM stereo decoding (automatic, on the 25 Hz pilot, mono otherwise) beside
+### Decoders improved
+- JS8 messages as JS8Call-improved: replies to MSGS?, heartbeats and messages say how many more
+  messages wait (`MSG ID 3 +2`, `NEXT MSG ID`); a station that holds one for a station just heard
+  offers `RETRIEVE MSG` to send, and one received becomes a QUERY MSG reply; Turbo and Ultra get no
+  heartbeat acknowledgements; each inbox message has a Reply menu (to the sender, to the originator
+  through the sender, or directly).
+- JS8 typeahead: text typed while a message goes out joins it at the next frame; a command with a
+  checksum locks the box until it is sent.
+- JS8 in the browser decodes early, before the period ends, in its worker.
+- JS8 and APRS-IS, as JS8Call: APRS messages sent to `@APRSIS CMD` are relayed (well-formed ones
+  only), and APRS-IS messages for a JS8 station heard in the last hour show in the inbox as a relay
+  to send; both off by default, and nothing goes out by radio without Send.
+- JS8 band hopping: a daily UTC schedule of dials the receiver follows; a rig's audio output works
+  as the receive input through `soundiq://`; notification sounds can play through a sound card of
+  their own.
+- AM broadcast: C-QUAM AM stereo decoding (automatic, on the 25 Hz pilot, mono otherwise) beside
   the synchronous detector, and selectable AM de-emphasis (75 or 50 µs, off by default so airband and shortwave AM are unchanged).
 - JS8 call activity: a station seen relaying a message through itself gets a relay mark (↪), and a
   "Clear all activity" button forgets every heard station, on all bands, and the heard graph.
@@ -284,6 +299,8 @@ What changed for users, newest first. The git history has the detail.
   WAV's auxi chunk or from kHz or MHz in an HDSDR file name.
 
 ### App
+- `sdr-app --instance NAME` runs a second instance with its own settings folder and its name in the
+  window title (another radio, another JS8 or rig setup).
 - Screen (TEMPEST) mode picker now shows the chosen visible resolution beside the total it expands
   to, e.g. "1920 × 1080 (2200 × 1125 total)", so picking a mode no longer looks like it jumped to an
   unrelated number: the total adds the blanking the monitor clocks out, and its pixel clock is what
