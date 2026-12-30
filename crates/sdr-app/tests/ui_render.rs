@@ -1637,6 +1637,32 @@ fn conversation_hunter_on_the_demo_airband() {
     assert!(wait_until(&mut h, |h| h.query_by_label("▶  Start watching").is_some()), "did not stop");
 }
 
+/// The hunter with a second radio: the demo tab in front keeps sweeping the airband while a second
+/// demo tab tunes to the burst and listens.
+#[test]
+fn conversation_hunter_listens_with_a_second_radio() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    h.state_mut().open_second_demo();
+    run_for(&mut h, 300);
+    open_band_monitor(&mut h);
+    h.state_mut().monitor_range(118e6, 128e6);
+    run_for(&mut h, 200);
+    h.get_by_label("Conversation hunter").click();
+    run_for(&mut h, 100);
+    assert!(h.query_by_label("listens").is_some(), "no second-radio choice");
+    h.state_mut().hunt_with_tab(1);
+    h.get_by_label("▶  Start watching").click();
+    let listening = |h: &Harness<'static, App>| h.query_by_label_contains("Listening on 11").is_some() || h.query_by_label_contains("Listening on 121.").is_some();
+    assert!((0..3).any(|_| wait_until(&mut h, listening)), "never jumped to a burst");
+    let hz = h.state().hunt_listening_hz().expect("listening frequency");
+    assert!(wait_until(&mut h, |h| h.state().tab_frequency(1).is_some_and(|f| (f - hz).abs() < 10e3)), "the second radio did not tune to {hz} Hz");
+    // This radio never stopped sweeping.
+    assert!(h.state().monitor_sweep_running(), "the sweep stopped");
+    h.get_by_label("Stop watching").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("▶  Start watching").is_some()), "did not stop");
+}
+
 /// A Monitor left running in a tab in the background keeps going: its watch alerts while another
 /// tab is in front.
 #[test]

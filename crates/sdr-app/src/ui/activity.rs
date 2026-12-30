@@ -78,6 +78,11 @@ fn save_lockouts(store: &crate::platform::Store, hz: &[f64]) -> Result<(), Strin
     store.write(LOCKOUTS, &serde_json::to_string(hz).map_err(|e| e.to_string())?, false)
 }
 
+/// A receiver hears something: its squelch is open, or with none set its level is 10 dB over its floor.
+fn hearing(c: &crate::app::ChannelView) -> bool {
+    if c.settings.squelch_db.is_some() { c.squelch_open } else { c.level_db > c.floor_db.unwrap_or(c.level_db) + 10.0 }
+}
+
 /// A hunter with the lockouts of earlier runs.
 fn new_hunter() -> Hunter {
     let mut h = Hunter::new(HANG_S, CARRIER_S, 6.25e3);
@@ -167,6 +172,12 @@ pub(crate) struct Activity {
     /// Conversation hunter (swept only): on while `Some`; when it tuned to the signal it listens to.
     pub(crate) hunt: Option<Hunter>,
     hunt_tuned: f64,
+    /// The hunter's second radio: the device id of another source tab that listens while this one
+    /// keeps sweeping; the frequency it is to tune to next, and whether its squelch is open (set
+    /// each frame by [`App::hunt_relay`]; `None`: that tab is gone).
+    pub(crate) hunt_with: Option<String>,
+    relay_tune: Option<f64>,
+    relay_open: Option<bool>,
     run: Option<(Arc<AtomicBool>, Receiver<Msg>)>,
     pub(crate) active: Vec<Signal>,
     /// Ended signals, oldest first.
@@ -661,8 +672,13 @@ impl App {
             && let Some(h) = &mut a.hunt
             && let Some(hz) = h.pick(&a.active)
         {
-            a.tune = Some(hz);
-            self.stop_activity();
+            if a.hunt_with.is_some() {
+                // The other radio goes there; this one sweeps on.
+                (a.relay_tune, a.relay_open, a.hunt_tuned) = (Some(hz), None, unix_now());
+            } else {
+                a.tune = Some(hz);
+                self.stop_activity();
+            }
         }
         self.hunt_poll();
         if !self.rig.sweep.open {
@@ -684,14 +700,89 @@ impl App {
     /// above its noise floor) keeps it there; then the sweep goes on.
     fn hunt_poll(&mut self) {
         let a = &self.rig.activity;
+        if a.hunt_with.is_some() {
+            if !self.hunt_listening() || a.relay_tune.is_some() || unix_now() - a.hunt_tuned < 0.5 {
+                return;
+            }
+            let open = a.relay_open;
+            if let Some(h) = &mut self.rig.activity.hunt {
+                match open {
+                    Some(open) => _ = h.listen(unix_now(), open),
+                    None => _ = h.leave(),
+                }
+            }
+            return;
+        }
         // The receiver's level needs a moment after the retune.
         if a.run.is_some() || !self.hunt_listening() || unix_now() - a.hunt_tuned < 0.5 {
             return;
         }
-        let open = self.selected_channel().is_some_and(|c| if c.settings.squelch_db.is_some() { c.squelch_open } else { c.level_db > c.floor_db.unwrap_or(c.level_db) + 10.0 });
+        let open = self.selected_channel().is_some_and(hearing);
         if self.rig.activity.hunt.as_mut().is_some_and(|h| h.listen(unix_now(), open)) {
             self.monitor_toggle();
         }
+    }
+
+    /// The conversation hunter with a second radio: each tab whose hunter listens with another tab
+    /// has that tab tune to the burst it picked, and reads back that tab's squelch.
+    pub(crate) fn hunt_relay(&mut self) {
+        for t in 0..self.rigs.len() {
+            let Some(r) = self.tab_rig_mut(t) else { continue };
+            let (Some(with), tune) = (r.activity.hunt_with.clone(), r.activity.relay_tune.take()) else { continue };
+            let w = (0..self.rigs.len()).find(|&i| i != t && self.tab_rig_mut(i).and_then(|r| r.device.as_ref()).is_some_and(|d| d.id == with));
+            let open = w.and_then(|w| {
+                self.on_tab(w, |app| {
+                    if let Some(hz) = tune {
+                        app.tune_centred(hz);
+                        return Some(false);
+                    }
+                    app.selected_channel().map(hearing)
+                })
+                .flatten()
+            });
+            if let Some(r) = self.tab_rig_mut(t) {
+                r.activity.relay_open = open;
+                if w.is_none() {
+                    // That radio's tab was closed: listen with this one again.
+                    r.activity.hunt_with = None;
+                }
+            }
+        }
+    }
+
+    /// Tests: a second demo tab in the background (the first stays in front), and the hunter of the
+    /// tab in front listening with it.
+    #[doc(hidden)]
+    pub fn open_second_demo(&mut self) {
+        let front = self.active;
+        self.add_rig();
+        self.open_demo();
+        self.switch_to(front);
+    }
+
+    #[doc(hidden)]
+    pub fn hunt_with_tab(&mut self, t: usize) {
+        let id = self.tab_rig_mut(t).and_then(|r| r.device.as_ref().map(|d| d.id.clone()));
+        self.rig.activity.hunt_with = id;
+    }
+
+    /// Tests: where the hunter listens, and whether the sweep is running.
+    #[doc(hidden)]
+    pub fn hunt_listening_hz(&self) -> Option<f64> {
+        self.rig.activity.hunt.as_ref().and_then(Hunter::listening)
+    }
+
+    #[doc(hidden)]
+    pub fn monitor_sweep_running(&self) -> bool {
+        self.rig.activity.run.is_some()
+    }
+
+    /// Tests: the frequency tab `t`'s selected receiver is on.
+    #[doc(hidden)]
+    pub fn tab_frequency(&self, t: usize) -> Option<f64> {
+        let r = if t == self.active { &self.rig } else { self.rigs.get(t)?.as_ref()? };
+        let id = r.selected?;
+        r.channels.iter().find(|c| c.id == id).map(|c| r.center_hz + c.offset_hz)
     }
 
     /// Live watching starts: a fresh tracker, strip and overnight-watch columns for `lo`–`hi` Hz.
@@ -1082,12 +1173,30 @@ impl App {
     /// listens, and its activity list with lockouts.
     pub(crate) fn hunt_controls(&mut self, ui: &mut egui::Ui, running: bool) {
         let swept = !self.monitor_fits();
+        // Other source tabs with a radio, for the hunter's second receiver.
+        let others: Vec<(String, String)> = (0..self.rigs.len())
+            .filter(|&i| i != self.active)
+            .filter_map(|i| self.rigs[i].as_ref().and_then(|r| r.device.as_ref().map(|d| (d.id.clone(), r.title()))))
+            .collect();
         let a = &mut self.rig.activity;
         ui.add_enabled_ui(!running && swept, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let mut on = a.hunt.is_some();
                 if ui.checkbox(&mut on, "Conversation hunter").on_hover_text(format!("Between sweeps, the selected receiver jumps to each new burst and stays while its squelch is open (with no squelch set: while the signal is 10 dB above the noise), and {HANG_S:.0} s after; then the sweep goes on. Signals on air when it starts, and any that stay open {CARRIER_S:.0} s, are constant carriers and ignored.")).changed() {
                     a.hunt = on.then(new_hunter);
+                }
+                if a.hunt.is_some() && !others.is_empty() {
+                    let name = a.hunt_with.as_ref().and_then(|w| others.iter().find(|o| &o.0 == w)).map_or("this radio (the sweep stops)", |o| o.1.as_str());
+                    egui::ComboBox::from_label("listens")
+                        .selected_text(name)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut a.hunt_with, None, "this radio (the sweep stops)");
+                            for (id, title) in &others {
+                                ui.selectable_value(&mut a.hunt_with, Some(id.clone()), title.as_str());
+                            }
+                        })
+                        .response
+                        .on_hover_text("Listen with the radio of another source tab: it jumps to each new burst and plays it while this radio keeps sweeping");
                 }
                 ui.checkbox(&mut a.snip, "IQ snippets of new signals").on_hover_text(format!("Record {:.0} ms of IQ at each new signal ({SNIPPETS_PER_SWEEP} per sweep at most, the newest {SNIPPETS} kept, in memory only), to save as a WAV. Slows the sweep a little.", SNIPPET_S * 1e3));
             });
@@ -1140,7 +1249,10 @@ impl App {
         // Skipped, or locked out where it listened: sweep on.
         if skip || (was && h.listening().is_none() && tune.is_none()) {
             h.leave();
-            self.monitor_toggle();
+            // With a second radio listening, this one never stopped sweeping.
+            if self.rig.activity.hunt_with.is_none() {
+                self.monitor_toggle();
+            }
         }
         if let Some(e) = failed {
             self.toast(format!("Could not keep the lockouts: {e}"), true);

@@ -3902,6 +3902,26 @@ impl App {
         }
     }
 
+    /// The rig of source tab `t`, in front or not.
+    pub(crate) fn tab_rig_mut(&mut self, t: usize) -> Option<&mut Rig> {
+        if t == self.active { Some(&mut self.rig) } else { self.rigs.get_mut(t)?.as_mut() }
+    }
+
+    /// Runs `f` with source tab `t` as `self.rig` (put in front for the call if it is not).
+    pub(crate) fn on_tab<R>(&mut self, t: usize, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        if t == self.active {
+            return Some(f(self));
+        }
+        let mut r = self.rigs.get_mut(t)?.take()?;
+        std::mem::swap(&mut self.rig, &mut r);
+        let was = std::mem::replace(&mut self.in_background, true);
+        let out = f(self);
+        self.in_background = was;
+        std::mem::swap(&mut self.rig, &mut r);
+        self.rigs[t] = Some(r);
+        Some(out)
+    }
+
     /// Events from the tabs in the background: they keep running (and playing) while hidden.
     fn poll_background(&mut self, dt: f64) {
         for i in 0..self.rigs.len() {
@@ -4636,6 +4656,7 @@ impl eframe::App for App {
             self.error(e);
         }
         self.poll_background(dt);
+        self.hunt_relay();
         self.update_poll();
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_rigctl();

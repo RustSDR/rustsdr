@@ -669,7 +669,9 @@ there and stays while its squelch is open (with no squelch set, while the signal
 noise) and a few seconds after, then the sweep goes on. Signals already on air when it starts, and
 any that hold the squelch open for 30 s, are constant carriers and ignored. Its list shows each
 frequency it jumped to, how often and how long it listened; *Lock out* skips one (kept for later runs
-in `hunter-lockouts.json` in the settings folder), *Skip* sweeps on.
+in `hunter-lockouts.json` in the settings folder), *Skip* sweeps on. With a second radio open in
+another source tab, pick it under *listens*: that radio jumps to each burst and plays it while this
+one keeps sweeping, so no burst is missed while you listen.
 New signals on the 315, 433 and 868 MHz bands of a swept band get a label from the 433/868 MHz
 identifier (a 0.25 s capture of each, three a sweep): the protocol's name, such as `newkaku`, or
 "close to" one; never its codes. Signals it does not know are left to the drone-links classifier.
