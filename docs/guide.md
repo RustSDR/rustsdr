@@ -52,6 +52,11 @@ Frequency tables (decoder bands, Monitor bands, room-sweep bands, drone bands, c
 `config/`, built in. A file of the same name in your settings folder overrides entries by key; the transmit band
 plan is built in only. See [config.md](config.md).
 
+To run a second instance with its own settings (another radio, another JS8 or rig setup, as JS8Call's
+`--rig-name`), start it with `sdr-app --instance NAME` (letters, digits, `-` and `_`): it keeps its settings in
+`rustsdr-NAME` next to the usual `rustsdr` folder and shows NAME in its title. Give each instance its own network
+ports (JS8Call API, MCP, rigctld) in its settings.
+
 Files the app keeps (settings, secrets, the JS8 inbox, a place's normal) are written to a temporary file and then
 renamed, so a crash never leaves half a file. A damaged settings or inbox file is kept as `.bad` and defaults are
 used.

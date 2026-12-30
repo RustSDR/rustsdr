@@ -2,17 +2,32 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use sdr_app::app::{App, Options};
+#[cfg(not(target_arch = "wasm32"))]
+use sdr_app::app::{INSTANCE, instance_name_ok};
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     // macOS builds the application menu (About/Hide/Quit) from the process name, which defaults to
     // the binary name ("sdr-app"). Set it so the menu reads "RustSDR" like the rest of the app.
+    // `sdr-app --instance NAME [...]`: a second instance with its own settings folder.
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--instance") {
+        let name = args.get(1).cloned().unwrap_or_default();
+        if !instance_name_ok(&name) {
+            eprintln!("--instance NAME: up to 32 letters, digits, - or _");
+            std::process::exit(2);
+        }
+        _ = INSTANCE.set(name);
+        args.drain(..2);
+    }
+    let title = INSTANCE.get().map_or_else(|| "RustSDR".to_string(), |n| format!("RustSDR — {n}"));
     #[cfg(target_os = "macos")]
     objc2_foundation::NSProcessInfo::processInfo()
         .setProcessName(&objc2_foundation::NSString::from_str("RustSDR"));
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
+            .with_title(&title)
             .with_icon(icon())
             // Linux desktops match the window to rustsdr.desktop (assets/icons/linux) by this.
             .with_app_id("rustsdr"),
@@ -20,11 +35,11 @@ fn main() -> eframe::Result {
     };
     // `sdr-app <iq-file>` opens the file at start; also `demo`, `rtlsdr[:ID]` or `node://…`.
     let opts = Options {
-        open: std::env::args().nth(1),
+        open: args.into_iter().next(),
         audio: true,
     };
     eframe::run_native(
-        "RustSDR",
+        &title,
         options,
         Box::new(|cc| Ok(Box::new(App::new(cc, opts)))),
     )

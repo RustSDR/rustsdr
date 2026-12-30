@@ -4229,7 +4229,16 @@ impl App {
     }
 }
 
-/// Per-user config folder for RustSDR (settings, map tile cache).
+/// This window's instance name (`sdr-app --instance NAME`), as JS8Call's `--rig-name`: a named
+/// instance keeps its own settings folder, so two instances (two radios, two setups) do not share one.
+pub static INSTANCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// An instance name becomes part of a folder name: letters, digits, `-` and `_`, up to 32.
+pub fn instance_name_ok(name: &str) -> bool {
+    (1..=32).contains(&name.len()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Per-user config folder for RustSDR (settings, map tile cache); `rustsdr-NAME` for a named instance.
 pub(crate) fn config_dir() -> Option<std::path::PathBuf> {
     let home = std::env::home_dir()?;
     let base = if cfg!(target_os = "macos") {
@@ -4241,7 +4250,7 @@ pub(crate) fn config_dir() -> Option<std::path::PathBuf> {
             .map(Into::into)
             .unwrap_or(home.join(".config"))
     };
-    Some(base.join("rustsdr"))
+    Some(base.join(INSTANCE.get().map_or_else(|| "rustsdr".to_string(), |n| format!("rustsdr-{n}"))))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -4950,6 +4959,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn instance_names_stay_inside_the_settings_folder() {
+        assert!(instance_name_ok("portable") && instance_name_ok("IC-7300_2"));
+        for bad in ["", "../x", "a/b", "a b", "a.b", &"x".repeat(33)] {
+            assert!(!instance_name_ok(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn stale_offset_echoes_are_skipped() {
