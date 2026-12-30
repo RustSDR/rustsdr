@@ -26,6 +26,8 @@ Several satellites are above the horizon at any time, so with a view of the sky 
 
 One line per ring alert: satellite, beam, the position (a satellite's with its height, or a beam centre's on the ground) and how many phones it paged. **Show on the map** puts the satellites (white) and the beam centres (grey) on the map; watching for a minute shows the satellites moving and their beams sweeping across Europe. Positions are rough: the conversion uses a round Earth (up to 0.2° off in latitude).
 
+Each ring alert also carries its measured carrier frequency and time, and the 🎯 Position tab's *Satellite Doppler* section uses them to find your position from the Iridium passes (download the Iridium orbits there).
+
 ## Scan
 
 No scan is needed: there is one ring alert channel.

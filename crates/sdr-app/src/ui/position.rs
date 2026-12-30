@@ -229,6 +229,9 @@ impl App {
         if kind == "sat_doppler" {
             self.position.sat.take(p);
         }
+        if kind == "iridium" {
+            self.position.sat.take_burst(p);
+        }
         if matches!(kind, "vor" | "dab_tii" | "dvbt_sfn" | "cell" | "gsm") {
             let dial = self.decoder_dial();
             self.position.dirty |= self.position.col.observe_from(source, kind, p, dial, unix_now());

@@ -1383,6 +1383,11 @@ impl App {
             let mut s = settings;
             s["shockburst_len"] = json!(self.prefs.nrf24_shockburst_len);
             s
+        } else if id == "iridium" {
+            // Each ring alert's carrier and time, for satellite Doppler on the Position tab.
+            let mut s = settings;
+            (s["rf_hz"], s["unix"]) = (json!(hz), json!(unix_now()));
+            s
         } else if id == "droneid" {
             // The plugin stays silent without this (Settings › Tuning).
             let mut s = settings;

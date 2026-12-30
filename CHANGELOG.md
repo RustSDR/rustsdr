@@ -5,6 +5,9 @@ What changed for users, newest first. The git history has the detail.
 ## Unreleased
 
 ### Position
+- Iridium ring alerts as satellite Doppler: each burst's carrier and time go to the Position tab, which
+  matches it to an Iridium satellite by its Doppler (Iridium orbits downloaded on request) and fixes
+  your position from the passes.
 - DVB-T single-frequency networks: with a wideband radio the DVB-T receiver measures the channel's
   distinct paths (each mast's delay after the earliest, and its level) from the pilots, and the
   Position tab uses them for TDOA once you list each path's mast as a DVB-T transmitter.

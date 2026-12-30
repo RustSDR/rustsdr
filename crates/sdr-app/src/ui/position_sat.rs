@@ -5,6 +5,9 @@
 //! (`sdr_sat::doppler_fix`) joined to the others as `Method::Satellite`. One pass leaves two mirror
 //! places either side of the ground track: both are drawn, and neither goes into the combined fix
 //! until another pass settles it. Orbits are the Map's (`space.rs`), downloaded on request only.
+//! Iridium ring alerts heard by the Iridium card count too: each burst's frequency goes to the
+//! Iridium satellite whose predicted Doppler fits (`doppler_fix::match_bursts`), once the Iridium
+//! orbits are downloaded.
 
 use super::decoders::{def, unix_now};
 use super::space::{cache_name, load_orbit, tle_url};
@@ -21,6 +24,10 @@ use serde_json::Value;
 const MIN_EL: f64 = 15.0;
 /// Measurements kept, oldest dropped first (a pass is about 600–900).
 const MAX_OBS: usize = 20_000;
+/// The Iridium orbits' download key in `SatFix::downloads` (no satellite has NORAD 0) and file.
+const IRIDIUM: u64 = 0;
+const IRIDIUM_FILE: &str = "iridium-next.txt";
+const IRIDIUM_URL: &str = "https://celestrak.org/NORAD/elements/gp.php?GROUP=iridium-NEXT&FORMAT=tle";
 
 /// A satellite the `satdoppler` channel can follow: its downlink and how its carrier shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,6 +52,10 @@ struct Plan {
 pub(crate) struct SatFix {
     /// Every `sat_doppler` measurement heard, until "Clear passes".
     pub(crate) obs: Vec<SatDoppler>,
+    /// Iridium ring alerts (satellite number, Unix s, Hz), matched to orbits at each solve.
+    bursts: Vec<(u32, f64, f64)>,
+    /// The last spot-beam centre heard: where to predict the Doppler from without a map location.
+    beam: Option<Geo>,
     /// Passes waiting for their time, earliest first.
     plans: Vec<Plan>,
     /// The pass being measured and its channel, once the session made it.
@@ -70,6 +81,24 @@ impl SatFix {
         }
         self.dirty = true;
         true
+    }
+
+    /// Keeps an `iridium` ring alert's frequency and time, if it has them.
+    pub(crate) fn take_burst(&mut self, p: &Value) {
+        if p["satellite"] == false
+            && let (Some(lat), Some(lon)) = (p["lat"].as_f64(), p["lon"].as_f64())
+        {
+            self.beam = Some(Geo { lat, lon, alt_km: 0.0 });
+        }
+        let (Some(sat), Some(t), Some(hz)) = (p["sat"].as_u64(), p["unix_s"].as_f64(), p["freq_hz"].as_f64()) else { return };
+        // A channel started without the time gives seconds since its start: no use.
+        if t > 1e9 && hz > 0.0 {
+            self.bursts.push((sat as u32, t, hz));
+            if self.bursts.len() > MAX_OBS {
+                self.bursts.drain(..self.bursts.len() - MAX_OBS);
+            }
+            self.dirty = true;
+        }
     }
 
     pub(crate) fn channel(&self) -> Option<u32> {
@@ -168,10 +197,12 @@ impl App {
             };
             let norad = self.position.sat.downloads.remove(i).0;
             let text = got.map(|b| String::from_utf8_lossy(&b).into_owned());
+            let file = if norad == IRIDIUM { IRIDIUM_FILE.into() } else { cache_name(norad) };
             match text {
                 // Only real orbit data replaces the cache (not "No GP data found").
                 Ok(t) if !sdr_sat::parse_tle(&t).is_empty() => {
-                    if let Err(e) = self.space.store().sub("tle").write(&cache_name(norad), &t, false) {
+                    self.position.sat.dirty |= norad == IRIDIUM;
+                    if let Err(e) = self.space.store().sub("tle").write(&file, &t, false) {
                         self.position.sat.status = Some(e);
                     }
                     self.schedule.passes.remove(&norad);
@@ -191,9 +222,16 @@ impl App {
             return;
         }
         let norads: std::collections::BTreeSet<u64> = s.obs.iter().map(|o| o.norad).collect();
-        let sats: Vec<Satellite> = norads.into_iter().filter_map(|n| self.satfix_orbit(n)).collect();
+        let mut sats: Vec<Satellite> = norads.into_iter().filter_map(|n| self.satfix_orbit(n)).collect();
+        let mut obs = self.position.sat.obs.clone();
+        let near = self.prefs.location.map(|(lat, lon)| Geo { lat, lon, alt_km: 0.0 }).or(self.position.sat.beam);
+        if let (false, Some(near)) = (self.position.sat.bursts.is_empty(), near) {
+            let iridium = sdr_sat::parse_tle(&self.space.store().sub("tle").read(IRIDIUM_FILE).unwrap_or_default());
+            obs.extend(doppler_fix::match_bursts(&self.position.sat.bursts, &iridium, near, sdr_ch_iridium::RA_HZ));
+            sats.extend(iridium);
+        }
         // shortcut: solved on the UI thread (some tens of ms per solve, once per pass); move to a thread if it hitches.
-        let fixes = doppler_fix::solve(&self.position.sat.obs, &sats, 0.0);
+        let fixes = doppler_fix::solve(&obs, &sats, 0.0);
         let s = &mut self.position.sat;
         (s.dirty, s.solved_at, s.fixes) = (false, now, fixes);
         self.position.dirty = true;
@@ -343,6 +381,7 @@ impl App {
         if !self.position.sat.plans.is_empty() {
             ui.label(RichText::new(format!("{} passes planned. RustSDR must stay open with the radio free at those times: it tunes the radio itself and stops what else uses it.", self.position.sat.plans.len())).small().color(theme::WARN));
         }
+        self.satfix_iridium(ui);
         self.satfix_plot(ui);
         let fixes = self.position.sat.fixes.clone();
         let heard: std::collections::BTreeSet<&str> = self.position.sat.obs.iter().map(|o| o.name.as_str()).collect();
@@ -361,9 +400,9 @@ impl App {
             }
         }
         ui.horizontal(|ui| {
-            if !self.position.sat.obs.is_empty() && ui.button("Clear passes").on_hover_text("Forget every satellite measurement and its fix").clicked() {
+            if !(self.position.sat.obs.is_empty() && self.position.sat.bursts.is_empty()) && ui.button("Clear passes").on_hover_text("Forget every satellite measurement and its fix").clicked() {
                 let s = &mut self.position.sat;
-                (s.obs, s.fixes) = (Vec::new(), Vec::new());
+                (s.obs, s.bursts, s.fixes) = (Vec::new(), Vec::new(), Vec::new());
                 self.position.dirty = true;
             }
             if self.position.sat.measuring() && ui.button("Stop measuring").clicked() {
@@ -372,6 +411,27 @@ impl App {
         });
         if let Some(s) = &self.position.sat.status {
             ui.label(dim(s));
+        }
+    }
+
+    /// Ring alerts heard on the Iridium card, and the Iridium orbits they need.
+    fn satfix_iridium(&mut self, ui: &mut egui::Ui) {
+        let n = self.position.sat.bursts.len();
+        if n == 0 {
+            return;
+        }
+        let have = self.space.store().sub("tle").read(IRIDIUM_FILE).is_some();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("{n} Iridium ring alerts heard"));
+            let busy = self.position.sat.downloads.iter().any(|d| d.0 == IRIDIUM);
+            let label = if have { "Update Iridium orbits (CelesTrak)" } else { "Download Iridium orbits (CelesTrak)" };
+            if ui.add_enabled(!busy, egui::Button::new(label)).on_hover_text("The Iridium NEXT element sets from celestrak.org, to tell which satellite sent each ring alert").clicked() {
+                let ctx = ui.ctx().clone();
+                self.position.sat.downloads.push((IRIDIUM, crate::platform::download(&ctx, IRIDIUM_URL)));
+            }
+        });
+        if self.prefs.location.is_none() && self.position.sat.beam.is_none() {
+            ui.label(RichText::new("Set a rough location on the Map, or wait for a spot-beam position, to tell the satellites apart.").small().color(theme::TEXT_DIM));
         }
     }
 
@@ -439,6 +499,11 @@ mod tests {
         assert!(!s.take(&serde_json::json!({ "norad": 0, "name": "", "unix_s": 1.0, "freq_hz": 1e6, "snr_db": 1.0 })), "no satellite");
         assert!(!s.take(&serde_json::json!({ "norad": 1, "name": "", "unix_s": 1.0, "freq_hz": -1.0, "snr_db": 1.0 })), "no frequency");
         assert_eq!(s.obs.len(), 1);
+        // Ring alerts: kept with their time, the beam centre remembered, untimed ones dropped.
+        let ra = serde_json::json!({ "sat": 16, "beam": 3, "lat": 47.0, "lon": 9.0, "satellite": false, "freq_hz": 1_626_280_000.0, "unix_s": 1.8e9 });
+        s.take_burst(&ra);
+        s.take_burst(&serde_json::json!({ "sat": 16, "satellite": true, "lat": 50.0, "lon": 9.0, "freq_hz": 1_626_280_000.0, "unix_s": 3.0 }));
+        assert_eq!((s.bursts.as_slice(), s.beam.map(|g| g.lat)), (&[(16, 1.8e9, 1_626_280_000.0)][..], Some(47.0)));
     }
 
     #[test]

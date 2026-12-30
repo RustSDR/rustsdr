@@ -200,6 +200,12 @@ Every rtl-sdr.com tutorial the user listed was read. Status: ✅ built (Round 10
   predicted frequency and drift before the FFT: a 30 Hz/s sweep then measures to a few mHz at
   10 dB over the noise in 20 kHz. FM signals (APT) use the mean discriminator, since their carrier
   line fades with the modulation.
+  Iridium ring alerts (`doppler_fix::match_bursts`): the burst's carrier is the preamble DFT plus the
+  fourth-power residual, its time the power rise. The ring alert's satellite number is Iridium's own,
+  not a catalogue one, so each burst votes for the orbit whose predicted Doppler (from the map
+  location or the last beam centre) is closest within 10 kHz, and all bursts of a satellite number
+  go to the winner: on a synthetic pass single bursts matched a neighbouring plane's satellite 20
+  times in 294, the vote none.
 
 ## Design decisions and history
 From the plan the project started with. Open items from it are in

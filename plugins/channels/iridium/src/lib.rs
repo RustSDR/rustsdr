@@ -9,7 +9,10 @@
 //! roll-off) from gr-iridium (GPL-3.0-or-later) `lib/iridium.h`, `lib/iridium_qpsk_demod_impl.cc`
 //! and `lib/burst_downmix_impl.cc`; the receiver here is our own.
 //!
-//! Emits `iridium` events: [`frame::RingAlert`]. A ring alert also pages phones by their temporary
+//! Emits `iridium` events: [`frame::RingAlert`] plus the burst's measured carrier `freq_hz` and its
+//! start `unix_s`, from the settings `rf_hz` (the channel's centre, default [`RA_HZ`]) and `unix`
+//! (the time of the first sample; default 0, so seconds since the channel started), for satellite
+//! Doppler (`sdr_sat::doppler_fix::match_bursts`). A ring alert also pages phones by their temporary
 //! identity (TMSI); those are dropped in the parser and never leave it, only their number does.
 
 pub mod frame;
@@ -56,6 +59,10 @@ impl RxChannelPlugin for IridiumPlugin {
 
 pub struct Iridium {
     rate: f64,
+    rf_hz: f64,
+    unix: f64,
+    /// Samples dropped from the front of `buf` so far.
+    dropped: u64,
     /// Samples per detection block (about one symbol).
     w: usize,
     buf: Vec<Complex32>,
@@ -68,10 +75,11 @@ pub struct Iridium {
 
 impl Iridium {
     pub fn new(rate: f64) -> Self {
-        Self { rate, w: ((rate / SYMBOL_RATE).round() as usize).max(1), buf: Vec::new(), pos: 0, floor: 0.0, run: None }
+        Self { rate, rf_hz: RA_HZ, unix: 0.0, dropped: 0, w: ((rate / SYMBOL_RATE).round() as usize).max(1), buf: Vec::new(), pos: 0, floor: 0.0, run: None }
     }
 
-    pub fn process(&mut self, iq: &[Complex32]) -> Vec<frame::RingAlert> {
+    /// Ring alerts with their carrier frequency (Hz) and start time (Unix s).
+    pub fn process(&mut self, iq: &[Complex32]) -> Vec<(frame::RingAlert, f64, f64)> {
         self.buf.extend_from_slice(iq);
         let mut found = Vec::new();
         while self.pos + self.w <= self.buf.len() {
@@ -88,7 +96,8 @@ impl Iridium {
                     if (MIN_SYMS..=MAX_SYMS).contains(&n) {
                         let from = s.saturating_sub(4 * self.w);
                         let to = self.pos + self.w;
-                        found.extend(demod(&self.buf[from..to], self.rate, s - from));
+                        let t = self.unix + (self.dropped + s as u64) as f64 / self.rate;
+                        found.extend(demod(&self.buf[from..to], self.rate, s - from).map(|(ra, hz)| (ra, self.rf_hz + hz, t)));
                     }
                     None
                 }
@@ -104,6 +113,7 @@ impl Iridium {
             self.run = Some((self.pos, MAX_SYMS + 1, 0));
         }
         self.buf.drain(..keep);
+        self.dropped += keep as u64;
         self.pos -= keep;
         if let Some(r) = &mut self.run {
             r.0 = r.0.saturating_sub(keep);
@@ -126,8 +136,8 @@ fn at(y: &[Complex32], t: f64) -> Complex32 {
 /// Bits of a differential symbol step of k·90°: 0 → 00, 1 → 10, 2 → 11, 3 → 01.
 const STEP_BITS: [[u8; 2]; 4] = [[0, 0], [1, 0], [1, 1], [0, 1]];
 
-/// Decodes one burst; `start` is where its power rose.
-fn demod(w: &[Complex32], rate: f64, start: usize) -> Option<frame::RingAlert> {
+/// Decodes one burst; `start` is where its power rose. Also gives its carrier's offset (Hz).
+fn demod(w: &[Complex32], rate: f64, start: usize) -> Option<(frame::RingAlert, f64)> {
     let sps = rate / SYMBOL_RATE;
     // The carrier: the preamble is unmodulated, so a DFT over its first symbols peaks on it.
     let pre = &w[(start + (2.0 * sps) as usize).min(w.len())..];
@@ -157,6 +167,7 @@ fn demod(w: &[Complex32], rate: f64, start: usize) -> Option<frame::RingAlert> {
     // Residual frequency: QPSK to the fourth power is a plain carrier.
     let d4 = s.windows(2).map(|p| p[1].powi(4) * p[0].powi(4).conj()).sum::<Complex32>();
     let rot = Complex32::from_polar(1.0, -d4.arg() / 4.0);
+    let hz = f0 + d4.arg() as f64 / 4.0 * SYMBOL_RATE / TAU;
     let steps: Vec<usize> = s
         .windows(2)
         .map(|p| ((p[1] * p[0].conj() * rot).arg() / FRAC_PI_2).round().rem_euclid(4.0) as usize)
@@ -169,29 +180,39 @@ fn demod(w: &[Complex32], rate: f64, start: usize) -> Option<frame::RingAlert> {
         .filter(|&(d, _)| d <= 3)?
         .1;
     // The unique word reads the same either way round; the frame says which way I and Q are.
-    frame::parse(&bits[2 * uw + 24..]).or_else(|| {
-        let flipped: Vec<u8> = steps[uw + 12..].iter().flat_map(|&k| STEP_BITS[(4 - k) % 4]).collect();
-        frame::parse(&flipped)
-    })
+    frame::parse(&bits[2 * uw + 24..])
+        .or_else(|| {
+            let flipped: Vec<u8> = steps[uw + 12..].iter().flat_map(|&k| STEP_BITS[(4 - k) % 4]).collect();
+            frame::parse(&flipped)
+        })
+        .map(|ra| (ra, hz))
 }
 
 impl RxChannel for Iridium {
     fn process(&mut self, iq: &[Complex32], out: &mut ChannelOutput) {
-        for ra in Iridium::process(self, iq) {
-            out.events.push(PluginEvent { source: 0, kind: "iridium".into(), payload: serde_json::to_value(&ra).unwrap_or_default() });
+        for (ra, hz, t) in Iridium::process(self, iq) {
+            let mut p = serde_json::to_value(&ra).unwrap_or_default();
+            (p["freq_hz"], p["unix_s"]) = (hz.into(), t.into());
+            out.events.push(PluginEvent { source: 0, kind: "iridium".into(), payload: p });
         }
     }
 
     fn settings(&self) -> Value {
-        Value::Null
+        serde_json::json!({ "rf_hz": self.rf_hz, "unix": self.unix })
     }
 
     fn set_settings(&mut self, settings: Value) -> Result<()> {
-        match settings {
-            Value::Null => Ok(()),
-            Value::Object(m) if m.is_empty() => Ok(()),
-            _ => Err(Error::InvalidArgument("iridium has no settings".into())),
+        let Value::Object(m) = settings else {
+            return if settings.is_null() { Ok(()) } else { Err(Error::InvalidArgument("iridium settings are an object".into())) };
+        };
+        for (k, v) in m {
+            match (k.as_str(), v.as_f64()) {
+                ("rf_hz", Some(f)) if f > 0.0 => self.rf_hz = f,
+                ("unix", Some(t)) => self.unix = t,
+                _ => return Err(Error::InvalidArgument(format!("iridium: {k} {v} (settings: rf_hz, unix)"))),
+            }
         }
+        Ok(())
     }
 }
 
@@ -263,6 +284,9 @@ mod tests {
             let p = &ev[0].payload;
             assert_eq!((p["sat"].as_u64(), p["beam"].as_u64(), p["pages"].as_u64(), p["satellite"].as_bool()), (Some(16), Some(37), Some(1), Some(true)), "{p}");
             assert_eq!(((p["lat"].as_f64().unwrap() * 100.0).round(), p["alt_km"].as_f64().unwrap().round()), (2882.0, 797.0), "{p}");
+            // The carrier to a few Hz, the start within a few symbols of the 30 ms lead.
+            assert!((p["freq_hz"].as_f64().unwrap() - (RA_HZ + cfo)).abs() < 5.0, "{p}");
+            assert!((p["unix_s"].as_f64().unwrap() - 0.03).abs() < 2e-4, "{p}");
             let text = p.to_string();
             assert!(!text.contains(&tmsi.to_string()) && !text.to_lowercase().contains("113dbaf8"), "{text}");
         }

@@ -1225,6 +1225,13 @@ After the pass the fix goes to the tab's fixes as *Satellite Doppler* and into t
 after a single pass both mirror places are listed and drawn on the Map, and neither is combined
 until a pass of another satellite settles it. *Clear passes* forgets the measurements.
 
+**Iridium ring alerts count too:** while the Iridium card runs, each ring alert's carrier frequency
+and time are kept. *Download Iridium orbits (CelesTrak)* (shown once ring alerts are heard) fetches
+the Iridium NEXT element sets; each burst then goes to the satellite whose predicted Doppler, seen
+from your map location or else the last spot-beam centre heard, is closest, and every burst of one
+satellite number follows the satellite most of them matched. Correct the radio's ppm first: at
+1.6 GHz 1 ppm is 1.6 kHz.
+
 - **Satellites:** Meteor-M N2-3 and N2-4 (137.1/137.9 MHz, LRPT, `--mode qpsk`), NOAA APT where
   still on air (137.1/137.62/137.9125 MHz, `--mode fm --span 25k`), Orbcomm (137–138 MHz, `--mode
   bpsk`), cubesat CW and FSK beacons (`--mode carrier`) and the ISS on 145.825 MHz (FM, coarse).

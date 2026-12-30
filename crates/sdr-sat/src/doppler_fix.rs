@@ -277,6 +277,35 @@ pub fn solve(obs: &[SatDoppler], sats: &[Satellite], alt_km: f64) -> Vec<Fix> {
     fixes
 }
 
+/// How far a burst's frequency may be from the closest predicted Doppler: a rough place hundreds of
+/// km off and the radio's own error (1 ppm is 1.6 kHz at L band) both shift it.
+pub const MATCH_HZ: f64 = 10_000.0;
+
+/// Bursts of unknown origin as measurements: Iridium ring alerts, (the sender's own number, Unix s,
+/// Hz). Each burst votes for the satellite of `sats` above the horizon at `near` (a rough place)
+/// whose predicted Doppler of the downlink `f_hz` is closest, within [`MATCH_HZ`]; every burst of a
+/// sender then goes to the satellite most of its bursts voted for. One burst alone is often closer
+/// to a neighbour's curve for a while; a whole pass seldom is.
+pub fn match_bursts(bursts: &[(u32, f64, f64)], sats: &[Satellite], near: Geo, f_hz: f64) -> Vec<SatDoppler> {
+    let mut votes: BTreeMap<u32, BTreeMap<usize, usize>> = BTreeMap::new();
+    for &(id, t, hz) in bursts {
+        let closest = sats
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.look(near, t).filter(|l| l.elevation > 0.0).map(|l| ((l.doppler(f_hz) - hz).abs(), i)))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .filter(|c| c.0 <= MATCH_HZ);
+        if let Some((_, i)) = closest {
+            *votes.entry(id).or_default().entry(i).or_default() += 1;
+        }
+    }
+    let winner: BTreeMap<u32, &Satellite> = votes.into_iter().filter_map(|(id, v)| Some((id, &sats[v.into_iter().max_by_key(|e| e.1)?.0]))).collect();
+    bursts
+        .iter()
+        .filter_map(|(id, t, hz)| winner.get(id).map(|s| SatDoppler { norad: s.norad_id, name: s.name.clone(), unix_s: *t, freq_hz: *hz, snr_db: 0.0 }))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,6 +426,41 @@ IRIDIUM 106
         let fixes = solve(&obs, &sats, HOME.alt_km);
         assert_eq!(fixes.len(), 1, "{fixes:#?}");
         assert!(km(&fixes[0]) < 0.5, "{} km {:#?}", km(&fixes[0]), fixes[0]);
+    }
+
+    /// Made up from IRIDIUM 106: the next satellite in its plane and one in each neighbouring plane.
+    const NEIGHBOURS: &str = "SAME PLANE
+1 99901U 17003A   26358.00539719  .00000126  00000+0  38107-4 0  9998
+2 99901  86.3963   9.1803 0002156  84.4757 308.3684 14.34218036520411
+NEXT PLANE
+1 99902U 17003A   26358.00539719  .00000126  00000+0  38107-4 0  9999
+2 99902  86.3963  40.7803 0002156  84.4757 291.6684 14.34218036520417
+PREV PLANE
+1 99903U 17003A   26358.00539719  .00000126  00000+0  38107-4 0  9990
+2 99903  86.3963 337.5803 0002156  84.4757 259.6684 14.34218036520419
+";
+
+    /// Ring alerts of unknown satellite: matched by Doppler from a place 300 km off among four
+    /// Iridium orbits (single bursts sometimes fit a neighbour better; the vote settles it), two
+    /// passes of IRIDIUM 106 give the fix.
+    #[test]
+    fn ring_alerts_matched_by_doppler_give_the_fix() {
+        let sats: Vec<Satellite> = parse_tle(METEOR).into_iter().skip(2).chain(parse_tle(NEIGHBOURS)).collect();
+        let ir = &sats[0];
+        let passes: Vec<crate::Pass> = ir.passes(HOME, ir.epoch_unix(), 48.0).into_iter().filter(|p| p.max_elevation > 20.0).take(2).collect();
+        let mut bursts = Vec::new();
+        for (k, p) in passes.iter().enumerate() {
+            let (a, b) = above(ir, p, 8.0);
+            bursts.extend(hear(ir, HOME, a, b, 4.32, 1_626_270_833.0, 900.0, 5.0, 3 + k as u64).iter().map(|o| (16, o.unix_s, o.freq_hz)));
+        }
+        let (lat, lon) = offset(HOME.lat, HOME.lon, 250_000.0, -170_000.0);
+        let obs = match_bursts(&bursts, &sats, Geo { lat, lon, alt_km: 0.0 }, 1_626_270_833.0);
+        assert!(obs.len() == bursts.len() && obs.iter().all(|o| o.norad == 41917), "{} of {}: {:?}", obs.len(), bursts.len(), obs.iter().filter(|o| o.norad != 41917).collect::<Vec<_>>());
+        let fixes = solve(&obs, &sats, HOME.alt_km);
+        assert_eq!(fixes.len(), 1, "{fixes:#?}");
+        assert!(km(&fixes[0]) < 0.5, "{} km {:#?}", km(&fixes[0]), fixes[0]);
+        // A burst no orbit explains is dropped.
+        assert!(match_bursts(&[(7, bursts[0].1, 1_626_270_833.0 + 80e3)], &sats, HOME, 1_626_270_833.0).is_empty());
     }
 
     /// A short piece of a pass low on the horizon: the fit must say it does not know.
