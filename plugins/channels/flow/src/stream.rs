@@ -107,15 +107,15 @@ fn taps_of(s: &str) -> Option<Vec<f64>> {
 }
 
 /// How many samples a source makes per IQ block: its rate over the channel's, fractions carried.
-struct Pace {
+pub(crate) struct Pace {
     ratio: f64,
     acc: f64,
 }
 impl Pace {
-    fn new(input_rate: f64, rate: f64) -> Self {
+    pub(crate) fn new(input_rate: f64, rate: f64) -> Self {
         Self { ratio: rate / input_rate, acc: 0.0 }
     }
-    fn take(&mut self, iq_len: usize) -> usize {
+    pub(crate) fn take(&mut self, iq_len: usize) -> usize {
         self.acc += iq_len as f64 * self.ratio;
         let n = self.acc.floor();
         self.acc -= n;

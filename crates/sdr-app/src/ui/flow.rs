@@ -307,6 +307,12 @@ impl App {
             if ui.button("🗋 New").on_hover_text("Start an empty graph").clicked() {
                 self.flow.load(Graph::default());
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            if self.flow.graph.blocks.iter().any(|b| b.kind == "radio_sink")
+                && ui.add_enabled(check.is_ok(), egui::Button::new("📶 Send graph…")).on_hover_text("Open this graph in the Transmit tab: it is sent only through the transmit gate, after Enable transmit and a click on Send").clicked()
+            {
+                self.flow_to_transmit();
+            }
         });
         if !self.running_flow() {
             let (text, color) = match &check {
@@ -324,6 +330,23 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| self.flow_palette(ui));
         ui.scope_builder(egui::UiBuilder::new().max_rect(canvas), |ui| self.flow_canvas(ui, canvas));
         ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| self.flow_params(ui));
+    }
+
+    /// Hands the graph to the Transmit tab as `flow:` a copy in the settings folder; nothing is sent.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn flow_to_transmit(&mut self) {
+        let Some(dir) = crate::app::config_dir() else { return self.error("no settings folder for the graph to transmit") };
+        let path = dir.join("transmit-graph.json");
+        let bytes = serde_json::to_vec_pretty(&self.flow.graph).unwrap_or_default();
+        match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, bytes)) {
+            Ok(()) => {
+                self.sdr_tx.signal = format!("flow:{}", path.display());
+                // The same file name with a changed graph: measure it again.
+                self.sdr_tx.measured = None;
+                self.go_to("sdr_tx");
+            }
+            Err(e) => self.error(format!("{}: {e}", path.display())),
+        }
     }
 
     fn flow_palette(&mut self, ui: &mut egui::Ui) {

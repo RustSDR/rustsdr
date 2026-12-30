@@ -94,6 +94,9 @@ sends today.
     on voice, inside the passband on the digital modes; `DE CALL` on CW).
   - FT8, FT4, JS8 and WSPR start with the protocol's offset into the slot: send them on a slot
     boundary.
+- **Flowgraphs** (desktop): a graph ending in Radio sink (Transmit signal, AM and FM modulators and
+  the other blocks) is sent as the Transmit tab's `flow:FILE` signal, through the same gate, Enable,
+  Send, timeout, Stop and log; run on a receiver it never transmits (docs/specs/flowgraph.md).
 - **The Transmit tab** (desktop): Enable transmit (never saved), the mode, the HackRF or the demo
   radio (sends nowhere), frequency, rate, gain up to the gate's cap, amplifier where allowed, timeout,
   a signal picker, the gate's verdict live, Send on a click, the red ON AIR bar with Stop, the

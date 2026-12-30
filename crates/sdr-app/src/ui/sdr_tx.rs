@@ -47,7 +47,7 @@ pub(crate) struct SdrTx {
     /// The signal text and rate last measured, and its width and length (a message's own; None
     /// for the endless test signals): parsing reads files and builds whole messages.
     #[cfg(not(target_arch = "wasm32"))]
-    measured: Option<((String, f64), Measured)>,
+    pub(crate) measured: Option<((String, f64), Measured)>,
     /// The Log tab is in front (else Send).
     #[cfg(not(target_arch = "wasm32"))]
     log_tab: bool,
@@ -136,9 +136,16 @@ mod desktop {
     type Source = crate::engine::TxSource;
 
     /// The signals `sdr_txmodes::parse` takes, read from its own list (so new kinds show up here
-    /// without a change), then file:PATH.
+    /// without a change), then file:PATH and flow:PATH (a saved flowgraph ending in Radio sink).
     fn signal_kinds() -> Vec<String> {
-        sdr_txmodes::HELP.split("; ").flat_map(|p| p.split(", ")).map(str::trim).filter(|p| !p.is_empty() && !p.starts_with("add ")).map(String::from).chain(["file:PATH".to_string()]).collect()
+        sdr_txmodes::HELP.split("; ").flat_map(|p| p.split(", ")).map(str::trim).filter(|p| !p.is_empty() && !p.starts_with("add ")).map(String::from).chain(["file:PATH".to_string(), "flow:PATH".to_string()]).collect()
+    }
+
+    /// A saved flowgraph, run to feed a transmission at `rate` (`sdr_ch_flow::TxGraph`).
+    fn tx_graph(path: &str, rate: f64) -> Result<sdr_ch_flow::TxGraph, String> {
+        let text = std::fs::read_to_string(path.trim()).map_err(|e| format!("{path}: {e}"))?;
+        let g = serde_json::from_str(&text).map_err(|e| format!("{path} is not a flowgraph: {e}"))?;
+        sdr_ch_flow::TxGraph::new(g, rate)
     }
 
     /// A picked kind as a start to edit: offsets ±100 kHz in place of HZ, FROM and TO, and the
@@ -174,6 +181,11 @@ mod desktop {
             };
             return Ok((Box::new(src), rate, secs));
         }
+        if let Some(path) = signal.strip_prefix("flow:") {
+            let mut g = tx_graph(path, rate)?;
+            let (width, secs) = (g.width_hz, g.seconds.unwrap_or(seconds));
+            return Ok((Box::new(move |b: &mut [Complex32]| g.fill(b)), width, secs));
+        }
         let sig = sdr_txmodes::parse(signal)?;
         let width = 2.0 * sig.half_width_hz(rate);
         let seconds = sig.duration_s().unwrap_or(seconds);
@@ -185,6 +197,10 @@ mod desktop {
     fn measure(signal: &str, rate: f64) -> super::Measured {
         if signal.starts_with("file:") {
             return Ok((rate, None));
+        }
+        if let Some(path) = signal.strip_prefix("flow:") {
+            let g = tx_graph(path, rate)?;
+            return Ok((g.width_hz, g.seconds));
         }
         let sig = sdr_txmodes::parse(signal)?;
         let (w, d) = (2.0 * sig.half_width_hz(rate), sig.duration_s());
@@ -566,7 +582,7 @@ mod desktop {
         #[test]
         fn signal_kinds_come_from_the_parser() {
             let k = signal_kinds();
-            for want in ["carrier", "tone:HZ", "two-tone:HZ,HZ", "noise", "am:WAV", "cw:TEXT[,WPM]", "aprs:SOURCE>DEST[,PATH]:TEXT", "wspr:CALL,GRID,DBM", "file:PATH"] {
+            for want in ["carrier", "tone:HZ", "two-tone:HZ,HZ", "noise", "am:WAV", "cw:TEXT[,WPM]", "aprs:SOURCE>DEST[,PATH]:TEXT", "wspr:CALL,GRID,DBM", "file:PATH", "flow:PATH"] {
                 assert!(k.iter().any(|x| x == want), "{want} missing from {k:?}");
             }
             assert!(!k.iter().any(|x| x.starts_with("add ")), "{k:?}");
@@ -579,6 +595,13 @@ mod desktop {
             assert_eq!(measure("tone:-100000", 2e6), Ok((200e3, None)));
             assert!(measure("tone:3000000", 2e6).is_err(), "outside the rate");
             assert!(measure("cw:TEST", 2e6).unwrap().1.is_some_and(|d| d > 1.0), "a message has a length");
+            // A saved graph ending in Radio sink: the message's own width and length.
+            let path = std::env::temp_dir().join(format!("rustsdr-tx-graph-{}.json", std::process::id()));
+            let g = r#"{"blocks": [{"id": "sig", "kind": "tx_signal", "params": {"signal": "tone:-100000"}}, {"id": "tx", "kind": "radio_sink"}], "edges": [["sig", 0, "tx", 0]]}"#;
+            std::fs::write(&path, g).unwrap();
+            assert_eq!(measure(&format!("flow:{}", path.display()), 2e6), Ok((200e3, None)));
+            assert!(measure(&format!("flow:{}", path.display()), 4e6).unwrap_err().contains("sample rate"));
+            _ = std::fs::remove_file(path);
         }
     }
 }

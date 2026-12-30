@@ -20,6 +20,8 @@ sdr-ch-ism = { path = "../ism" }
 sdr-ch-wxsat = { path = "../wxsat" }
 sdr-ch-tones = { path = "../tones" }
 sdr-dev-file = { path = "../../devices/file" }
+# Transmit signal: the Transmit tab's encoders and modulators.
+sdr-txmodes = { path = "../../../crates/sdr-txmodes" }
 num-complex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -31,3 +33,5 @@ web-time = "1"
 
 [dev-dependencies]
 sdr-ch-radio = { path = "../radio" }
+# The transmit gate, to test Radio sink behind it.
+sdr-session = { path = "../../../crates/sdr-session" }

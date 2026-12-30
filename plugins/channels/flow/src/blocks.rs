@@ -76,7 +76,7 @@ const fn kind(
 }
 
 /// Palette groups in display order.
-pub const GROUPS: &[&str] = &["Source", "Filters", "Demod", "Sync", "Inspect", "Math", "Stream", "Bits", "FEC", "Decoders", "Output", "Probes", "Sub-graph"];
+pub const GROUPS: &[&str] = &["Source", "Filters", "Demod", "Sync", "Inspect", "Math", "Stream", "Bits", "FEC", "Decoders", "Output", "Probes", "Transmit", "Sub-graph"];
 
 /// Constellation sizes of Costas and PSK slicer, in the order of their choices.
 const ORDERS: [u32; 3] = [2, 4, 8];
@@ -759,6 +759,31 @@ pub const KINDS: &[Kind] = &[
             num("length", "Points per trace", 256.0, 16.0, 1_024.0).help("Points in each trace. 256 is typical."),
             num("pre", "Before the trigger (%)", 10.0, 0.0, 90.0).help("How much of the trace shows before the trigger, in percent. 10 is typical."),
         ]),
+    kind("tx_signal", "Transmit signal", "Transmit",
+        "Makes a signal to send, as the Transmit tab does: a carrier, tones, a sweep or noise, voice from a WAV file (AM, NFM, WFM, USB, LSB), or a message in CW, RTTY, PSK31, FT8, FT4, JS8, WSPR, SSTV, APRS or POCSAG. Wire it straight into Radio sink so the gate checks the signal's own width; on a receiver it only shows on the probes.",
+        &[], &[Complex],
+        &[
+            text("signal", "Signal", "cw:TEST").help("What to send, written as in the Transmit tab: carrier, tone:1000, cw:CQ TEST, aprs:N0CALL>APRS:hello, nfm:voice.wav and so on; add ,id=CALL to end with your callsign in CW."),
+            num("rate_hz", "Rate (Hz)", 2_000_000.0, 1_000.0, 20_000_000.0).help("Samples a second it makes. Give it the transmit sample rate (2 000 000 by default) when it feeds Radio sink."),
+            num("level", "Level", 0.7, 0.0, 1.0).help("The peak, where 1.0 is full scale. 0.7, as the Transmit tab sends, leaves room."),
+        ]),
+    kind("am_mod", "AM modulator", "Transmit",
+        "Turns audio (real samples within ±1) into AM: a carrier at half the level that the audio swings up and down. Put an audio source or filter before it and Radio sink or a probe after it.",
+        &[Real], &[Complex],
+        &[
+            num("depth", "Depth", 0.9, 0.0, 1.0).help("How far full-scale audio swings the carrier, from 0 to 1. 0.9, as the Transmit tab sends, keeps the carrier from ever reaching zero."),
+            num("level", "Level", 0.7, 0.0, 1.0).help("The peak, where 1.0 is full scale. 0.7 leaves room."),
+        ]),
+    kind("fm_mod", "FM modulator", "Transmit",
+        "Turns audio or levels (real samples within ±1) into FM: full scale moves the carrier by the deviation. Voice needs a low-pass first; bits from a slicer make FSK. Radio sink or a probe follows.",
+        &[Real], &[Complex],
+        &[
+            num("deviation_hz", "Deviation (Hz)", 2_500.0, 1.0, 100_000.0).help("How far full scale moves the carrier, in Hz. 2500 for narrow FM voice, 3000 for APRS, 75 000 for broadcast FM."),
+            num("level", "Level", 0.7, 0.0, 1.0).help("The carrier's level, where 1.0 is full scale. 0.7 leaves room."),
+        ]),
+    kind("radio_sink", "Radio sink (HackRF transmit)", "Transmit",
+        "Where a graph's signal leaves for the HackRF, at the transmit sample rate. Run on a receiver it never transmits; Send graph… opens it in the Transmit tab, which sends it only through the gate (protected bands, band plan and licence, power, duty cycle), after Enable transmit and a click on Send, with the timeout, Stop and the log.",
+        &[Complex], &[], &[]),
     kind("pad_in", "Pad in", "Sub-graph",
         "An input of this graph when it is saved and used as a block in another; inputs are numbered in the order of the list. Wire it like a source.",
         &[], &[],
@@ -900,6 +925,7 @@ pub fn make(spec: &BlockSpec, rate: f64) -> Result<(Box<dyn Block>, f64), String
             };
             (Box::new(probe), rate)
         }
+        "tx_signal" | "am_mod" | "fm_mod" | "radio_sink" => return crate::transmit::make(spec, rate),
         _ => return crate::stream::make(spec, rate),
     };
     Ok(b)

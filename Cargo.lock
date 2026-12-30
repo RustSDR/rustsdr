@@ -5746,6 +5746,8 @@ dependencies = [
  "sdr-dev-file",
  "sdr-dsp",
  "sdr-plugin-api",
+ "sdr-session",
+ "sdr-txmodes",
  "serde",
  "serde_json",
  "web-time",

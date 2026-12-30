@@ -1,7 +1,8 @@
 # Design: Flowgraph
 
 A GNU Radio-style flowgraph inside RustSDR: blocks on a canvas, wired by typed ports, run on a
-receiver's IQ. Receive-only.
+receiver's IQ. Run on a receiver it never transmits; a graph ending in Radio sink is sent only by
+the Transmit tab, through the HackRF's transmit gate.
 
 ## Implementation status
 - **Implemented in:** `plugins/channels/flow` (engine, blocks, examples), `crates/sdr-dsp/src/packet.rs`
@@ -17,7 +18,8 @@ receiver's IQ. Receive-only.
   coherent CPM demodulator), `crates/sdr-plugin-api/src/probe.rs` (probes inside decoders),
   `plugins/channels/flow/examples/open/` (the decoders opened as flowgraphs),
   `plugins/devices/file` (the reader behind File source), `crates/sdr-app/src/ui/flow.rs`
-  (the tab).
+  (the tab), `plugins/channels/flow/src/transmit.rs` (the transmit blocks and `TxGraph`, sent by
+  `crates/sdr-app/src/ui/sdr_tx.rs` through `crates/sdr-session/src/transmit.rs`).
 - **Done:** build steps 1, 2, 3, 5 and 6 below, with the Scope, Spectrum, Constellation, Eye,
   Histogram, Bit raster and Number probes; the SigMF part of step 7; the GNU Radio filters, stream
   tools and sources listed under "GNU Radio parity" below; the analog and digital blocks, the filter
@@ -28,7 +30,7 @@ receiver's IQ. Receive-only.
   off the UI thread; probes inside DMR, AIS, DVB-T and DAB; FFSK opened as a flowgraph; "Inspect in
   flowgraph" with the CMA equaliser and symbol recorder; script blocks; the coherent CPM
   demodulator, the tag-steered header/payload demux, the FFT channel filter and the polyphase
-  channelizer.
+  channelizer; the transmit blocks behind the transmit gate (build step 9).
 - **Tests:** `sdr-ch-flow` `conformance`, `runs_in_topological_order`, `rejects_bad_graphs`,
   `two_block_chain`, `afsk1200_example_decodes_the_aprs_test_frame`, `nfm_example_plays_audio`,
   `settings_round_trip_and_live_parameters`, `qpsk_example_locks_on_a_synthetic_signal`,
@@ -55,7 +57,10 @@ receiver's IQ. Receive-only.
   `ldpc_corrects_a_wrong_bit`, `polar_decodes_the_pbch_code`,
   `expr::tests::arithmetic_and_variables`, `opened_ffsk_decodes_as_the_decoder`,
   `script::tests` (also an endless loop, a large allocation and the sandbox), `equaliser::tests`,
-  `channelize::tests`, `cpm::tests`, `header_payload_demux_on_tagged_samples`; `sdr-plugin-api`
+  `channelize::tests`, `cpm::tests`, `header_payload_demux_on_tagged_samples`, `transmit::tests`
+  (`sink_refuses_a_protected_band_in_every_mode`, `sink_refuses_an_amateur_frequency_without_the_licence`,
+  `nothing_goes_out_without_enable_and_the_click`, `sink_passes_the_samples_when_the_gate_allows`,
+  `tx_graphs_are_checked`); `sdr-plugin-api`
   `probe::tests`; `eye_probe_only_when_on` (AIS, DMR), `cell_probe_shows_the_constellation_only_when_on`
   (DVB-T), `symbol_probe_shows_dqpsk_only_when_on` (DAB); `sdr-app` `wire::tests` (the marked run's
   messages); `sdr-dsp`
@@ -433,9 +438,37 @@ APRS decoder now runs on the same code, so the AFSK1200 example decodes exactly 
   desktop, a `Flow` message to the radio worker in the browser (the IQ lifted into a block); the
   result keeps each probe's last view and the latest 500 other events.
 
-## Receive-only
+## Transmit blocks (behind the transmit gate)
 
-- The palette has no modulators and no radio sinks; the engine has no transmit path.
+| Block | What it does |
+|---|---|
+| Transmit signal | `sdr_txmodes::parse` on its text and `sdr_txmodes::Generator` at its rate and level (0.7): every signal the Transmit tab sends, the encoders and modulators reused as they are. Paced like the other sources; silence once a message ends. |
+| AM modulator | real ±1 → `level · ½ (1 + depth · x)`, the Transmit tab's AM (depth 0.9). |
+| FM modulator | real ±1 → a carrier at `level` whose phase moves `2π · deviation · x / rate` a sample. |
+| Radio sink | complex in, nothing out. On a receiver it drops what reaches it and says once in Text out that it did not transmit. At most one per graph. |
+
+- **No block can transmit.** A channel has no radio to write to; the flowgraph plugin never sees a
+  `TxDevice`. `TxGraph` runs a graph whose one Radio sink is fed at the transmit rate, paced by
+  empty IQ, and gives what reaches the sink (I and Q held to ±1) as a sample source; it refuses
+  Receiver IQ (the HackRF cannot receive while it sends) and a sink fed at another rate.
+- **Width and length for the gate:** Transmit signal straight into Radio sink gives its signal's
+  width (40 dB down, as the Transmit tab measures it) and a message's own length; any other graph
+  counts the whole sample rate as its width, as an IQ recording does, and runs for the tab's Length.
+- **The one way out:** the Transmit tab's `flow:FILE` signal (filled in by the Flowgraph tab's
+  📶 Send graph…, which saves the graph as `transmit-graph.json` in the settings folder) builds a
+  `TxGraph` and hands its `fill` to `Engine::transmit`, so `sdr_session::transmit::Transmitter`
+  applies everything it applies to any signal: the protected bands in every mode, `sdr_core::tx::check`
+  with the licence (SRD or amateur, and the callsign), the gain cap from the power limit, the duty
+  cycle, Enable transmit (never saved), the click on Send, the timeout, ON AIR with Stop, the log
+  and the dry run. Loading, opening or running a graph never sends; assistants cannot reach Send.
+- **Deviations:** the AM and FM modulators work sample by sample with no band-limiting or
+  pre-emphasis of their own (the Transmit signal block's voice modes have them); a graph built from
+  them counts the whole sample rate, so the gate errs wide. `rustsdr transmit-sdr` does not take
+  `flow:` yet.
+
+## Receiver graphs never transmit
+
+- On a receiver, Radio sink drops its input; no block writes to a radio.
 - A flowgraph counts as the receiver's decoder: starting one stops another decoder on that radio,
   and the radio is put back when it stops.
 
@@ -483,9 +516,8 @@ Each step is usable on its own.
    channel-impairment blocks for testing decoders, drift and power inspectors (done), generic OFDM,
    wavelets, socket/ZeroMQ outputs (desktop only), and a per-instance sample-rate hook in
    `sdr-plugin-api`.
-9. **Later, if the flowgraph gets a transmit path (TRANSMISSION.md):** modulators, encoders and radio
-   sinks, every one behind the transmit gate (`crates/sdr-session/src/transmit.rs`). None is in the
-   palette now; the Transmit tab has its own modulators.
+9. **Transmit path (TRANSMISSION.md):** modulators, encoders and a radio sink, sent only by the
+   Transmit tab through the transmit gate (`crates/sdr-session/src/transmit.rs`). Done (above).
 
 Ported code goes into THIRD_PARTY.md, and each ported block gets a unit test against a synthetic
 signal.

@@ -520,7 +520,8 @@ is sent, what to send, then Enable and Send. Set the frequency, power (the gain;
 shows beside it) and length; the sample rate, timeout and dry run are under *More transmit settings*
 in Simple mode. Set the signal: pick one from the
 list (the test signals, voice from a WAV file, CW, RTTY, PSK31, FT8, FT4, JS8, WSPR, SSTV, APRS,
-POCSAG, or one of your own recordings) or type it as for `--signal`. A message sends for its own
+POCSAG, one of your own recordings, or a flowgraph saved with a Radio sink as `flow:FILE`, which the
+Flowgraph tab's 📶 Send graph… fills in) or type it as for `--signal`. A message sends for its own
 length, shown in the tab, with a warning when it is longer than the timeout (long SSTV modes need a
 higher one). FT8, FT4, JS8 and WSPR start when you click, not at the next slot: click on a slot
 boundary. The gate's verdict shows as you change anything: the segment it lies in, or why it is
@@ -635,7 +636,14 @@ out a channel, demodulate it, find the bits, show or play the result.
   DAB cards shows what the decoder sees: the eye of DMR's four levels and of AIS, the constellation
   of DVB-T's cells and of DAB's symbols before deinterleaving, drawn as the flowgraph's probes. Off,
   they cost nothing.
-- **Receive-only:** there are no blocks that transmit.
+- **Transmit blocks:** the Transmit group has Transmit signal (anything the Transmit tab sends:
+  test signals, voice from a WAV file, CW, RTTY, PSK31, FT8, FT4, JS8, WSPR, SSTV, APRS, POCSAG),
+  AM and FM modulators and Radio sink. Run on a receiver, a graph never transmits: Radio sink says
+  so in Text out. **📶 Send graph…** (desktop) opens the graph in the Transmit tab as `flow:`, and
+  only that tab sends it: the same gate, Enable transmit, a click on Send, the ON AIR bar with Stop,
+  the timeout and the log. Wire Transmit signal straight into Radio sink, at the transmit sample
+  rate, so the gate checks the signal's own width; any other graph counts the whole sample rate as
+  its width (so it only fits conducted mode or wide segments) and sends for the tab's Length.
 
 The same graph runs without the app: add a `flow` channel with the graph as its settings over REST
 or MCP. The design is in [specs/flowgraph.md](specs/flowgraph.md).

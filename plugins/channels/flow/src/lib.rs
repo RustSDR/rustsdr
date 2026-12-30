@@ -1,6 +1,7 @@
 //! Flowgraph channel: a graph of DSP blocks, GNU Radio style, run on a receiver's IQ. The graph is
 //! the channel's settings (JSON), so REST, MCP, saving and the web worker carry it as they carry any
-//! decoder's settings. Receive-only: the one source is the channel's IQ, and no block transmits.
+//! decoder's settings. Run on a receiver nothing transmits: Radio sink drops what reaches it, and
+//! only the Transmit tab sends a graph ([`TxGraph`]), through the HackRF's transmit gate.
 //!
 //! - Ports are typed: complex samples, real samples, bytes (one bit per byte) and packets (frames).
 //! - The graph is checked when built (kinds, port types, every input wired once, no loops) and its
@@ -31,11 +32,13 @@ mod grc;
 mod script;
 mod sinks;
 mod stream;
+mod transmit;
 
 pub use blocks::{AUDIO_RATE, GROUPS, KINDS, Kind, Param, kind_of};
 pub use equaliser::inspector;
 pub use expr::eval;
 pub use grc::import_grc;
+pub use transmit::TxGraph;
 
 use blocks::Block;
 use num_complex::Complex32;
@@ -451,7 +454,7 @@ pub struct Flow {
 pub type Plan = (Vec<usize>, Vec<Vec<(usize, usize)>>);
 
 /// Checks a graph: its variables and sub-graphs, known kinds, unique ids, matching port types,
-/// every input wired exactly once, at most one Audio out, no loops. The plan is of the
+/// every input wired exactly once, at most one Audio out and one Radio sink, no loops. The plan is of the
 /// `resolve`d graph.
 pub fn check(g: &Graph) -> std::result::Result<Plan, String> {
     plan(&resolve(g)?)
@@ -473,6 +476,9 @@ fn plan(g: &Graph) -> std::result::Result<Plan, String> {
     let io: Vec<(Vec<PortType>, Vec<PortType>)> = g.blocks.iter().map(ports).collect();
     if g.blocks.iter().filter(|b| b.kind == "audio_out").count() > 1 {
         return Err("only one Audio out per graph; delete the extra one".into());
+    }
+    if g.blocks.iter().filter(|b| b.kind == "radio_sink").count() > 1 {
+        return Err("only one Radio sink per graph; delete the extra one".into());
     }
     let mut inputs: Vec<Vec<Option<(usize, usize)>>> = io.iter().map(|(i, _)| vec![None; i.len()]).collect();
     for (from, op, to, ip) in &g.edges {
