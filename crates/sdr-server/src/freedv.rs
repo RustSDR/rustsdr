@@ -1,11 +1,13 @@
-//! `rustsdr freedv`: build the FreeDV decoder (librade) on this computer, or say whether it is there.
+//! `rustsdr freedv`: build the FreeDV decoder (librade) on this computer, download the Mondrian
+//! voice weights, or say whether they are there.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(clap::Args)]
 pub struct FreedvArgs {
     /// `install` (downloads the FreeDV project's rade_c source, about 46 MB, and builds it: needs
-    /// CMake and a C compiler) or `status`.
+    /// CMake and a C compiler), `mondrian` or `mondrian-lite` (downloads the Mondrian voice weights,
+    /// 15 MB or 3.2 MB) or `status`.
     #[arg(default_value = "status")]
     what: String,
 }
@@ -20,7 +22,17 @@ pub fn run(a: &FreedvArgs, stop: &AtomicBool) -> Result<(), String> {
             eprintln!("Listen with: rustsdr listen --device rtlsdr --freq 14.236M --decode freedv");
             Ok(())
         }
+        "mondrian" | "mondrian-lite" => {
+            let path = sdr_freedv::mondrian::install(&config, a.what == "mondrian-lite", |line| eprintln!("{line}"), || stop.load(Ordering::Relaxed))?;
+            eprintln!("Installed the Mondrian voice in {}.", path.display());
+            eprintln!(r#"Listen with: rustsdr listen --device rtlsdr --freq 14.236M --decode 'freedv:{{"mode":"mondrian"}}'"#);
+            Ok(())
+        }
         "status" => {
+            match sdr_freedv::mondrian::weights() {
+                Some(p) => println!("Mondrian voice: {}", p.display()),
+                None => println!("Mondrian voice not installed: run `rustsdr freedv mondrian` (or `mondrian-lite`)."),
+            }
             match (sdr_freedv::install::installed(&config), sdr_freedv::library()) {
                 (_, Some(lib)) if std::env::var_os("RUSTSDR_RADE_LIB").is_some() => println!("Using {} (RUSTSDR_RADE_LIB).", lib.display()),
                 (Some(v), Some(lib)) => println!("FreeDV decoder {v} installed: {}", lib.display()),
@@ -33,6 +45,6 @@ pub fn run(a: &FreedvArgs, stop: &AtomicBool) -> Result<(), String> {
             }
             Ok(())
         }
-        other => Err(format!("unknown `{other}`: use `rustsdr freedv install` or `rustsdr freedv status`")),
+        other => Err(format!("unknown `{other}`: use `rustsdr freedv install`, `rustsdr freedv mondrian`, `rustsdr freedv mondrian-lite` or `rustsdr freedv status`")),
     }
 }

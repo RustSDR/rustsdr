@@ -3,9 +3,10 @@
 //! (`c/mondrian.c`, `c/rx.inc`) and its `docs/waveform.md`.
 //!
 //! - [`Receiver`]: 8 kHz complex baseband (the dial at 0 Hz, the signal 350–2650 Hz above it) in;
-//!   lock, SNR, tuning, the station ID and the displays out.
+//!   lock, SNR, tuning, the station ID and the displays out, and speech once a [`Decoder`] is set.
 //! - [`id`]: the station ID on the slow-data carriers (callsign and grid), which needs no weights.
 //! - [`tx`]: the modem's transmit side, for tests and the demo radio (no speech encoder).
+//! - [`Decoder`]: the speech network, from a weights file the user downloads.
 //!
 //! Signal "Mondrian 1": every weights file listed in [`WEIGHTS`] receives it.
 
@@ -14,9 +15,11 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 pub mod id;
+mod net;
 mod rx;
 pub mod tx;
 
+pub use net::Decoder;
 pub use rx::{Receiver, Status};
 
 /// Modem sample rate, and the decoder's speech rate.

@@ -9,5 +9,6 @@ license.workspace = true
 
 [dependencies]
 num-complex.workspace = true
+libm = "0.2"
 rustfft = "6"
 sdr-dsp.workspace = true

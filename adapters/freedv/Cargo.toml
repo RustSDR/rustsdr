@@ -1,6 +1,6 @@
 [package]
 name = "sdr-freedv"
-description = "FreeDV digital voice (RADE): builds librade from the FreeDV project's rade_c source on the user's request, then loads it at run time. Nothing of it is bundled."
+description = "FreeDV digital voice (RADE): builds librade from the FreeDV project's rade_c source on the user's request, then loads it at run time; and downloads the Mondrian speech weights on request. Nothing of either is bundled."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 sdr-core.workspace = true
+mondrian = { path = "../../crates/mondrian" }
 
 # Loading a library and building one are native only.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

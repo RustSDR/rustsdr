@@ -6,7 +6,9 @@
 //! Emits `freedv` twice a second: `{state, mode, sync, snr_db, freq_offset_hz, mistune, overs,
 //! message}`, where `state` is `listening`, `sync`, `not_installed`, `desktop_only` or `error`
 //! (with `message`), and `overs` counts the transmissions that ended while it listened. Mondrian
-//! adds `signal`, `callsign` and `grid` (the station ID, empty until decoded), and emits
+//! adds `signal`, `callsign` and `grid` (the station ID, empty until decoded), `voice` (`on`,
+//! `not_installed`, `desktop_only` or `error`) with `voice_detail` (the weights in use, or why
+//! there is no voice: the station ID and displays work without it), and emits
 //! `freedv_station` `{signal, callsign, grid, snr_db, freq_offset_hz}` once per transmission when
 //! its station ID decodes.
 
@@ -88,6 +90,8 @@ pub struct FreeDv {
     mondrian: Option<Box<mondrian::Receiver>>,
     /// The callsign last announced for the Mondrian signal now heard.
     heard: String,
+    /// Mondrian's voice: (state, the weights in use or why there is none).
+    voice: (&'static str, String),
 }
 
 impl FreeDv {
@@ -113,6 +117,7 @@ impl FreeDv {
             up: Resampler::new(sdr_freedv::SPEECH_RATE, AUDIO_RATE),
             mondrian: None,
             heard: String::new(),
+            voice: ("not_installed", String::new()),
         }
     }
 
@@ -134,12 +139,46 @@ impl FreeDv {
         self.base.extend(ro.iter().zip(io.iter()).map(|(&r, &i)| Complex32::new(r, i)));
     }
 
+    /// Loads Mondrian's speech weights if there are none, at most every `RETRY_S` (so an install
+    /// while the channel runs is picked up); a file that failed is not read again.
+    fn mondrian_voice(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.voice = ("desktop_only", "the browser cannot load the Mondrian voice weights".into());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rx = self.mondrian.get_or_insert_with(Default::default);
+            if rx.has_decoder() || self.voice.0 == "error" || self.since_try < RETRY_S * self.input_rate {
+                return;
+            }
+            self.since_try = 0.0;
+            let Some(path) = sdr_freedv::mondrian::weights() else {
+                self.voice = ("not_installed", sdr_freedv::mondrian::NOT_INSTALLED.into());
+                return;
+            };
+            let loaded = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display())).and_then(|b| {
+                let name = sdr_freedv::mondrian::identify(&b).ok_or_else(|| format!("{} is not a Mondrian 1 weights file this receiver knows", path.display()))?;
+                Ok((name, mondrian::Decoder::from_bytes(&b)?))
+            });
+            match loaded {
+                Ok((name, dec)) => {
+                    rx.set_decoder(Some(dec));
+                    self.voice = ("on", name.into());
+                }
+                Err(e) => self.voice = ("error", e),
+            }
+        }
+    }
+
     /// Mondrian: receive, count the ends, and announce a station ID once per transmission.
     fn mondrian(&mut self, iq: &[Complex32], out: &mut ChannelOutput) {
+        self.mondrian_voice();
         self.baseband(iq);
         let rx = self.mondrian.get_or_insert_with(Default::default);
         let ends = rx.ends();
-        rx.push(&self.base);
+        self.speech.clear();
+        rx.push(&self.base, &mut self.speech);
         self.overs += rx.ends() - ends;
         let s = rx.status();
         if s.callsign.is_empty() {
@@ -149,6 +188,7 @@ impl FreeDv {
             let payload = json!({ "signal": mondrian::SIGNAL, "callsign": s.callsign, "grid": s.grid, "snr_db": s.snr_db, "freq_offset_hz": s.freq_offset_hz });
             out.events.push(PluginEvent { source: 0, kind: "freedv_station".into(), payload });
         }
+        self.up.process(&self.speech, &mut out.audio);
     }
 
     /// Opens the decoder if there is none, at most every `RETRY_S` (so an install while the
@@ -189,6 +229,8 @@ impl FreeDv {
                 "callsign": s.callsign,
                 "grid": s.grid,
                 "overs": self.overs,
+                "voice": self.voice.0,
+                "voice_detail": self.voice.1,
             });
         }
         if let Some((state, message)) = &self.problem {
@@ -255,6 +297,7 @@ impl RxChannel for FreeDv {
             self.since_try = f64::INFINITY;
             self.problem = None;
             self.mondrian = None;
+            self.voice = ("not_installed", String::new());
         }
         self.settings = new;
         Ok(())
@@ -287,7 +330,8 @@ mod tests {
     }
 
     /// A Mondrian station 80 Hz above the dial, at 48 kHz: the channel locks without any
-    /// download, names the station once and counts the transmission's end.
+    /// download, names the station once and counts the transmission's end; speech comes only with
+    /// the weights (`RUSTSDR_MONDRIAN_WEIGHTS` or installed).
     #[test]
     fn mondrian_names_the_station_without_weights() {
         let mut tx = mondrian::tx::Transmitter::new();
@@ -318,6 +362,16 @@ mod tests {
         let last = &out.events.last().unwrap().payload;
         assert_eq!((last["state"].as_str(), last["signal"].as_str(), last["overs"].as_u64()), (Some("listening"), Some("Mondrian 1"), Some(1)));
         assert_eq!(ch.settings(), json!({ "mode": "mondrian" }));
+        // The voice needs the weights: without them a clear way to get them, and no sound.
+        #[cfg(not(target_arch = "wasm32"))]
+        if sdr_freedv::mondrian::weights().is_none() {
+            assert_eq!(last["voice"], "not_installed");
+            assert!(last["voice_detail"].as_str().unwrap().contains("rustsdr freedv mondrian"));
+            assert!(out.audio.is_empty());
+        } else {
+            assert_eq!(last["voice"], "on", "{last}");
+            assert!(out.audio.len() > 48_000 * 5, "{} samples of speech", out.audio.len());
+        }
     }
 }
 

@@ -3507,6 +3507,7 @@ dependencies = [
 name = "mondrian"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "num-complex",
  "rustfft",
  "sdr-dsp",
@@ -6409,6 +6410,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "libloading",
+ "mondrian",
  "reqwest",
  "sdr-core",
  "sha2 0.11.3",

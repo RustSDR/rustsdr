@@ -34,6 +34,7 @@ pub(crate) fn station_line(p: &Value) -> String {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod install {
+    use std::path::{Path, PathBuf};
     use std::sync::Mutex;
 
     /// Lines so far, and the outcome once finished.
@@ -46,7 +47,8 @@ mod install {
 
     pub static JOB: Mutex<Job> = Mutex::new(Job { running: false, lines: Vec::new(), result: None });
 
-    pub fn start(ctx: egui::Context) {
+    /// Runs `work` (an install into the settings folder, reporting its steps) on a thread.
+    pub fn start(ctx: egui::Context, work: impl FnOnce(&Path, &mut dyn FnMut(&str)) -> Result<PathBuf, String> + Send + 'static) {
         let Some(config) = sdr_freedv::config_dir() else {
             JOB.lock().unwrap().result = Some(Err("no home folder for the settings".into()));
             return;
@@ -54,14 +56,10 @@ mod install {
         *JOB.lock().unwrap() = Job { running: true, ..Job::default() };
         std::thread::spawn(move || {
             let c = ctx.clone();
-            let r = sdr_freedv::install::install(
-                &config,
-                |line| {
-                    JOB.lock().unwrap().lines.push(line.to_string());
-                    c.request_repaint();
-                },
-                || false,
-            );
+            let r = work(&config, &mut |line| {
+                JOB.lock().unwrap().lines.push(line.to_string());
+                c.request_repaint();
+            });
             let mut job = JOB.lock().unwrap();
             job.running = false;
             job.result = Some(r.map(|p| p.display().to_string()));
@@ -81,7 +79,9 @@ impl App {
             s["state"] = "not_installed".into();
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if !mondrian {
+        if mondrian {
+            self.mondrian_install(ui, &s);
+        } else {
             self.freedv_install(ui, &s);
         }
         let status = match s["state"].as_str() {
@@ -95,6 +95,11 @@ impl App {
                 match s["callsign"].as_str().filter(|c| !c.is_empty()) {
                     Some(c) => t += &format!(" · {c} {}", s["grid"].as_str().unwrap_or("")),
                     None => t += " · station ID not read yet",
+                }
+                match s["voice"].as_str() {
+                    Some("on") => t += &format!(" · voice from {}", s["voice_detail"].as_str().unwrap_or("the weights")),
+                    Some("error") => t += &format!(" · no voice: {}", s["voice_detail"].as_str().unwrap_or("?")),
+                    _ => t += " · no voice (not installed)",
                 }
                 t
             }
@@ -216,7 +221,59 @@ impl App {
         });
         drop(job);
         if start {
-            install::start(ui.ctx().clone());
+            install::start(ui.ctx().clone(), |c, p| sdr_freedv::install::install(c, p, || false));
+        }
+    }
+
+    /// Mondrian's install section: while its voice weights are missing, or being downloaded.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn mondrian_install(&mut self, ui: &mut egui::Ui, s: &Value) {
+        let job = install::JOB.lock().unwrap();
+        let missing = s["voice"] == "not_installed" && sdr_freedv::mondrian::weights().is_none();
+        if !missing && !job.running && job.result.is_none() {
+            return;
+        }
+        let mut pick = None;
+        theme::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if missing && !job.running {
+                ui.label(RichText::new("The Mondrian voice is not installed").strong());
+                ui.label(
+                    "The station ID, SNR and tuning work without it. To hear the speech, RustSDR needs the speech network's \
+                     weights from the mondrian-vocoder project (MIT licence; trained on CC BY 4.0 speech), which it does \
+                     not include. Install downloads them from GitHub, checks them against the checksum the project publishes \
+                     and keeps them in RustSDR's settings folder.",
+                );
+                ui.horizontal(|ui| {
+                    for (lite, (_, _, _, what), tip) in [
+                        (false, sdr_freedv::mondrian::FULL, "The full network: the best sound"),
+                        (true, sdr_freedv::mondrian::LITE, "A quarter of the computing and a fifth of the download; a little rougher on good signals"),
+                    ] {
+                        if ui.button(format!("⬇  Install {what}")).on_hover_text(tip).clicked() {
+                            pick = Some(lite);
+                        }
+                    }
+                });
+            }
+            if job.running {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(job.lines.last().map_or("Starting…", String::as_str));
+                });
+            }
+            match &job.result {
+                Some(Ok(path)) => {
+                    ui.label(RichText::new(format!("Installed: {path}. The receiver picks it up within a few seconds.")).color(theme::GOOD));
+                }
+                Some(Err(e)) => {
+                    ui.label(RichText::new(format!("Install failed: {e}")).color(theme::BAD));
+                }
+                None => {}
+            }
+        });
+        drop(job);
+        if let Some(lite) = pick {
+            install::start(ui.ctx().clone(), move |c, p| sdr_freedv::mondrian::install(c, lite, p, || false));
         }
     }
 }

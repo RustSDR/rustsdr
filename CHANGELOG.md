@@ -150,6 +150,9 @@ What changed for users, newest first. The git history has the detail.
   Mondrian 1), with its SNR, how far off tune it is, and the callsign and locator each station
   sends, listed as stations heard; this part needs no download and works in the browser too.
   A demo station is on 14.236 MHz.
+- Mondrian voice: download the speech weights on the FreeDV page (15 MB, or 3.2 MB for Lite;
+  `rustsdr freedv mondrian`), checked against the project's published checksum, and the Mondrian
+  speech plays; the station ID still works without them.
 - LTE cells too weak for their Master Information Block are listed too, from their sync signals
   alone (PCI, RSRP, frequency offset), marked "no MIB"; each look picks the right 200 Hz step of
   the offset from the reference signals, so a weak cell's offset is no longer a few hundred hertz off.

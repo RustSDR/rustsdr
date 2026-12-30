@@ -1064,7 +1064,10 @@ The same page's **Mondrian** mode receives Mondrian (github.com/ibelinp/mondrian
 neural HF voice outside FreeDV: 47 carriers from 350 to 2650 Hz above the dial, found up to about
 200 Hz off tune. Its receiver is RustSDR's own port and needs no download: it shows the signal number
 (Mondrian 1), the SNR, the tuning offset and the callsign and locator each station sends every 4.8 s,
-and lists the stations heard. The demo radio has a Mondrian station on 14.236 MHz.
+and lists the stations heard. The voice needs the speech weights, downloaded on request from the
+project on GitHub and checked against its published SHA-256 (*Install Mondrian voice*, 15 MB, or
+*Lite*, 3.2 MB, on the page; `rustsdr freedv mondrian` or `mondrian-lite`), kept in `freedv/` and
+never bundled. The demo radio has a Mondrian station on 14.236 MHz.
 `--decode 'freedv:{"mode":"mondrian"}'` picks it on the command line.
 
 ### TETRA (professional radio)

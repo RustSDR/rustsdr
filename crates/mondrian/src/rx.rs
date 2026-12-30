@@ -1,7 +1,7 @@
 //! The receiver (`c/rx.inc`): streaming acquisition on the pilot chirps, tracking, the channel
 //! estimate and MMSE equalizer, the end marker and the station ID.
 
-use crate::{FRAME, FS, Fft, ID_BLOCK, K0, NC, NCP, ND, NF, NFFT, NSLOT, NSYM, NV, NWIN, Smoother, bessel_i0, end_marker, pilot, slot_carrier, smoothers};
+use crate::{Decoder, FRAME, FS, Fft, ID_BLOCK, K0, NC, NCP, ND, NF, NFFT, NSLOT, NSYM, NV, NWIN, Smoother, bessel_i0, end_marker, pilot, slot_carrier, smoothers};
 use num_complex::Complex32 as C;
 use std::f64::consts::PI;
 
@@ -57,6 +57,7 @@ pub struct Status {
 }
 
 pub struct Receiver {
+    dec: Option<Decoder>,
     fft: Fft,
     pilot: [[C; NC]; 2],
     eoo: [C; NC],
@@ -151,6 +152,7 @@ impl Receiver {
             f
         });
         let mut r = Self {
+            dec: None,
             fft,
             pilot,
             eoo: end_marker(),
@@ -229,6 +231,21 @@ impl Receiver {
         self.forget_id();
     }
 
+    /// The speech network to decode the voice with (`None`: station ID and displays only).
+    pub fn set_decoder(&mut self, dec: Option<Decoder>) {
+        self.dec = dec;
+    }
+
+    pub fn has_decoder(&self) -> bool {
+        self.dec.is_some()
+    }
+
+    fn dec_reset(&mut self) {
+        if let Some(d) = &mut self.dec {
+            d.reset();
+        }
+    }
+
     fn forget_id(&mut self) {
         self.id_acc = [0.0; ID_BLOCK];
         self.id_n = 0;
@@ -271,8 +288,9 @@ impl Receiver {
         (&self.acq, self.acq_serial)
     }
 
-    /// Feeds 8 kHz complex baseband (or real audio as `im = 0`).
-    pub fn push(&mut self, mut input: &[C]) {
+    /// Feeds 8 kHz complex baseband (or real audio as `im = 0`); appends 16 kHz speech while
+    /// locked with a decoder set (up to ten frames' worth at the moment of lock).
+    pub fn push(&mut self, mut input: &[C], out: &mut Vec<f32>) {
         while !input.is_empty() {
             let chunk = input.len().min(FRAME);
             if self.buf.len() + chunk > RX_CAP {
@@ -295,6 +313,7 @@ impl Receiver {
                 let full = self.searches.is_multiple_of((PERIOD as i64 / ACQ_STEP) as u32);
                 if self.acquire(2, ACQ_T2, false) || self.acquire(4, ACQ_T4, false) || (full && (self.acquire(8, ACQ_T8, false) || self.acquire(ACQ_FRAMES, ACQ_THRESHOLD, false))) {
                     self.sync = true;
+                    self.dec_reset();
                     // A new signal: its station ID is read afresh.
                     self.forget_id();
                 }
@@ -311,7 +330,7 @@ impl Receiver {
                     self.fstart += PI_;
                     continue;
                 }
-                self.process_frame();
+                self.process_frame(out);
             }
         }
     }
@@ -327,6 +346,7 @@ impl Receiver {
                 self.verify_left = VERIFY_TRIES;
                 self.verify_n = VERIFY_FRAMES;
                 self.verify_at = self.cand_fstart + (VERIFY_FRAMES * FRAME + NFFT + PERIOD) as i64;
+                self.dec_reset();
             } else {
                 self.prev_cand = self.cand_fstart;
                 self.probe_n = true;
@@ -344,6 +364,7 @@ impl Receiver {
                     // Same signal, other frequency: restart on it at the frame now due.
                     let k = (self.fstart - self.cand_fstart + PI_ / 2).div_euclid(PI_);
                     self.commit(self.cand_fstart + k * PI_, self.cand_fo);
+                    self.dec_reset();
                 } else if (self.cand_fo - self.fo).abs() > 2.0 {
                     self.fo = self.cand_fo;
                     (self.cp_re, self.cp_im, self.cp_n, self.far) = (0.0, 0.0, 0, 0);
@@ -592,7 +613,7 @@ impl Receiver {
     }
 
     /// One frame: pilot, four data symbols, next pilot.
-    fn process_frame(&mut self) {
+    fn process_frame(&mut self, out: &mut Vec<f32>) {
         let root = self.frame & 1;
         if !self.have_prev {
             self.hprev = self.pilot(self.fstart, root).0;
@@ -617,6 +638,7 @@ impl Receiver {
             self.last_search = self.fstart + 3 * NSYM as i64;
             self.fresh = self.fstart + 4 * NSYM as i64;
             self.ended += 1;
+            self.dec_reset();
             return;
         }
         let (hn, hb) = self.pilot(self.fstart + FRAME as i64, root ^ 1);
@@ -625,6 +647,7 @@ impl Receiver {
         let phi = rot.im.atan2(rot.re);
         let s2 = self.s2.max(1e-6);
         let mut llr = [0.0f32; NSLOT];
+        let start = out.len();
         for j in 0..ND {
             let w = (j + 1) as f32 / NF as f32;
             let (ra, rb) = (C::from_polar(1.0, phi * w), C::from_polar(1.0, -phi * (1.0 - w)));
@@ -643,9 +666,11 @@ impl Receiver {
                 csi[i] = (p / s2).clamp(1e-2, 1e4).log10();
                 i += 1;
             }
-            let _ = (voice, csi);
+            if let Some(d) = &mut self.dec {
+                d.frame(&voice, &csi, out);
+            }
         }
-        let over = self.gate(now, &mut []);
+        let over = self.gate(now, &mut out[start..]);
         for (c, h) in self.car_snr.iter_mut().zip(&hn) {
             *c = 10.0 * (h.norm_sqr() / s2 + 1e-6).log10();
         }
@@ -663,6 +688,7 @@ impl Receiver {
             self.sync = false;
             self.last_search = self.base + self.buf.len() as i64;
             self.fresh = self.fstart;
+            self.dec_reset();
         }
     }
 
@@ -770,6 +796,7 @@ impl Receiver {
         if self.w_n && frame_gap(c, self.w_fstart) <= 24 && (f - self.w_fo).abs() < 4.0 {
             let k = (self.fstart - c + PI_ / 2).div_euclid(PI_);
             self.commit(c + k * PI_, f);
+            self.dec_reset();
         } else {
             (self.w_n, self.w_fstart, self.w_fo) = (true, c, f);
         }
@@ -809,8 +836,9 @@ mod tests {
     }
 
     fn run(rx: &mut Receiver, audio: &[f32]) -> Vec<Status> {
+        let mut out = Vec::new();
         audio.chunks(160).map(|b| {
-            rx.push(&b.iter().map(|&x| C::new(x, 0.0)).collect::<Vec<_>>());
+            rx.push(&b.iter().map(|&x| C::new(x, 0.0)).collect::<Vec<_>>(), &mut out);
             rx.status()
         }).collect()
     }

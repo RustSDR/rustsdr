@@ -48,7 +48,7 @@ pub fn install(config: &Path, mut progress: impl FnMut(&str), cancel: impl Fn() 
     std::fs::create_dir_all(&work).map_err(io)?;
     let r = (|| {
         progress(&format!("Downloading the FreeDV decoder source {VERSION} (about {} MB) from GitHub…", APPROX_BYTES / 1_000_000));
-        let archive = download(&cancel)?;
+        let archive = download(URL, APPROX_BYTES, &cancel)?;
         check(&archive)?;
         progress("Unpacking…");
         tar::Archive::new(flate2::read::GzDecoder::new(&archive[..])).unpack(&work).map_err(|e| format!("unpacking: {e}"))?;
@@ -77,15 +77,16 @@ pub fn installed(config: &Path) -> Option<String> {
     dir.join(crate::LIB_FILE).is_file().then(|| std::fs::read_to_string(dir.join("version")).map(|v| v.trim().to_string()).unwrap_or_else(|_| "unknown".into()))
 }
 
-fn download(cancel: &impl Fn() -> bool) -> Result<Vec<u8>, String> {
+/// Downloads `url` (about `approx` bytes); `cancel` stops it.
+pub(crate) fn download(url: &str, approx: u64, cancel: &impl Fn() -> bool) -> Result<Vec<u8>, String> {
     let client = reqwest::blocking::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(30))
         .timeout(std::time::Duration::from_secs(60))
-        .user_agent("rustsdr")
+        .user_agent(concat!("RustSDR/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| e.to_string())?;
-    let mut resp = client.get(URL).send().and_then(|r| r.error_for_status()).map_err(|e| format!("downloading: {e}"))?;
-    let mut out = Vec::with_capacity(APPROX_BYTES as usize);
+    let mut resp = client.get(url).send().and_then(|r| r.error_for_status()).map_err(|e| format!("downloading: {e}"))?;
+    let mut out = Vec::with_capacity(approx as usize);
     let mut buf = vec![0u8; 1 << 16];
     loop {
         if cancel() {

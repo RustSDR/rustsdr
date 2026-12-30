@@ -5,6 +5,8 @@
 //! release's source, checks its SHA-256, builds the library with the user's own CMake and C compiler
 //! into `<settings>/freedv/` and deletes the source; [`Rade`] loads that file at run time.
 //!
+//! [`mondrian`] downloads the Mondrian speech weights on request, the same way (checked, never bundled).
+//!
 //! librade takes complex baseband at 8 kHz (the dial frequency at 0 Hz, the signal above it) and
 //! gives 16 kHz speech, plus sync, SNR, frequency offset and, for V2, a tuning hint.
 
@@ -12,6 +14,8 @@ use std::path::{Path, PathBuf};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod install;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod mondrian;
 #[cfg(not(target_arch = "wasm32"))]
 mod rade;
 #[cfg(not(target_arch = "wasm32"))]
