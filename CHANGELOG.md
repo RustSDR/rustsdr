@@ -138,6 +138,8 @@ What changed for users, newest first. The git history has the detail.
   issued and the sending station, plus the end of message; the three copies of a burst show once.
 
 ### Decoders improved
+- Bluetooth LE adverts on the 2 Mbit/s and long-range (Coded, 500 and 125 kbit/s) modes, and
+  extended adverts with the packets they point to on the 37 other channels; each advert says its mode.
 - JS8 messages as JS8Call-improved: replies to MSGS?, heartbeats and messages say how many more
   messages wait (`MSG ID 3 +2`, `NEXT MSG ID`); a station that holds one for a station just heard
   offers `RETRIEVE MSG` to send, and one received becomes a QUERY MSG reply; Turbo and Ultra get no

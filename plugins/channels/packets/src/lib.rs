@@ -2,7 +2,8 @@
 //! - `zwave`: Z-Wave (ITU-T G.9959) R1 9.6 kbit/s Manchester, R2 40 kbit/s NRZ, R3 100 kbit/s GFSK.
 //! - `wmbus`: Wireless M-Bus (EN 13757-4 / OMS) modes T1, C1, F2 and N (frame formats A and B), S1
 //!   and R2, and RADIAN walk-by meters.
-//! - `ble_adv`: Bluetooth LE advertising (1 Mbit/s GFSK, channels 37/38/39).
+//! - `ble_adv`: Bluetooth LE advertising (LE 1M, LE 2M and LE Coded; channels 37/38/39 and the
+//!   extended adverts' secondary channels).
 //! - `zigbee`: IEEE 802.15.4 2.4 GHz O-QPSK with Zigbee NWK/APS headers and Thread (6LoWPAN, MLE,
 //!   CoAP), decrypted with the user's Thread network key.
 //! - `nrf24`: nRF24L01+ (Enhanced) ShockBurst links at 250 kbit/s, 1 or 2 Mbit/s; MySensors values.

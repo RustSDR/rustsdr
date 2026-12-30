@@ -14,7 +14,7 @@ Adverts are sent on three channels set aside for this: 37, 38 and 39.
 - **Channel 38, 2426 MHz**
 - **Channel 39, 2480 MHz**
 
-Devices send on all three in turn, so any one channel is enough. Wherever there are people there are adverts: at home you will see your own devices, and in a café or on a train dozens. BLE is short range: usually tens of metres.
+Devices send on all three in turn, so any one channel is enough. Newer devices may send an extended advert there that points to a second packet on one of the other 37 channels (2404–2478 MHz, except 2426), on the 2 Mbit/s or the long-range mode; placed on such a channel, the decoder reads those too, on all three modes (LE 1M, LE 2M and LE Coded at 500 or 125 kbit/s). Wherever there are people there are adverts: at home you will see your own devices, and in a café or on a train dozens. BLE is short range: usually tens of metres.
 
 ## What you need
 
@@ -23,7 +23,7 @@ Devices send on all three in turn, so any one channel is enough. Wherever there 
 
 ## What you will see in RustSDR
 
-Each device appears in the device table as "device #N", with its name if it sends one, the maker from the company code, the services it lists, and what kind of advert it is. iBeacons are recognised. Packets whose checksum fails are listed without content. Sensors that encrypt their adverts (Xiaomi MiBeacon v4/v5, BTHome and Shelly BLU in encrypted mode, Victron Instant Readout) show only their model and "encrypted" until you enter your own device's key: click **Key** on its row (the key is kept by the device's stable ID, not its address), or enter its address and key under Decryption keys, Bluetooth sensors; a key that does not open the advert shows "wrong key". Then their readings are shown, such as temperature, humidity, or a Victron charger's or battery monitor's voltages and currents. Drone Remote ID messages found in adverts are reported as well, as the Remote ID decoder does.
+Each device appears in the device table as "device #N", with its name if it sends one, the mode it was heard on (1M, 2M, Coded S=8 or S=2), for an extended advert the channel and mode of the packet it points to, the maker from the company code, the services it lists, and what kind of advert it is. iBeacons are recognised. Packets whose checksum fails are listed without content. Sensors that encrypt their adverts (Xiaomi MiBeacon v4/v5, BTHome and Shelly BLU in encrypted mode, Victron Instant Readout) show only their model and "encrypted" until you enter your own device's key: click **Key** on its row (the key is kept by the device's stable ID, not its address), or enter its address and key under Decryption keys, Bluetooth sensors; a key that does not open the advert shows "wrong key". Then their readings are shown, such as temperature, humidity, or a Victron charger's or battery monitor's voltages and currents. Drone Remote ID messages found in adverts are reported as well, as the Remote ID decoder does.
 
 ### Sensors read per model
 
@@ -61,7 +61,6 @@ A device that sends part of its data in the scan response (SwitchBot) is read wi
 - An RTL-SDR does not reach 2.4 GHz. Use a HackRF.
 - Lower the gain, or move the antenna away from your own Wi-Fi router. Strong Wi-Fi can overload the radio.
 - Try another advertising channel. Wi-Fi traffic can hide one channel but rarely all three.
-- Extended adverts on the secondary channels and the 2 Mbit/s and long-range modes are not decoded yet.
 
 ## Legal and privacy
 

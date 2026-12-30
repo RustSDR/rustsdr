@@ -1,7 +1,18 @@
 //! Bluetooth LE advertising (Core Specification, Vol 6 Part B): 1 Mbit/s GFSK (BT 0.5, ±250 kHz),
 //! preamble, access address 0x8E89BED6, whitened PDU and CRC-24, all LSB first. The receiver
-//! de-whitens with the seeds of channels 37, 38 and 39 and keeps the one whose CRC passes, so it
-//! works on whichever advertising channel it is placed.
+//! de-whitens with the seeds of all 40 channels and keeps the one whose CRC passes, so it works
+//! on whichever channel it is placed: legacy and extended adverts on 37, 38 and 39, and the
+//! extended adverts' AUX_ADV_IND on the secondary channels 0–36.
+//!
+//! Three PHYs at once: LE 1M; LE 2M (2 Mbit/s GFSK, ±500 kHz, 16-bit preamble), which only the
+//! secondary channels carry; and LE Coded (§ 2.2, § 3.3): the 1 Msym/s GFSK of LE 1M, an 80-symbol
+//! preamble (00111100 × 10), then FEC block 1 (access address, 2-bit coding indicator CI, 3 zero
+//! TERM1 bits) at S=8 and FEC block 2 (whitened PDU and CRC, 3 zero TERM2 bits) at S=8 (CI 0) or
+//! S=2 (CI 1). Both blocks go through one rate-1/2, K=4 convolutional encoder from the zero state,
+//! G0 = 1 + D + D² + D³ and G1 = 1 + D² + D³, G0's bit sent first; at S=8 the pattern mapper sends
+//! each coded bit 0 as 0011 and 1 as 1100, at S=2 as itself. The receiver takes the coded access
+//! address's last 64 symbols with up to 6 wrong as the sync, picks the CI that fits best, and
+//! decodes block 2 with the shared Viterbi decoder, soft values counting the symbols that fit.
 //!
 //! Device addresses are never reported: each becomes "device #N" (see [`crate::Labels`]).
 //!
@@ -26,7 +37,22 @@ pub const MIN_RATE: f64 = 4e6;
 pub const ACCESS_ADDRESS: u32 = 0x8E89_BED6;
 const BIT_RATE: f64 = 1e6;
 const DEV: f64 = 250e3;
-const CHANNELS: [u8; 3] = [37, 38, 39];
+/// Every channel: 37–39 primary, 0–36 secondary (AUX_ADV_IND).
+const CHANNELS: [u8; 40] = {
+    let mut c = [0; 40];
+    let mut i = 0;
+    while i < 40 {
+        c[i] = 39 - i as u8;
+        i += 1;
+    }
+    c
+};
+const BIT_RATE_2M: f64 = 2e6;
+const DEV_2M: f64 = 500e3;
+/// Coded PHY: CI and TERM1 at S=8 after the sync (5 bits × 2 × 4 symbols).
+const CI_SYMS: usize = 40;
+/// Symbols of the coded access address that form the sync.
+const CODED_SYNC: u32 = 64;
 
 fn lsb_bits(v: u64, n: usize) -> impl Iterator<Item = bool> {
     (0..n).map(move |i| (v >> i) & 1 == 1)
@@ -101,9 +127,116 @@ fn need(bits: &[bool]) -> usize {
         .unwrap_or(0)
 }
 
+/// One input bit through the K=4 encoder in `state` (the last three bits, newest in bit 0):
+/// (G0 bit, G1 bit, next state).
+fn conv(state: usize, b: bool) -> (bool, bool, usize) {
+    let (b, s0, s1, s2) = (b as usize, state & 1, state >> 1 & 1, state >> 2 & 1);
+    ((b ^ s0 ^ s1 ^ s2) == 1, (b ^ s1 ^ s2) == 1, (state << 1 | b) & 7)
+}
+
+/// Encoder and pattern mapper: `bits` from `state` to symbols (`s8`: 0 › 0011, 1 › 1100); and the state after.
+fn coded(bits: impl IntoIterator<Item = bool>, mut state: usize, s8: bool) -> (Vec<bool>, usize) {
+    let mut out = Vec::new();
+    for b in bits {
+        let (a0, a1, n) = conv(state, b);
+        state = n;
+        for a in [a0, a1] {
+            if s8 {
+                out.extend([a, a, !a, !a]);
+            } else {
+                out.push(a);
+            }
+        }
+    }
+    (out, state)
+}
+
+/// The coded access address: its symbols, and the encoder state after it.
+fn coded_aa() -> (Vec<bool>, usize) {
+    coded(lsb_bits(ACCESS_ADDRESS as u64, 32), 0, true)
+}
+
+/// S of FEC block 2 (symbols per bit) from the CI and TERM1 symbols that follow the sync; `None` when neither
+/// CI 0 nor 1 is close.
+fn coded_s(s: &[bool]) -> Option<usize> {
+    let state = coded_aa().1;
+    let (d, ci) = (0..2)
+        .map(|ci| {
+            let want = coded(lsb_bits(ci, 2).chain([false; 3]), state, true).0;
+            (want.iter().zip(s).filter(|(a, b)| a != b).count(), ci)
+        })
+        .min()?;
+    (d <= 8).then_some(if ci == 0 { 8 } else { 2 })
+}
+
+/// Viterbi decoding of block 2's symbols at `s` (2 or 8) from the zero state. A coded bit's soft
+/// value counts its symbols (4 at S=8, 1 at S=2) that fit 0's pattern less those that fit 1's.
+fn viterbi(sym: &[bool], s: usize) -> Vec<bool> {
+    use sdr_dsp::viterbi::Trellis;
+    let per = if s == 8 { 4 } else { 1 };
+    let soft: Vec<f32> = sym
+        .chunks_exact(per)
+        .map(|c| c.iter().enumerate().map(|(i, &x)| if x == (per == 1 || i < 2) { -1.0 } else { 1.0 }).sum())
+        .collect();
+    let mut t = Trellis::newest_low(4, |st, b| {
+        let (a0, a1, _) = conv(st, b == 1);
+        a0 as u8 | (a1 as u8) << 1
+    });
+    t.start_at(0);
+    let mut bm = [0.0; 4];
+    for p in soft.as_chunks::<2>().0 {
+        Trellis::branch_metrics(p, &mut bm);
+        t.step(&bm);
+    }
+    let mut out = Vec::new();
+    t.traceback(t.best(), 0, &mut out);
+    out.into_iter().map(|b| b == 1).collect()
+}
+
+/// A coded frame (symbols after the sync) → its whitened PDU and CRC bits and S, when it ends
+/// where a channel's length says and that channel's CRC passes.
+fn coded_frame(s: &[bool]) -> Option<(Vec<bool>, usize)> {
+    let sf = coded_s(s.get(..CI_SYMS)?)?;
+    let b2 = &s[CI_SYMS..];
+    if !b2.len().is_multiple_of(sf) || b2.len() < sf * 43 {
+        return None;
+    }
+    let mut bits = viterbi(b2, sf);
+    bits.truncate(bits.len() - 3);
+    channel(&bits).map(|_| (bits, sf))
+}
+
+/// [`need`] for coded frames: CI and TERM1, enough of block 2 for the header, then each
+/// channel's frame length in turn (worked out once per frame, in `lens`).
+fn coded_need(s: &[bool], lens: &mut Vec<usize>) -> usize {
+    if s.len() < CI_SYMS {
+        return CI_SYMS;
+    }
+    let Some(sf) = coded_s(&s[..CI_SYMS]) else { return 0 };
+    // 16 header bits and 8 more, so the decoder has settled on them.
+    let hdr = CI_SYMS + 24 * sf;
+    if s.len() < hdr {
+        return hdr;
+    }
+    if lens.is_empty() {
+        let h = viterbi(&s[CI_SYMS..hdr], sf);
+        lens.extend(CHANNELS.iter().map(|&c| CI_SYMS + (16 + 8 * length(&h, c) + 24 + 3) * sf));
+    }
+    if lens.contains(&s.len()) && coded_frame(s).is_some() {
+        return s.len();
+    }
+    lens.iter().copied().filter(|&n| n > s.len()).min().unwrap_or(0)
+}
+
 pub struct Rx {
     fsk: Fsk,
     grab: Grab,
+    /// LE 2M.
+    fsk2: Fsk,
+    grab2: Grab,
+    /// LE Coded, on the LE 1M symbols, and the frame lengths its header allows.
+    coded: Grab,
+    coded_lens: Vec<usize>,
     labels: Labels,
     /// Only `remote_id` events (the Drones card), no `ble_adv`.
     remote_id_only: bool,
@@ -139,9 +272,15 @@ impl ScanCache {
 impl Rx {
     pub fn new(rate: f64) -> Self {
         let sync = crate::phy::word(&lsb_bits(ACCESS_ADDRESS as u64, 32).collect::<Vec<_>>());
+        let aa = coded_aa().0;
+        let coded_sync = crate::phy::word(&aa[aa.len() - CODED_SYNC as usize..]);
         Self {
             fsk: Fsk::new(rate, 0.0, BIT_RATE, DEV),
             grab: Grab::new(sync, 32),
+            fsk2: Fsk::new(rate, 0.0, BIT_RATE_2M, DEV_2M),
+            grab2: Grab::new(sync, 32),
+            coded: Grab::with_errors(coded_sync, CODED_SYNC, 6),
+            coded_lens: Vec::new(),
             labels: Labels::default(),
             remote_id_only: false,
             keys: Keys::new(),
@@ -168,18 +307,28 @@ impl RxChannel for Rx {
         // block while the frame came in is its level.
         for c in iq.chunks(64) {
             let p = c.iter().map(|z| z.norm_sqr()).sum::<f32>() / c.len() as f32;
-            self.peak = if self.grab.busy() {
+            self.peak = if self.grab.busy() || self.grab2.busy() || self.coded.busy() {
                 self.peak.max(p)
             } else {
                 p
             };
-            let (grab, peak) = (&mut self.grab, self.peak);
+            let (grab, coded, lens, peak) = (&mut self.grab, &mut self.coded, &mut self.coded_lens, self.peak);
             self.fsk.process(c, |b| {
-                frames.extend(grab.push(b, need).map(|f| (f, peak)));
-                grab.busy()
+                frames.extend(grab.push(b, need).map(|f| (f, "1M", peak)));
+                if !coded.busy() {
+                    lens.clear();
+                }
+                let f = coded.push(b, |s| coded_need(s, lens)).and_then(|f| coded_frame(&f));
+                frames.extend(f.map(|(f, s)| (f, if s == 8 { "Coded S=8" } else { "Coded S=2" }, peak)));
+                grab.busy() || coded.busy()
+            });
+            let grab2 = &mut self.grab2;
+            self.fsk2.process(c, |b| {
+                frames.extend(grab2.push(b, need).map(|f| (f, "2M", peak)));
+                grab2.busy()
             });
         }
-        for (f, peak) in frames {
+        for (f, phy, peak) in frames {
             let Some(c) = channel(&f) else { continue };
             let d: Vec<bool> = f.iter().zip(whitening(c)).map(|(b, w)| b ^ w).collect();
             let pdu = bytes_lsb(&d[..d.len() - 24]);
@@ -197,6 +346,7 @@ impl RxChannel for Rx {
             };
             let mut payload = decode_with(&pdu, c, &mut self.labels, keys, &mut self.scan);
             payload["rssi_db"] = json!((100.0 * (peak.max(1e-12) as f64).log10()).round() / 10.0);
+            payload["phy"] = json!(phy);
             // Adverts that name a model, a local name or a known vendor: a stable ID for Home
             // Assistant, never the address.
             if let (Some(k), Some(a)) = (&self.stable, adv_addr(&pdu))
@@ -318,9 +468,46 @@ fn adv_addr(pdu: &[u8]) -> Option<&[u8]> {
     let at = match pdu.first()? & 0x0F {
         0..=2 | 4 | 6 => 0,
         3 | 5 => 6,
+        7 => return ext(pdu.get(2..)?)?.adv,
         _ => return None,
     };
     pdu.get(2 + at..2 + at + 6)
+}
+
+/// The Common Extended Advertising Payload of PDU type 7 (ADV_EXT_IND, AUX_ADV_IND …): the
+/// extended header's AdvA, ADI, AuxPtr and TxPower, and the AdvData after it.
+pub struct Ext<'a> {
+    pub adv: Option<&'a [u8]>,
+    /// Advertising set (SID) and data ID (DID).
+    pub adi: Option<(u8, u16)>,
+    /// Where the AUX_ADV_IND follows: channel index and PHY (0 1M, 1 2M, 2 Coded).
+    pub aux: Option<(u8, u8)>,
+    pub tx_power: Option<i8>,
+    pub data: &'a [u8],
+}
+
+/// `None` when the extended header runs past the PDU.
+pub fn ext(body: &[u8]) -> Option<Ext<'_>> {
+    let len = (*body.first()? & 0x3F) as usize;
+    let h = body.get(1..1 + len)?;
+    // Flag bits 0–6: AdvA, TargetA, CTEInfo, ADI, AuxPtr, SyncInfo, TxPower, in that order; ACAD after.
+    let mut f: [Option<&[u8]>; 7] = [None; 7];
+    if let Some((&flags, _)) = h.split_first() {
+        let mut at = 1;
+        for (i, n) in [6, 6, 1, 2, 3, 18, 1].into_iter().enumerate() {
+            if flags >> i & 1 == 1 {
+                f[i] = Some(h.get(at..at + n)?);
+                at += n;
+            }
+        }
+    }
+    Some(Ext {
+        adv: f[0],
+        adi: f[3].map(|a| (a[1] >> 4, u16::from_le_bytes([a[0], a[1]]) & 0x0FFF)),
+        aux: f[4].map(|a| (a[0] & 0x3F, a[2] >> 5)),
+        tx_power: f[6].map(|a| a[0] as i8),
+        data: &body[1 + len..],
+    })
 }
 
 /// An advertiser's address → 16 hex digits that stay the same for this install and cannot be turned
@@ -392,14 +579,19 @@ pub fn decode_with(
     let ty = (pdu[0] & 0x0F) as usize;
     let random = pdu[0] & 0x40 != 0;
     let body = &pdu[2..];
-    let name = PDU_TYPES.get(ty).copied().unwrap_or("reserved");
+    let ext = if ty == 7 { ext(body) } else { None };
+    // Type 7 on a secondary channel follows an ADV_EXT_IND (or is a scan response or chain).
+    let name = match ty {
+        7 if channel < 37 => "AUX_ADV_IND",
+        _ => PDU_TYPES.get(ty).copied().unwrap_or("reserved"),
+    };
     // Where the advertiser's address sits; the other address (if any) is only counted, never shown.
     let adv_at = match ty {
         0..=2 | 4 | 6 => Some(0),
         3 | 5 => Some(6),
         _ => None,
     };
-    let adv = adv_at.and_then(|a| body.get(a..a + 6));
+    let adv = adv_at.and_then(|a| body.get(a..a + 6)).or(ext.as_ref().and_then(|e| e.adv));
     let id = adv.map_or_else(String::new, |a| labels.label(a));
     // Sent LSB first; keys are by the address as written. Used for the nonce only, never output.
     let key = adv.and_then(|a| {
@@ -415,10 +607,28 @@ pub fn decode_with(
         "id": id,
     });
     let mut summary = vec![name.to_string()];
-    if matches!(ty, 0 | 2 | 4 | 6) {
+    if let Some(e) = &ext {
+        if let Some((sid, did)) = e.adi {
+            p["set"] = json!(sid);
+            p["data_id"] = json!(did);
+        }
+        if let Some((ch, phy)) = e.aux {
+            let phy = ["1M", "2M", "Coded"].get(phy as usize).copied().unwrap_or("reserved");
+            p["aux_channel"] = json!(ch);
+            p["aux_phy"] = json!(phy);
+            summary.push(format!("› channel {ch} {phy}"));
+        }
+        if let Some(t) = e.tx_power {
+            p["tx_power_dbm"] = json!(t);
+        }
+    }
+    if matches!(ty, 0 | 2 | 4 | 6) || ext.is_some() {
         let mut services = Vec::new();
         let (mut sd, mut mfg, mut local) = (Vec::new(), Vec::new(), None);
-        let own = body.get(6..).unwrap_or(&[]);
+        let own = match &ext {
+            Some(e) => e.data,
+            None => body.get(6..).unwrap_or(&[]),
+        };
         let addr: Option<[u8; 6]> = adv.and_then(|a| a.try_into().ok());
         // The last scan response of this advertiser, read with an advert for the sensors only.
         let extra = match (ty, addr) {
@@ -526,21 +736,59 @@ pub mod synth {
         p
     }
 
-    /// Air bits: preamble, access address, whitened PDU and CRC.
-    pub fn bits(pdu: &[u8], channel: u8) -> Vec<bool> {
+    /// AUX_ADV_IND (or ADV_EXT_IND): extended header with AdvA, ADI (set 3, data ID 0x123),
+    /// AuxPtr to (channel, PHY) when given, then AD structures.
+    pub fn ext_adv(addr: [u8; 6], random: bool, aux: Option<(u8, u8)>, ad: &[u8]) -> Vec<u8> {
+        let mut h = vec![0x01 | 0x08 | if aux.is_some() { 0x10 } else { 0 }];
+        h.extend(addr);
+        h.extend(0x3123u16.to_le_bytes());
+        if let Some((ch, phy)) = aux {
+            h.extend([ch, 0x10, phy << 5]);
+        }
+        let mut p = vec![7 | if random { 0x40 } else { 0 }, (1 + h.len() + ad.len()) as u8, h.len() as u8];
+        p.extend(h);
+        p.extend(ad);
+        p
+    }
+
+    /// Whitened PDU and CRC bits.
+    fn whitened(pdu: &[u8], channel: u8) -> Vec<bool> {
         let data: Vec<bool> = pdu.iter().flat_map(|&b| lsb_bits(b as u64, 8)).collect();
         let crc: Vec<bool> = crc_bits(crc24(&data, 0x55_5555)).collect();
+        data.into_iter().chain(crc).zip(whitening(channel)).map(|(b, w)| b ^ w).collect()
+    }
+
+    /// Air bits: preamble, access address, whitened PDU and CRC.
+    pub fn bits(pdu: &[u8], channel: u8) -> Vec<bool> {
+        air(pdu, channel, 8)
+    }
+
+    /// LE 2M air bits: the same with a 16-bit preamble.
+    pub fn bits_2m(pdu: &[u8], channel: u8) -> Vec<bool> {
+        air(pdu, channel, 16)
+    }
+
+    fn air(pdu: &[u8], channel: u8, preamble: usize) -> Vec<bool> {
         let aa_lsb = ACCESS_ADDRESS & 1 == 1;
-        (0..8)
+        (0..preamble)
             .map(|i| (i % 2 == 0) == aa_lsb)
             .chain(lsb_bits(ACCESS_ADDRESS as u64, 32))
-            .chain(
-                data.into_iter()
-                    .chain(crc)
-                    .zip(whitening(channel))
-                    .map(|(b, w)| b ^ w),
-            )
+            .chain(whitened(pdu, channel))
             .collect()
+    }
+
+    /// LE Coded symbols (1 Msym/s, sent like LE 1M bits): preamble, FEC block 1 at S=8, block 2 at S=8 or S=2.
+    pub fn coded_symbols(pdu: &[u8], channel: u8, s8: bool) -> Vec<bool> {
+        let mut out: Vec<bool> = (0..80).map(|i| matches!(i % 8, 2..=5)).collect();
+        let ci = if s8 { 0 } else { 1 };
+        let (b1, state) = coded(lsb_bits(ACCESS_ADDRESS as u64, 32).chain(lsb_bits(ci, 2)).chain([false; 3]), 0, true);
+        out.extend(b1);
+        out.extend(coded(whitened(pdu, channel).into_iter().chain([false; 3]), state, s8).0);
+        out
+    }
+
+    pub fn iq_2m(bits: &[bool], rate: f64, offset: f64) -> Vec<Complex32> {
+        phy::iq(&phy::fsk(bits, BIT_RATE_2M, rate, DEV_2M, Some(0.5)), rate, offset)
     }
 
     /// Instantaneous frequency (Hz) of the air bits at `rate`.
@@ -850,6 +1098,44 @@ mod tests {
                 (Some(true), Some(ch as u64))
             );
             assert_eq!(p["summary"], "ADV_NONCONN_IND · \"Sensor7\"");
+        }
+    }
+
+    /// Extended adverts on each PHY: an ADV_EXT_IND at S=8 on channel 37 pointing to channel 12,
+    /// AUX_ADV_INDs on LE 2M and at S=2 on secondary channels, and the coded encoder against a
+    /// worked value.
+    #[test]
+    fn extended_adverts_on_each_phy() {
+        // Coded 1 › 1100, then G0 = 1+D+D²+D³, G1 = 1+D²+D³ from the zero state: input 1, 0, 0, 0
+        // gives the impulse responses 11, 10, 11, 11.
+        let pairs: Vec<bool> = coded([true, false, false, false], 0, false).0;
+        assert_eq!(pairs, [true, true, true, false, true, true, true, true]);
+        assert_eq!(coded([true], 0, true).0, [true, true, false, false, true, true, false, false]);
+        let rate = 4e6;
+        let ad = [8, 0x09, b'S', b'e', b'n', b's', b'o', b'r', b'7'];
+        let addr = [1, 2, 3, 4, 5, 6];
+        let cases = [
+            ("Coded S=8", 37, Some((12, 1)), "ADV_EXT_IND · › channel 12 2M · \"Sensor7\""),
+            ("2M", 12, None, "AUX_ADV_IND · \"Sensor7\""),
+            ("Coded S=2", 5, None, "AUX_ADV_IND · \"Sensor7\""),
+        ];
+        for (k, (phy, ch, aux, summary)) in cases.into_iter().enumerate() {
+            let pdu = ext_adv(addr, true, aux, &ad);
+            let sig = match phy {
+                "2M" => iq_2m(&bits_2m(&pdu, ch), rate, -70e3),
+                "Coded S=8" => iq(&coded_symbols(&pdu, ch, true), rate, 40e3),
+                _ => iq(&coded_symbols(&pdu, ch, false), rate, -30e3),
+            };
+            let mut x = crate::phy::synth::noisy(&sig, 3000, 0.3, k as u32 + 21);
+            let mut rx = Rx::new(rate);
+            let mut out = ChannelOutput::default();
+            for c in x.chunks_mut(5000) {
+                rx.process(c, &mut out);
+            }
+            assert_eq!(out.events.len(), 1, "{phy}: {:?}", out.events);
+            let p = &out.events[0].payload;
+            assert_eq!((p["phy"].as_str(), p["channel"].as_u64()), (Some(phy), Some(ch as u64)), "{p}");
+            assert_eq!((p["summary"].as_str(), p["id"].as_str(), p["set"].as_u64()), (Some(summary), Some("device #1"), Some(3)));
         }
     }
 

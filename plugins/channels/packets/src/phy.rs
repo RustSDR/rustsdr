@@ -9,6 +9,8 @@ use sdr_core::Complex32;
 pub struct Grab {
     sync: u64,
     mask: u64,
+    /// Symbols of the sync that may differ (0: exact).
+    errs: u32,
     reg: u64,
     inv: Option<bool>,
     syms: Vec<bool>,
@@ -20,10 +22,16 @@ impl Grab {
         Self {
             sync: sync & mask,
             mask,
+            errs: 0,
             reg: 0,
             inv: None,
             syms: Vec::new(),
         }
+    }
+
+    /// A sync that is still taken with up to `errs` symbols wrong (long, coded syncs).
+    pub fn with_errors(sync: u64, len: u32, errs: u32) -> Self {
+        Self { errs, ..Self::new(sync, len) }
     }
 
     pub fn busy(&self) -> bool {
@@ -31,12 +39,13 @@ impl Grab {
     }
 
     /// `need(symbols so far)`: how many symbols the frame has, as far as is known yet; 0 = not a frame.
-    pub fn push(&mut self, s: bool, need: impl Fn(&[bool]) -> usize) -> Option<Vec<bool>> {
+    pub fn push(&mut self, s: bool, mut need: impl FnMut(&[bool]) -> usize) -> Option<Vec<bool>> {
         let Some(inv) = self.inv else {
             self.reg = ((self.reg << 1) | s as u64) & self.mask;
-            if self.reg == self.sync {
+            let d = (self.reg ^ self.sync).count_ones();
+            if d <= self.errs {
                 self.inv = Some(false);
-            } else if self.reg == !self.sync & self.mask {
+            } else if self.mask.count_ones() - d <= self.errs {
                 self.inv = Some(true);
             }
             return None;
