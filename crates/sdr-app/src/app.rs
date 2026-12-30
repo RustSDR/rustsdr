@@ -202,7 +202,12 @@ impl Rig {
     /// An RTL-SDR offers up to 3.2 MS/s but loses samples above 2.4 MS/s (choppy sound, dark
     /// lines in the waterfall): fine when picked by hand, never picked for you.
     pub(crate) fn loses_samples(&self, rate: f64) -> bool {
-        rate > 2.4e6 && self.device.as_ref().is_some_and(|d| matches!(d.driver.as_str(), "rtlsdr" | "rtltcp"))
+        // The demo's 15.36 MS/s is for DJI DroneID only: everything in view is generated at that rate.
+        self.device.as_ref().is_some_and(|d| match d.driver.as_str() {
+            "rtlsdr" | "rtltcp" => rate > 2.4e6,
+            "demo" => rate > 4e6,
+            _ => false,
+        })
     }
 
     /// The rates the radio delivers without losses, for tools that choose a rate themselves.
