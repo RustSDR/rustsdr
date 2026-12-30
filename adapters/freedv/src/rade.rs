@@ -122,11 +122,12 @@ impl Rade {
         }
     }
 
-    /// Feeds complex baseband at 8 kHz; appends 16 kHz speech (±1) to `speech`. True when an
-    /// over ended (the transmitting station let go of its key).
-    pub fn push(&mut self, iq: &[Complex32], speech: &mut Vec<f32>) -> bool {
+    /// Feeds complex baseband at 8 kHz; appends 16 kHz speech (±1) to `speech`. When an over
+    /// ended (the transmitting station let go of its key), its end-of-over frame's soft bits (V1:
+    /// I, Q pairs carrying the callsign; V2: none).
+    pub fn push(&mut self, iq: &[Complex32], speech: &mut Vec<f32>) -> Option<Vec<f32>> {
         self.pending.extend_from_slice(iq);
-        let (mut used, mut ended) = (0, false);
+        let (mut used, mut ended) = (0, None);
         loop {
             // SAFETY: `ctx` is open; `rade_nin` samples are available from `used`; the output
             // buffers have the sizes librade gave for this context.
@@ -144,7 +145,9 @@ impl Rade {
                     (self.api.dec_frame)(self.dec, f.as_ptr(), pcm.as_mut_ptr());
                     speech.extend_from_slice(&pcm);
                 }
-                ended |= has_eoo != 0;
+                if has_eoo != 0 {
+                    ended = Some(self.eoo.clone());
+                }
             }
         }
         self.pending.drain(..used);

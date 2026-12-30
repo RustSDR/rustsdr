@@ -45,7 +45,7 @@ fn trace(ui: &mut egui::Ui, v: &[f32], mark: Option<f32>, bars: bool) {
     }
 }
 
-/// One station heard on Mondrian, for the decoder's log.
+/// One station heard (Mondrian, or RADE V1's end-of-over callsign), for the decoder's log.
 pub(crate) fn station_line(p: &Value) -> String {
     format!(
         "{:<10} {:<6} {:>+4.0} dB  {:>+5.0} Hz  {}",
@@ -138,6 +138,9 @@ impl App {
                 if let Some(n) = s["overs"].as_u64().filter(|n| *n > 0) {
                     t += &format!(" · {n} transmissions heard");
                 }
+                if let Some(c) = s["callsign"].as_str().filter(|c| !c.is_empty()) {
+                    t += &format!(" · last callsign {c}");
+                }
                 t
             }
             Some("desktop_only") => "FreeDV needs the desktop app: the browser cannot load the decoder.".into(),
@@ -190,8 +193,8 @@ impl App {
         }
         if mondrian {
             self.mondrian_displays(ui);
-            self.mondrian_stations(ui);
         }
+        self.freedv_stations(ui, mondrian);
     }
 
     /// Mondrian's receiver displays: constellation, SNR per carrier, impulse response, search.
@@ -227,11 +230,13 @@ impl App {
         });
     }
 
-    /// The Mondrian stations whose ID this receiver read, newest first.
-    fn mondrian_stations(&self, ui: &mut egui::Ui) {
+    /// The stations whose callsign this receiver read (Mondrian's station ID, RADE V1's end of
+    /// over), newest first.
+    fn freedv_stations(&self, ui: &mut egui::Ui, mondrian: bool) {
         let heard: Vec<_> = self.rig.dec.log.iter().filter(|(_, _, p)| p["signal"].is_string()).take(30).collect();
         if heard.is_empty() {
-            ui.label(RichText::new("No station ID read yet: it repeats every 4.8 s and needs no voice download.").small().color(theme::TEXT_DIM));
+            let hint = if mondrian { "No station ID read yet: it repeats every 4.8 s and needs no voice download." } else { "No callsign read yet: a FreeDV 2 station (RADE V1) sends it when it ends a transmission." };
+            ui.label(RichText::new(hint).small().color(theme::TEXT_DIM));
             return;
         }
         ui.label(RichText::new("Stations heard").strong());

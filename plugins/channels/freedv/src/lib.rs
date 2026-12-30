@@ -5,7 +5,9 @@
 //!
 //! Emits `freedv` twice a second: `{state, mode, sync, snr_db, freq_offset_hz, mistune, overs,
 //! message}`, where `state` is `listening`, `sync`, `not_installed`, `desktop_only` or `error`
-//! (with `message`), and `overs` counts the transmissions that ended while it listened. Mondrian
+//! (with `message`), and `overs` counts the transmissions that ended while it listened. RADE V1
+//! adds `callsign`, the last one read from an end-of-over frame (see [`eoo`]), and emits
+//! `freedv_station` `{signal: "RADE V1", callsign, grid: "", snr_db, freq_offset_hz}` for each. Mondrian
 //! adds `signal`, `callsign` and `grid` (the station ID, empty until decoded), `voice` (`on`,
 //! `not_installed`, `desktop_only` or `error`) with `voice_detail` (the weights in use, or why
 //! there is no voice: the station ID and displays work without it), and emits
@@ -24,6 +26,8 @@ use sdr_dsp::{Resampler, bandpass_taps};
 use sdr_plugin_api::{ChannelDescriptor, ChannelOutput, Registry, RxChannel, RxChannelPlugin};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+pub mod eoo;
 
 pub fn register(reg: &mut Registry) {
     reg.add_rx_channel(FreeDvPlugin);
@@ -91,7 +95,7 @@ pub struct FreeDv {
     speech: Vec<f32>,
     up: Resampler,
     mondrian: Option<Box<mondrian::Receiver>>,
-    /// The callsign last announced for the Mondrian signal now heard.
+    /// The callsign last announced for the Mondrian signal now heard, or read at a RADE V1 over's end.
     heard: String,
     /// Mondrian's voice: (state, the weights in use or why there is none).
     voice: (&'static str, String),
@@ -194,6 +198,16 @@ impl FreeDv {
         self.up.process(&self.speech, &mut out.audio);
     }
 
+    /// A RADE over ended: count it, and announce the callsign its end-of-over frame carries.
+    fn end_of_over(&mut self, bits: &[f32], snr_db: f32, freq_offset_hz: f32, out: &mut ChannelOutput) {
+        self.overs += 1;
+        if let Some(call) = eoo::decode(bits) {
+            let payload = json!({ "signal": "RADE V1", "callsign": call, "grid": "", "snr_db": snr_db, "freq_offset_hz": freq_offset_hz });
+            out.events.push(PluginEvent { source: 0, kind: "freedv_station".into(), payload });
+            self.heard = call;
+        }
+    }
+
     /// Opens the decoder if there is none, at most every `RETRY_S` (so an install while the
     /// channel runs is picked up).
     fn ensure_open(&mut self) {
@@ -250,6 +264,7 @@ impl FreeDv {
                 "freq_offset_hz": s.freq_offset_hz,
                 "mistune": s.mistune,
                 "overs": self.overs,
+                "callsign": self.heard,
             });
         }
         json!({ "state": "listening", "mode": mode, "sync": false, "overs": self.overs })
@@ -270,8 +285,9 @@ impl RxChannel for FreeDv {
             self.baseband(iq);
             let rade = self.rade.as_mut().expect("checked");
             self.speech.clear();
-            if rade.push(&self.base, &mut self.speech) {
-                self.overs += 1;
+            if let Some(bits) = rade.push(&self.base, &mut self.speech) {
+                let s = rade.status();
+                self.end_of_over(&bits, s.snr_db, s.freq_offset_hz, out);
             }
             self.up.process(&self.speech, &mut out.audio);
         }
@@ -303,6 +319,7 @@ impl RxChannel for FreeDv {
             self.since_try = f64::INFINITY;
             self.problem = None;
             self.mondrian = None;
+            self.heard.clear();
             self.voice = ("not_installed", String::new());
         }
         self.settings = new;
@@ -327,6 +344,18 @@ mod tests {
     #[test]
     fn passes_the_plugin_checks() {
         sdr_plugin_api::test_rx_channel(&FreeDvPlugin);
+    }
+
+    /// A RADE V1 over's end: counted, and its callsign announced as a station heard.
+    #[test]
+    fn end_of_over_callsign_is_announced() {
+        let mut ch = FreeDv::new(Settings::default(), 48_000.0);
+        let mut out = ChannelOutput::default();
+        ch.end_of_over(&eoo::encode("K1ABC", 180), 7.5, -12.0, &mut out);
+        ch.end_of_over(&[0.0; 180], 7.5, -12.0, &mut out);
+        assert_eq!((ch.overs, ch.heard.as_str(), out.events.len()), (2, "K1ABC", 1));
+        let p = &out.events[0].payload;
+        assert_eq!((out.events[0].kind.as_str(), &p["signal"], &p["callsign"], &p["snr_db"]), ("freedv_station", &json!("RADE V1"), &json!("K1ABC"), &json!(7.5)));
     }
 
     /// Without the library the channel still runs and says how to get it.

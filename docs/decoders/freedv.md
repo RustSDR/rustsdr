@@ -53,6 +53,8 @@ A receiver that is already running picks the decoder up within a few seconds. `r
 2. Look at the waterfall for a flat block about 1.5 kHz wide just above the dial frequency. The page says "Listening for FreeDV…" until a signal is found.
 3. Once it locks, the page says **Receiving FreeDV** with the signal-to-noise ratio and how far the signal is off tune, and the speech plays. Between transmissions it is silent: FreeDV sends nothing while nobody talks.
 
+When a FreeDV 2 station (RADE V1) ends a transmission, it sends its callsign in a short end-of-over frame, as the FreeDV Reporter shows it. RustSDR reads it, shows it as the last callsign and lists it under **Stations heard** on the page. RADE V2 sends no callsign this way.
+
 The decoder follows a signal that is a few tens of Hz off by itself. For RADE V2 it also says when you should tune up or down a little (about 60 Hz). If you hear nothing on a signal that looks like FreeDV, try the other **Mode** (RADE V1 or V2).
 
 To listen beside another receiver, add the decoder on its own VFO as with the other decoders: it decodes the signal above that receiver's frequency.
@@ -84,7 +86,7 @@ FreeDV speech is clean once it is decoded, so it transcribes well. Callsigns spe
 
 ## From the command line and from assistants
 
-- `rustsdr listen --device rtlsdr --freq 14.236M --decode freedv` plays FreeDV through the speakers and prints its status twice a second as JSON lines. `--decode 'freedv:{"mode":"v2"}'` picks RADE V2, `'freedv:{"mode":"mondrian"}'` Mondrian (each station ID read is one `freedv_station` line), and `--out speech.wav` writes the speech to a file instead.
+- `rustsdr listen --device rtlsdr --freq 14.236M --decode freedv` plays FreeDV through the speakers and prints its status twice a second as JSON lines. `--decode 'freedv:{"mode":"v2"}'` picks RADE V2, `'freedv:{"mode":"mondrian"}'` Mondrian (each station ID read is one `freedv_station` line, as is each RADE V1 end-of-over callsign), and `--out speech.wav` writes the speech to a file instead.
 - `rustsdr freedv install` and `rustsdr freedv status` install the decoder and say where it is.
 - AI assistants connected over MCP can add the decoder with `add_channel` (plugin `freedv`), read its status from the channel's events, and transcribe it with `set_transcription`, the same as a receiver; `freedv_install` builds the decoder.
 

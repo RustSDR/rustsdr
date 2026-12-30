@@ -149,6 +149,8 @@ What changed for users, newest first. The git history has the detail.
   issued and the sending station, plus the end of message; the three copies of a burst show once.
 
 ### Decoders improved
+- FreeDV: the callsign a FreeDV 2 station (RADE V1) sends at the end of each transmission shows in the
+  status and in the stations heard (ported from freedv-backend, BSD).
 - Analog TV: the test encoder makes SECAM colour (FM subcarriers on alternate lines, per ITU-R BT.470), and
   the receiver shows a SECAM picture in black and white instead of mistaking it for PAL colour.
 - Mondrian: the FreeDV card also receives Mondrian, neural digital voice for HF (signal
