@@ -40,6 +40,8 @@ sdr-session = { path = "../sdr-session" }
 sdr-plugin-api.workspace = true
 sdr-ch-radio = { path = "../../plugins/channels/radio" }
 sdr-dsp = { path = "../sdr-dsp" }
+# "Connect a USB radio…" (the WebUSB device chooser) in the browser; the jog dial on the desktop.
+sdr-usb = { path = "../../adapters/usb" }
 sdr-dev-file = { path = "../../plugins/devices/file" }
 sdr-dev-demo = { path = "../../plugins/devices/demo" }
 sdr-dev-rtlsdr = { path = "../../plugins/devices/rtlsdr" }
@@ -160,8 +162,6 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 block2 = "0.6"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-# "Connect a USB radio…": the WebUSB device chooser.
-sdr-usb = { path = "../../adapters/usb" }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"

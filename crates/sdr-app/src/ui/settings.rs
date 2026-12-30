@@ -442,6 +442,8 @@ impl App {
             )
             .on_hover_text("Data-only decoders (ADS-B, AIS, pagers, radiosondes, FT8/JS8/WSPR, ISM, GNSS…) carry no sound of their own, so their raw demod is just hiss or buzz. Off (default) keeps the speaker silent while one runs; on lets you hear the raw signal. Voice and broadcast decoders (digital voice, TETRA, DRM, DAB, ATV) always play their own decoded audio instead.");
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            self.jog_settings(ui);
 
             if theme::fold(ui, "DJI DroneID", "") {
             ui.checkbox(&mut self.prefs.droneid, "Allow the DJI DroneID decoder (off by default)")

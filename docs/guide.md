@@ -229,6 +229,14 @@ a newer version is out, a line at the top says so with a *Download* link for you
 with *Check for new versions* in Settings › Window; *Check now* there asks at once. Without a network
 the automatic check stays quiet.
 
+**Jog dial** (desktop): a Contour ShuttleXpress or ShuttlePRO tunes too. Switch it on in
+⚙ Settings → Tuning → *Use the jog dial*. The jog wheel moves the selected receiver one tuning step
+per click; the shuttle ring tunes continuously at 1 to 64 steps a second, doubling with each
+position. Buttons 1–5 can each mute, pause the display, zoom in or out, or start and stop the
+radio. The dial is read over USB as its raw input reports. Linux may need a udev rule giving your
+user access to it (vendor 0b33). macOS and Windows often keep HID devices for themselves; then the
+setting shows why it cannot read the dial and nothing else changes.
+
 ### Calibration in the app
 
 📡 Radio → Correction → *Calibrate…* measures the clock error against a

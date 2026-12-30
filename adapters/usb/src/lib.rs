@@ -59,7 +59,7 @@ mod web;
 mod native {
     use super::Usb;
     use nusb::MaybeFuture;
-    use nusb::transfer::{Bulk, Buffer, In, Out};
+    use nusb::transfer::{Bulk, Buffer, In, Interrupt, Out};
     use std::time::Duration;
 
     /// Connected devices matching any of `ids` (VID, PID).
@@ -122,6 +122,33 @@ mod native {
         pub fn bulk_out(&self, endpoint: u8, transfers: usize, transfer_len: usize) -> Result<BulkOut, String> {
             let ep = self.0.endpoint::<Bulk, Out>(endpoint).map_err(|e| e.to_string())?;
             Ok(BulkOut { ep, transfers, transfer_len, buf: None })
+        }
+
+        /// Interrupt IN (HID-style input reports), one transfer in flight.
+        pub fn interrupt_in(&self, endpoint: u8) -> Result<InterruptIn, String> {
+            self.0.endpoint::<Interrupt, In>(endpoint).map(InterruptIn).map_err(|e| e.to_string())
+        }
+    }
+
+    pub struct InterruptIn(nusb::Endpoint<Interrupt, In>);
+
+    impl InterruptIn {
+        /// The next report, or `None` if nothing arrived within `timeout` (the request stays queued).
+        pub fn read(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, String> {
+            if self.0.pending() == 0 {
+                let buf = self.0.allocate(self.0.max_packet_size());
+                self.0.submit(buf);
+            }
+            let Some(c) = self.0.wait_next_complete(timeout) else { return Ok(None) };
+            c.status.map_err(|e| format!("the device was disconnected or stalled: {e}"))?;
+            Ok(Some(c.buffer[..c.actual_len].to_vec()))
+        }
+    }
+
+    impl Drop for InterruptIn {
+        fn drop(&mut self) {
+            self.0.cancel_all();
+            while self.0.pending() > 0 && self.0.wait_next_complete(Duration::from_millis(500)).is_some() {}
         }
     }
 

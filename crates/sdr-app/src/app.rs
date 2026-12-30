@@ -485,6 +485,8 @@ pub struct App {
         pub(crate) space_weather: crate::ui::spaceweather::SpaceWeather,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) scpi: crate::ui::scpi::Scpi,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) jog: Option<crate::ui::jog::Jog>,
 }
 
 /// (label, what it is for, bandwidth presets in Hz, tuning step in Hz)
@@ -737,6 +739,8 @@ impl App {
                         space_weather: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             scpi: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            jog: None,
             ai_keys: if opts.audio {
                 crate::ui::analysis::load_keys()
             } else {
@@ -2009,7 +2013,7 @@ impl App {
         self.rig.view.center = self.rig.view.center.clamp(-lim, lim);
     }
 
-    fn toggle_mute(&mut self) {
+    pub(crate) fn toggle_mute(&mut self) {
         // A decoder mutes its receiver; unmuting overrides that until the decoder stops.
         if self.decoder_muting_selected().is_some() && !self.rig.dec.unmuted {
             self.rig.dec.unmuted = true;
@@ -4403,6 +4407,8 @@ pub(crate) struct Prefs {
     pub(crate) js8log: crate::ui::js8log::LogPrefs,
     /// The Monitor's overnight watch list.
     pub(crate) watch: crate::ui::watch::WatchPrefs,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) jog: crate::ui::jog::JogPrefs,
     /// The Monitor's band, range and signals that count, as last used.
     pub(crate) monitor: Option<crate::ui::sweep::Monitor>,
     /// ISM protocols switched off (names from `sdr_ch_ism::decoders::names`).
@@ -4681,6 +4687,8 @@ impl eframe::App for App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.drones_poll();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.jog_poll(dt);
         #[cfg(not(target_arch = "wasm32"))]
         self.mqtt_poll();
         #[cfg(not(target_arch = "wasm32"))]
