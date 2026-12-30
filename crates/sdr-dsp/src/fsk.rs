@@ -39,6 +39,9 @@ pub struct Fsk {
     armed: bool,
     /// Symbols after a burst start whose values still mix in noise: they leave the levels alone.
     settle: u8,
+    /// The symbol clock also stays put inside a frame (4-FSK, whose zero crossings sit off the
+    /// symbol boundaries between inner and outer levels).
+    hold_clock: bool,
 }
 
 impl Fsk {
@@ -62,11 +65,23 @@ impl Fsk {
             slow: 0.0,
             armed: true,
             settle: 0,
+            hold_clock: false,
         }
+    }
+
+    /// Keeps the symbol clock as it was at the frame start while the caller is inside a frame.
+    pub fn hold_clock_in_frames(self) -> Self {
+        Self { hold_clock: true, ..self }
     }
 
     /// Calls `sym` with each recovered symbol; it returns whether a frame is being received.
     pub fn process(&mut self, iq: &[Complex32], mut sym: impl FnMut(bool) -> bool) {
+        self.process_soft(iq, |v| sym(v > 0.0));
+    }
+
+    /// Like `process`, with each symbol's value scaled so the tracked levels are ±1: a 4-FSK
+    /// signal whose preamble uses the outer frequencies has its inner ones near ±1/3.
+    pub fn process_soft(&mut self, iq: &[Complex32], mut sym: impl FnMut(f32) -> bool) {
         self.buf.clear();
         self.buf.extend_from_slice(iq);
         if let Some(n) = &mut self.nco {
@@ -96,7 +111,7 @@ impl Fsk {
             let x = d - self.thr;
             let prev = self.last;
             let mut p = self.phase + step;
-            if (x > 0.0) != (prev > 0.0) {
+            if (x > 0.0) != (prev > 0.0) && !(self.hold && self.hold_clock) {
                 // Symbol boundaries belong at phase 0.5; the crossing is `frac` of the way from the last sample.
                 let frac = (prev / (prev - x)) as f64;
                 let pc = p - (1.0 - frac) * step - 0.5;
@@ -117,7 +132,7 @@ impl Fsk {
                     self.levels[1 - c] += LEVEL_LEAK * (val - self.levels[1 - c]);
                     self.thr = (self.levels[0] + self.levels[1]) / 2.0;
                 }
-                self.hold = sym(v > 0.0);
+                self.hold = sym(v / ((self.levels[1] - self.levels[0]) / 2.0).max(1e-6));
             }
             self.phase = p.max(0.0);
             self.last = x;

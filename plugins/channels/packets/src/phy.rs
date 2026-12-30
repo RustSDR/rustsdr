@@ -168,17 +168,15 @@ pub mod synth {
     /// Instantaneous frequency (Hz) of 2-FSK at `rate`: `true` at +`dev`. `bt`: Gaussian filter
     /// bandwidth-time product (GFSK), or `None` for plain FSK.
     pub fn fsk(syms: &[bool], baud: f64, rate: f64, dev: f64, bt: Option<f64>) -> Vec<f32> {
+        let levels: Vec<f64> = syms.iter().map(|&s| if s { 1.0 } else { -1.0 }).collect();
+        fsk_levels(&levels, baud, rate, dev, bt)
+    }
+
+    /// Like `fsk` with a level per symbol (±1 at ±`dev`; 4-FSK: ±1/3 and ±1).
+    pub fn fsk_levels(levels: &[f64], baud: f64, rate: f64, dev: f64, bt: Option<f64>) -> Vec<f32> {
         let sps = rate / baud;
-        let n = (syms.len() as f64 * sps) as usize;
-        let nrz: Vec<f64> = (0..n)
-            .map(|i| {
-                if syms[((i as f64 / sps) as usize).min(syms.len() - 1)] {
-                    1.0
-                } else {
-                    -1.0
-                }
-            })
-            .collect();
+        let n = (levels.len() as f64 * sps) as usize;
+        let nrz: Vec<f64> = (0..n).map(|i| levels[((i as f64 / sps) as usize).min(levels.len() - 1)]).collect();
         let Some(bt) = bt else {
             return nrz.iter().map(|v| (v * dev) as f32).collect();
         };

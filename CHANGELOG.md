@@ -140,6 +140,8 @@ What changed for users, newest first. The git history has the detail.
   issued and the sending station, plus the end of message; the three copies of a burst show once.
 
 ### Decoders improved
+- Wireless M-Bus mode N channel g: meters on the fast 4-level channel (169.4375 MHz, 19.2 kbit/s
+  4-GFSK) are decoded, shown as N with channel g; the demo radio has one.
 - tado°: with your network key, a large message split over several frames is put back together
   (frames in any order; a message still missing a frame after a minute is dropped) and read.
 - Wi-SUN: frames with forward error correction (NRNSC or RSC code, interleaved or not) are decoded,

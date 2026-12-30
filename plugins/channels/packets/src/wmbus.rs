@@ -7,7 +7,10 @@
 //! - F2 is 2.4 kchip/s NRZ on 433.82 MHz: preamble 01…, F6, then 8D (frame format A) or 72 (B).
 //! - N (169.40–169.47 MHz, 12.5 kHz channels) has F2's header and framing as GFSK at 4.8 kbit/s
 //!   (channels a, b, e, f), heard as "N", or at 2.4 kbit/s (channels c, d), which F2's receiver
-//!   takes and reports as F2. The 19.2 kbit/s 4-GFSK channel g is not decoded.
+//!   takes and reports as F2. Channel g (169.4375 MHz) is 4-GFSK at 9.6 ksym/s (19.2 kbit/s):
+//!   preamble, F6 and the format byte on the outer frequencies (1 › +7.2 kHz, 0 › −7.2 kHz, as
+//!   2-FSK), then two bits per symbol, the first sent first: 11 › +7.2, 10 › +2.4, 00 › −2.4 and
+//!   01 › −7.2 kHz (Gray code). Its frames are "N" with `channel` "g".
 //! - Itron / Sappel RADIAN walk-by meters share the F2 radio: after 4 low and 32 high chips, UART
 //!   bytes (start bit, 8 bits LSB first, 2 stop bits): length, control, receiver and sender
 //!   addresses (5 bytes each, in one variant each after a 00), a body holding a wired M-Bus
@@ -41,6 +44,9 @@ const R_CHIP_RATE: f64 = 4.8e3;
 const R_DEV: f64 = 6e3;
 const F_CHIP_RATE: f64 = 2.4e3;
 const F_DEV: f64 = 5.5e3;
+/// N channel g: symbol rate and outer deviation (inner ±2.4 kHz).
+const G_BAUD: f64 = 9.6e3;
+const G_DEV: f64 = 7.2e3;
 /// Last 24 chips of the F header: preamble 01… then F6.
 const F_SYNC: u64 = 0x55_55F6;
 const F_FORMAT_A: u64 = 0x8D;
@@ -170,6 +176,47 @@ fn need_f(s: &[bool]) -> usize {
     }
 }
 
+/// Tells N channel g's four frequencies apart after its sync. The receiver's levels follow the
+/// 2-level preamble, whose alternating symbols lose some swing to the Gaussian filter, and its
+/// threshold drifts on the sync's runs; so the format byte (always four symbols high and four
+/// low, on the outer frequencies) sets the four levels afresh, and each data symbol nudges the
+/// one it was taken for.
+#[derive(Default)]
+struct Levels4 {
+    /// Symbols since the sync; the format byte's values; levels from lowest to highest.
+    k: usize,
+    format: Vec<f32>,
+    lv: [f32; 4],
+}
+
+impl Levels4 {
+    /// A symbol's bits: one (the outer frequency's) before the data, two in it.
+    fn symbol(&mut self, v: f32, in_frame: bool) -> [bool; 2] {
+        if !in_frame {
+            self.k = 0;
+            self.format.clear();
+            return [v > 0.0, false];
+        }
+        self.k += 1;
+        if self.k <= 8 {
+            self.format.push(v);
+            if self.k == 8 {
+                let mean = |hi: bool| {
+                    let x: Vec<f32> = self.format.iter().copied().filter(|&x| (x > 0.0) == hi).collect();
+                    x.iter().sum::<f32>() / x.len().max(1) as f32
+                };
+                let (c, a) = ((mean(true) + mean(false)) / 2.0, (mean(true) - mean(false)) / 2.0);
+                self.lv = [c - a, c - a / 3.0, c + a / 3.0, c + a];
+            }
+            return [v > 0.0, false];
+        }
+        let i = (0..4).min_by(|&a, &b| (v - self.lv[a]).abs().total_cmp(&(v - self.lv[b]).abs())).unwrap_or(0);
+        self.lv[i] += 0.05 * (v - self.lv[i]);
+        // From lowest: 01, 00, 10, 11.
+        [i >= 2, i == 0 || i == 3]
+    }
+}
+
 /// One UART 8N2 byte from 11 symbols: start 0, 8 data bits LSB first, two stop 1s.
 fn uart(c: &[bool]) -> Option<u8> {
     (!c[0] && c[9] && c[10]).then(|| (1..9).rev().fold(0, |a, i| a << 1 | c[i] as u8))
@@ -195,6 +242,9 @@ pub struct Rx {
     r: (Fsk, Grab, Grab),
     /// F2 and RADIAN.
     f: (Fsk, Grab, Grab),
+    /// N channel g. shortcut: its clock is not followed inside a frame; a meter 100 ppm off drifts
+    /// 0.12 symbol over the longest frame; follow it from the decisions if long frames fail.
+    g: (Fsk, Grab, Levels4),
     keys: Keys,
 }
 
@@ -216,6 +266,7 @@ impl Rx {
                 Grab::new(F_SYNC, 24),
                 Grab::new(RADIAN_SYNC, 36),
             ),
+            g: (Fsk::new(rate, 0.0, G_BAUD, G_DEV).hold_clock_in_frames(), Grab::new(F_SYNC, 24), Levels4::default()),
             keys: Keys::new(),
         }
     }
@@ -258,6 +309,18 @@ impl RxChannel for Rx {
                 events.push(radian(&f));
             }
             fg.busy() || rg.busy()
+        });
+        let (fsk, grab, lv) = &mut self.g;
+        fsk.process_soft(iq, |v| {
+            let pair = lv.symbol(v, grab.busy());
+            for &b in &pair[..1 + (lv.k > 8) as usize] {
+                if let Some(f) = grab.push(b, need_f) {
+                    let mut e = frame_f(&f, "N", keys);
+                    e["channel"] = json!("g");
+                    events.push(e);
+                }
+            }
+            grab.busy()
         });
         out.events
             .extend(events.into_iter().map(|payload| PluginEvent {
@@ -603,6 +666,24 @@ pub mod synth {
             .collect()
     }
 
+    /// Frequency track (Hz) at `rate` of `f_chips` sent on N channel g: preamble, F6 and the
+    /// format byte on the outer frequencies, then the bytes two bits per 4-GFSK symbol.
+    pub fn g_freq(chips: &[bool], rate: f64) -> Vec<f32> {
+        let (head, body) = chips.split_at(32 + 16);
+        let levels: Vec<f64> = head
+            .iter()
+            .map(|&b| if b { 1.0 } else { -1.0 })
+            .chain(body[..body.len() - 4].as_chunks::<2>().0.iter().map(|p| match p {
+                [true, true] => 1.0,
+                [true, false] => 1.0 / 3.0,
+                [false, false] => -1.0 / 3.0,
+                [false, true] => -1.0,
+            }))
+            .chain([-1.0, 1.0, -1.0, 1.0])
+            .collect();
+        phy::fsk_levels(&levels, G_BAUD, rate, G_DEV, Some(0.5))
+    }
+
     /// RADIAN chips: preamble, 4 low and 32 high chips, `frame` (length byte to CRC) in UART 8N2.
     pub fn radian_chips(frame: &[u8]) -> Vec<bool> {
         preamble(20)
@@ -940,6 +1021,32 @@ mod tests {
         bad[20] ^= 4;
         let s: Vec<bool> = radian_chips(&bad)[40 + 36..].to_vec();
         assert_eq!(radian(&s[..need_radian(&s)])["crc_ok"], false);
+    }
+
+    /// N channel g (4-GFSK) in both frame formats, with noise and offset; a flipped bit fails its CRC.
+    #[test]
+    fn round_trip_n_channel_g() {
+        let rate = 409.6e3;
+        let d = frame("ELS", 87654321, 0x33, 0x03, 0, &RECORDS);
+        let run = |chips: &[bool], off: f64| {
+            let mut x = noisy(&iq(&g_freq(chips, rate), rate, off), 4000, 0.2, 3);
+            let mut ch = Rx::new(rate);
+            let mut out = ChannelOutput::default();
+            for c in x.chunks_mut(3000) {
+                ch.process(c, &mut out);
+            }
+            out.events.into_iter().map(|e| e.payload).collect::<Vec<_>>()
+        };
+        for (fb, off) in [(false, 1.5e3), (true, -2e3)] {
+            let ev = run(&f_chips(&d, fb), off);
+            assert_eq!(ev.len(), 1, "{ev:?}");
+            assert_eq!((ev[0]["protocol"].as_str(), ev[0]["channel"].as_str()), (Some("wM-Bus N"), Some("g")));
+            assert_eq!((ev[0]["id"].as_str(), ev[0]["records"].as_array().map(Vec::len)), (Some("ELS 87654321"), Some(4)));
+        }
+        let mut c = f_chips(&d, false);
+        c[100] ^= true;
+        let ev = run(&c, 0.0);
+        assert_eq!(ev.iter().map(|p| (p["channel"].as_str(), p["crc_ok"].as_bool())).collect::<Vec<_>>(), [(Some("g"), Some(false))]);
     }
 
     /// Keys: strict hex, never echoed, masked in settings(), kept when given back masked.

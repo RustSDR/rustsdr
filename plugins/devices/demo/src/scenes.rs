@@ -1574,9 +1574,9 @@ fn ism_devices(v: &mut Vec<Emitter>) {
 /// A Z-Wave network on 868.40 MHz (a switch and its energy meter reporting at 40 kbit/s, a sensor's
 /// temperature, and its battery report at 9.6 kbit/s on 868.42 MHz, an S0-secured lock command), a newer node at 100 kbit/s on 869.85 MHz, and two meters on
 /// 868.95 MHz (a water meter in T1, an encrypted heat meter in C1), every 10 / 12 s; a gas meter
-/// in wM-Bus mode N on 169.40625 MHz, a Wi-SUN meter on 866.3 MHz, a MAX! radiator thermostat and
+/// in wM-Bus mode N on 169.40625 MHz and a water meter on its 4-GFSK channel g (169.4375 MHz), a Wi-SUN meter on 866.3 MHz, a MAX! radiator thermostat and
 /// a Homematic weather sensor on 868.3 MHz, and a Badger ORION Endpoint water meter on 904.56 MHz.
-fn smart_home() -> [Emitter; 7] {
+fn smart_home() -> [Emitter; 8] {
     let rate = 400e3;
     [
         emitter(868.4e6, 60e3, 0.1, move || {
@@ -1627,6 +1627,11 @@ fn smart_home() -> [Emitter; 7] {
             let gas = wmbus::synth::frame("DEM", 16_180_339, 0x30, 0x03, 0, &[0x0C, 0x13, 0x67, 0x45, 0x23, 0x01]);
             let f = phy::fsk(&wmbus::synth::f_chips(&gas, false), 4.8e3, rate, 2.4e3, Some(0.5));
             (15.0, vec![(4.0, Track::fm(rate, f))])
+        }),
+        emitter(169.4375e6, 12e3, 0.1, move || {
+            // A water meter in mode N on channel g (19.2 kbit/s 4-GFSK): volume 1234.567 m³.
+            let water = wmbus::synth::frame("DEM", 14_142_135, 0x30, 0x07, 0, &[0x0C, 0x13, 0x67, 0x45, 0x23, 0x01]);
+            (15.0, vec![(10.0, Track::fm(rate, wmbus::synth::g_freq(&wmbus::synth::f_chips(&water, false), rate)))])
         }),
         emitter(866.3e6, 150e3, 0.1, || {
             // A Wi-SUN meter's PAN advertisement and an encrypted data frame to its parent, at 100 kbit/s.

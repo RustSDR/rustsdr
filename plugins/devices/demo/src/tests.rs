@@ -778,6 +778,9 @@ fn smart_home_packets() {
     // The gas meter in mode N on 169.40625 MHz.
     let ev = decode(sdr_ch_packets::register, "wmbus", Value::Null, rate, &tuned(169.40625e6, rate, 0.0, 6.0));
     assert!(of_kind(&ev, "wmbus").iter().any(|p| p["protocol"] == "wM-Bus N" && p["id"] == "DEM 16180339" && p["summary"] == "Gas meter · Volume 1234.567 m³"), "{ev:?}");
+    // The water meter on channel g (169.4375 MHz, 4-GFSK).
+    let ev = decode(sdr_ch_packets::register, "wmbus", Value::Null, rate, &tuned(169.4375e6, rate, 0.0, 15.0));
+    assert!(of_kind(&ev, "wmbus").iter().any(|p| p["channel"] == "g" && p["id"] == "DEM 14142135" && p["summary"] == "Water meter · Volume 1234.567 m³"), "{ev:?}");
 }
 
 /// The Wi-SUN meter on 866.3 MHz: its PAN advertisement and an encrypted data frame.
