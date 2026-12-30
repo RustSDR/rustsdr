@@ -26,6 +26,9 @@ What changed for users, newest first. The git history has the detail.
   `rustsdr/tracker`. A small page at `GET /api/track` draws the path and the battery over time.
 
 ### Transmit
+- Packet error rate test, sending side: *Send test packets…* fills the Transmit tab with N APRS or
+  POCSAG packets (`repeat:N,GAP_S,SIGNAL`), sent only through the gate after a click on Send; the
+  count starts when it goes on air.
 - Flowgraph transmit blocks: Transmit signal, AM and FM modulators and Radio sink. A graph never
   transmits from a receiver; *Send graph…* opens it in the Transmit tab as `flow:`, which sends it
   only through the same gate, after Enable transmit and a click on Send.
@@ -328,6 +331,12 @@ What changed for users, newest first. The git history has the detail.
 - Digital FPV from a ground station: MAVLink telemetry over UDP into the drone list and map, RTP
   H.264 video saved as a file.
 - Connections tab: every network server and client the app has open, with its state and address.
+- IoT devices: switch your own MQTT devices (Tasmota, Shelly, Zigbee2MQTT, Home Assistant) and
+  watch sensors through your broker; a command goes out only on a click.
+- Pager rules on the watch list: match messages by capcode list or range and/or text, and send each
+  rule's matches to a notice, speech, its own MQTT topic or a push.
+- LimeRFE front end (receive side): pick the RX channel, attenuation and notch over USB serial,
+  follow the radio's frequency, read power and SWR. Its transmit path is never switched on.
 - `sdr-app --instance NAME` runs a second instance with its own settings folder and its name in the
   window title (another radio, another JS8 or rig setup).
 - Screen (TEMPEST) mode picker now shows the chosen visible resolution beside the total it expands
