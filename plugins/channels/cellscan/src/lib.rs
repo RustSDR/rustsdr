@@ -98,12 +98,16 @@ fn report(tech: &str, stats: &Stats, tol: f64, freq_hz: f64, power_db: f64) -> O
     Some((cell, cal))
 }
 
-/// EARFCN, band, RSRP and the MIB fields of an LTE `cell`.
+/// EARFCN, band, RSRP and the MIB fields of an LTE `cell`; `no_mib` when only its PSS and SSS
+/// were read (a weak cell, or its PBCH lost under a neighbour's).
 fn lte_fields(cell: &mut Value, freq_hz: f64, mib: Option<&lte::Mib>, rsrp_db: Option<f64>) {
     let earfcn = lte::hz_earfcn(freq_hz);
     cell["earfcn"] = json!(earfcn);
     cell["band"] = json!(earfcn.and_then(lte::earfcn_hz).map(|e| e.0));
     cell["rsrp_db"] = json!(rsrp_db.map(|r| (r * 10.0).round() / 10.0));
+    if mib.is_none() {
+        cell["no_mib"] = true.into();
+    }
     if let Some(m) = mib {
         cell["n_rb"] = m.n_rb.into();
         cell["bandwidth_mhz"] = json!([1.4, 3.0, 5.0, 10.0, 15.0, 20.0][[6, 15, 25, 50, 75, 100].iter().position(|&n| n == m.n_rb).unwrap_or(0)]);
@@ -255,8 +259,8 @@ impl Look {
 pub fn detect(tech: &str, iq: &[Complex32], rate: f64, freq_hz: f64) -> Option<Value> {
     if tech == "lte" {
         let (f, sib1) = lte_capture(&lte::LteRx::default(), iq, rate)?;
-        let ppm = (freq_hz > 0.0).then(|| f.coarse_hz / freq_hz * 1e6);
-        let mut cell = json!({"tech": "lte", "freq_hz": freq_hz, "pci": f.pci, "offset_hz": f.coarse_hz, "ppm": ppm});
+        let ppm = (freq_hz > 0.0).then(|| f.exact_hz / freq_hz * 1e6);
+        let mut cell = json!({"tech": "lte", "freq_hz": freq_hz, "pci": f.pci, "offset_hz": f.exact_hz, "ppm": ppm});
         lte_fields(&mut cell, freq_hz, f.pbch.and_then(|p| p.mib).as_ref(), f.pbch.map(|p| p.rsrp_db));
         if let Some(s) = &sib1 {
             sib1_fields(&mut cell, s);
@@ -338,7 +342,6 @@ struct LteState {
     rx: lte::LteRx,
     buf: Vec<Complex32>,
     skip: usize,
-    coarse: Stats,
     exact: Stats,
     pci: Option<u16>,
     /// Searches that found this PCI (the stats keep only the last 400).
@@ -512,18 +515,17 @@ impl RxChannel for Channel {
                         // Subframe 0 starts 6.5 symbols before its PSS window.
                         l.frame_at = Some((l.pos - lte::BLOCK as u64 + f.sf0 as u64) as f64 + f.sf0_frac - (lte::NFFT * 13 / 2) as f64);
                         if l.pci != Some(f.pci) {
-                            (l.pci, l.coarse, l.exact, l.found, l.mib, l.sib1) = (Some(f.pci), Stats::default(), Stats::default(), 0, None, None);
+                            (l.pci, l.exact, l.found, l.mib, l.sib1) = (Some(f.pci), Stats::default(), 0, None, None);
                         }
                         if let Some(p) = f.pbch {
                             l.rsrp_db = Some(p.rsrp_db);
                             l.mib = p.mib.or(l.mib);
                         }
                         l.found += 1;
-                        l.coarse.push(f.coarse_hz);
                         l.exact.push(f.exact_hz);
                         let power = db(l.buf.iter().map(|s| s.norm_sqr() as f64).sum::<f64>() / l.buf.len() as f64);
                         if l.found.is_multiple_of(LTE_REPORT)
-                            && let Some((mut cell, cal)) = report("lte", &Stats(lte::resolve(&l.coarse.0, &l.exact.0)), 50.0, freq, power)
+                            && let Some((mut cell, cal)) = report("lte", &Stats(lte::resolve(&l.exact.0)), 50.0, freq, power)
                         {
                             cell["pci"] = f.pci.into();
                             cell["rx_time_us"] = json!(l.frame_at.map(|a| (a / lte::RATE * 1e6).rem_euclid(10_000.0)));
@@ -680,6 +682,27 @@ mod tests {
             let first = *first.get_or_insert(late);
             assert!(((late - first + 5_000.0).rem_euclid(10_000.0) - 5_000.0).abs() < 0.5, "PCI {pci}: {late} µs late, the first {first}");
         }
+    }
+
+    /// A cell whose PBCH cannot be read (overwritten every frame with what subframe 5 carries in
+    /// the same place; in this receiver the PBCH outlasts the PSS and SSS in plain noise) is still
+    /// reported from its PSS and SSS, with RSRP and offset, marked as having no MIB.
+    #[test]
+    fn lte_cell_without_a_mib() {
+        let (freq, off) = (1842.5e6, 2_500.0);
+        let mut iq = synth::lte(152, 52, off, 3.0, 5);
+        for f in (0..iq.len() - 19_200).step_by(19_200) {
+            for i in f + 960..f + 1509 {
+                iq[i] = iq[i + 9_600];
+            }
+        }
+        let ev = run(CellScan { kind: "lte" }, freq, lte::RATE, &iq);
+        let cell = &ev.iter().rev().find(|e| e.kind == "cell").expect("a cell").payload;
+        assert_eq!((cell["pci"].as_u64(), cell["no_mib"].as_bool()), (Some(152), Some(true)), "{cell}");
+        assert!(cell["n_rb"].is_null() && cell["rsrp_db"].as_f64().is_some_and(|r| r > -60.0), "{cell}");
+        assert!((cell["offset_hz"].as_f64().unwrap() - off).abs() < 30.0, "{cell}");
+        let one = detect("lte", &iq[..(0.035 * lte::RATE) as usize], lte::RATE, freq).expect("one look");
+        assert_eq!((one["pci"].as_u64(), one["no_mib"].as_bool()), (Some(152), Some(true)), "{one}");
     }
 
     #[test]

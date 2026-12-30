@@ -34,7 +34,7 @@ Each `cell` event also carries `rx_time_us`: when the cell's frames start by the
 
 **4G, 3G and 5G cells:** *Scan cells* on the GSM cell info page sweeps the common European bands (LTE B1, B3, B7, B8, B20, B28; UMTS B1, B8; 5G n1, n3, n7, n8, n20, n28, n78) and lists every cell it can synchronise to:
 
-- **LTE:** the cell number (PCI), the reference signal level (RSRP) and, from the Master Information Block, the bandwidth, the number of transmit antennas and the frame number. When the radio's sample rate covers the whole cell, also System Information Block 1: the network (MCC-MNC, every one if the cell is shared), the tracking area code, the cell identity (eNodeB and cell number), the band and whether the cell is barred.
+- **LTE:** the cell number (PCI), the reference signal level (RSRP) and, from the Master Information Block, the bandwidth, the number of transmit antennas and the frame number. When the radio's sample rate covers the whole cell, also System Information Block 1: the network (MCC-MNC, every one if the cell is shared), the tracking area code, the cell identity (eNodeB and cell number), the band and whether the cell is barred. A cell too weak (or too overlapped) for its Master Information Block is still listed from its sync signals alone, with its PCI, RSRP and frequency offset, marked *no MIB*.
 - **UMTS:** the primary scrambling code, the pilot level (RSCP) and its share of the channel (Ec/No).
 - **5G NR:** the cell number (PCI), the sync block level (SS-RSRP) and, from the Master Information Block, the frame number, whether the cell is barred, the block index and where its SIB1 is scheduled (CORESET 0 and search space 0).
 

@@ -30,6 +30,7 @@ pub(crate) fn line(p: &Value) -> String {
         Some("lte") => {
             let mib = match p["bandwidth_mhz"].as_f64() {
                 Some(bw) => format!(" · {bw} MHz, {} port{}", p["ports"], if p["ports"] == 1 { "" } else { "s" }),
+                None if p["no_mib"] == true => " · no MIB".into(),
                 None => String::new(),
             };
             let sib1 = match (p["mcc"].as_str(), p["mnc"].as_str(), p["cid"].as_u64()) {
@@ -225,11 +226,9 @@ pub(super) fn scan_plan(rate: f64) -> scan::Plan {
             _ if ch.bw > 5e6 => "nr30",
             _ => "nr15",
         };
+        // An LTE cell without a MIB (PSS and SSS only) is kept, marked "no MIB": the PSS search
+        // reaches ±45 kHz, so a carrier does not show again on the raster point 100 kHz beside it.
         let mut cell = sdr_ch_cellscan::detect(tech, iq, rate, ch.fc)?;
-        // shortcut: an LTE hit counts only with a CRC-checked MIB, which also proves this raster point is the carrier centre (a PSS can correlate a few points off); weak cells without a MIB are dropped, list them by PSS/SSS alone if that matters.
-        if tech == "lte" && cell["n_rb"].is_null() {
-            return None;
-        }
         if tech.starts_with("nr") {
             cell["band"] = ch.label.split(' ').nth(1).into();
         }
@@ -250,6 +249,8 @@ mod tests {
         assert_eq!(line(&lte), "LTE B20 · 806.0 MHz · PCI 77 · 10 MHz, 2 ports · RSRP -71.2 dB");
         let sib1 = json!({"tech": "lte", "band": "B20", "freq_hz": 806e6, "pci": 77, "rsrp_db": -71.24, "mcc": "238", "mnc": "02", "tac": 3841, "cid": 0x123_4567});
         assert_eq!(line(&sib1), "LTE B20 · 806.0 MHz · PCI 77 · RSRP -71.2 dB · 238-02 · TAC 3841 · eNB 74565, cell 103");
+        let weak = json!({"tech": "lte", "band": "B3", "freq_hz": 1842.5e6, "pci": 152, "rsrp_db": -90.04, "no_mib": true});
+        assert_eq!(line(&weak), "LTE B3 · 1842.5 MHz · PCI 152 · no MIB · RSRP -90.0 dB");
         let umts = json!({"tech": "umts", "band": "B1", "freq_hz": 2140e6, "psc": 200, "rscp_db": -80.0, "ec_no_db": -9.5});
         assert_eq!(line(&umts), "UMTS B1 · 2140.0 MHz · PSC 200 · RSCP -80.0 dB · Ec/No -9.5 dB");
         assert!(line(&json!({"tech": "nr", "band": "n78", "freq_hz": 3499.68e6, "pci": 333, "scs_khz": 30.0})).starts_with("5G NR n78 · 3499.68 MHz · PCI 333 · 30.0 kHz"));

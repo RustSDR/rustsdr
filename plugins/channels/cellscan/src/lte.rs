@@ -79,7 +79,8 @@ pub struct Found {
     pub pci: u16,
     /// Offset from the PSS alone: unambiguous but noisy (~100 Hz at 10 dB SNR).
     pub coarse_hz: f64,
-    /// Precise offset, up to a multiple of [`AMBIGUITY_HZ`].
+    /// Precise offset; its multiple of [`AMBIGUITY_HZ`] picked by the reference signals (wrong
+    /// only now and then in weak blocks, which [`resolve`] outvotes).
     pub exact_hz: f64,
     /// Reference signals and MIB of the subframe 0 in the block.
     pub pbch: Option<Pbch>,
@@ -89,24 +90,13 @@ pub struct Found {
     pub sf0_frac: f64,
 }
 
-/// Exact estimates placed on the multiple of 200 Hz the coarse ones point to; averaging the
-/// coarse ones over many blocks first is what makes the choice reliable at low SNR.
-// shortcut: below ~10 dB SNR a few blocks can pick the wrong 200 Hz multiple; track the cell-specific reference signals (0.5 ms spacing) if weak cells matter.
-pub fn resolve(coarse: &[f64], exact: &[f64]) -> Vec<f64> {
-    let median = |v: &mut Vec<f64>| {
-        v.sort_by(f64::total_cmp);
-        v[v.len() / 2]
-    };
-    let near = |m: f64| exact.iter().map(|&v| v + AMBIGUITY_HZ * ((m - v) / AMBIGUITY_HZ).round()).collect::<Vec<f64>>();
-    if exact.is_empty() {
-        return Vec::new();
-    }
-    let mut c = coarse.to_vec();
-    let m = median(&mut c);
-    let c: Vec<f64> = c.into_iter().filter(|v| (v - m).abs() < 3_000.0).collect();
-    let mean = c.iter().sum::<f64>() / c.len() as f64;
-    // Re-centre on the median of the first pass so values near ±100 Hz do not split.
-    near(median(&mut near(mean)))
+/// Exact estimates of many blocks, each moved by a multiple of 200 Hz onto their median: the odd
+/// block whose reference signals picked the wrong multiple joins the others.
+pub fn resolve(exact: &[f64]) -> Vec<f64> {
+    let mut v = exact.to_vec();
+    v.sort_by(f64::total_cmp);
+    let Some(&m) = v.get(v.len() / 2) else { return Vec::new() };
+    exact.iter().map(|&v| v + AMBIGUITY_HZ * ((m - v) / AMBIGUITY_HZ).round()).collect()
 }
 
 /// Correlation length: a 5 ms search window plus one PSS.
@@ -219,6 +209,25 @@ impl LteRx {
         let pci = 3 * nid1 + r as u16;
         // The SSS before this PSS tells which half frame it is; subframe 0 is this one or the next.
         let sf0 = if sf5 { t + HALF } else { t };
+        // Port 0's reference signals in symbols 0 and 4 of both slots of subframes 0 and 5 (never
+        // MBSFN), each pair 0.5 ms apart: what is left after `exact_hz`, unambiguous to ±1 kHz, so
+        // this block alone picks the multiple of 200 Hz the coarse estimate can miss when weak.
+        let crs_h = |at: isize, ns: usize, l: usize| -> Option<Vec<Complex32>> {
+            let mut y = shift(usize::try_from(at).ok().filter(|&a| a + NFFT <= x.len())?, NFFT, exact_hz);
+            self.fft128.process(&mut y);
+            Some(crs(pci, 0, ns, l).into_iter().map(|(k, v)| y[bin72(k)] * v.conj()).collect())
+        };
+        let mut turn = Complex32::default();
+        for (sf, ns) in [(-1isize, 10usize), (0, 0), (1, 10)] {
+            let slot0 = sf0 as isize - 832 + sf * HALF as isize;
+            for (l, w) in [(0usize, 10isize), (4, 558)] {
+                if let (Some(a), Some(b)) = (crs_h(slot0 + w, ns, l), crs_h(slot0 + w + 960, ns + 1, l)) {
+                    turn += a.iter().zip(&b).map(|(u, v)| u.conj() * v).sum::<Complex32>();
+                }
+            }
+        }
+        let residual = turn.arg() as f64 / (TAU * 960.0 / RATE);
+        let exact_hz = exact_hz + AMBIGUITY_HZ * (residual / AMBIGUITY_HZ).round();
         let p2 = |u: usize| dot(u, exact_hz, 0..NFFT).norm_sqr() as f64;
         let (a, b, c) = (p2(t - 1), p2(t), p2(t + 1));
         let sf0_frac = if a - 2.0 * b + c < 0.0 { (0.5 * (a - c) / (a - 2.0 * b + c)).clamp(-0.5, 0.5) } else { 0.0 };
@@ -1174,10 +1183,23 @@ mod tests {
     }
 
     #[test]
-    fn exact_offsets_follow_the_averaged_coarse_ones() {
-        let coarse = [900.0, 1300.0, 1150.0, 1010.0, 9000.0];
-        let got = resolve(&coarse, &[1090.0 - 400.0, 1095.0 + 200.0, 1085.0]);
-        assert_eq!(got, [1090.0, 1095.0, 1085.0]);
+    fn exact_offsets_are_right_in_weak_blocks() {
+        // Each weak block lands on the right multiple of 200 Hz by itself (the reference signals
+        // pick it); one that did not is moved back by `resolve`.
+        let rx = LteRx::default();
+        let (mut found, mut wrong, mut coarse_off) = (0, 0, 0);
+        for (pci, off) in [(5u16, 1_234.0), (300, -7_960.0), (77, 15_090.0), (431, 20_500.0)] {
+            let x = crate::synth::lte(pci, 4, off, 0.0, pci as u64);
+            for start in [500, 6_000, 12_000, 18_000] {
+                let Some(f) = rx.search(&x[start..start + BLOCK]) else { continue };
+                found += 1;
+                wrong += usize::from((f.exact_hz - off).abs() > 30.0);
+                // The coarse estimate alone would have picked the wrong multiple here.
+                coarse_off += usize::from((f.coarse_hz - off).abs() > AMBIGUITY_HZ / 2.0);
+            }
+        }
+        assert!(found >= 12 && wrong == 0 && coarse_off > 0, "{found} found, {wrong} wrong, {coarse_off} coarse off");
+        assert_eq!(resolve(&[1090.0, 1095.0 + 200.0, 1085.0, 1080.0 - 400.0]), [1090.0, 1095.0, 1085.0, 1080.0]);
     }
 
     #[test]

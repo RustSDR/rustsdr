@@ -146,6 +146,9 @@ What changed for users, newest first. The git history has the detail.
   issued and the sending station, plus the end of message; the three copies of a burst show once.
 
 ### Decoders improved
+- LTE cells too weak for their Master Information Block are listed too, from their sync signals
+  alone (PCI, RSRP, frequency offset), marked "no MIB"; each look picks the right 200 Hz step of
+  the offset from the reference signals, so a weak cell's offset is no longer a few hundred hertz off.
 - BeiDou B1I: the satellite navigation card also receives BeiDou on 1561.098 MHz (the MEO and IGSO
   satellites' D1 message, their orbits and a BeiDou-only fix, the clock shown in GPS time), with a
   band button and three demo satellites; the geostationary satellites' D2 message is not decoded.
