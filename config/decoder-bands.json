@@ -154,6 +154,21 @@
   ]
  },
  {
+  "decoder": "zigbee_subghz",
+  "bands": [
+   {
+    "label": "868.30 MHz · channel 0",
+    "hz": 868300000,
+    "about": "Europe, 20 kbit/s"
+   },
+   {
+    "label": "906 MHz · channel 1",
+    "hz": 906000000,
+    "about": "North America, 40 kbit/s; channels 2–10 every 2 MHz up to 924 MHz"
+   }
+  ]
+ },
+ {
   "decoder": "wisun",
   "bands": [
    {

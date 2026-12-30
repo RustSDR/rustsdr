@@ -133,18 +133,7 @@ impl RxChannel for Rx {
         // shortcut: the slicer threshold is not frozen during a frame; MSK frequency chips are balanced enough.
         for c in chips {
             let Some(f) = self.push(c) else { continue };
-            let n = f.len();
-            let payload = if fcs(&f[..n - 2]) == u16::from_le_bytes([f[n - 2], f[n - 1]]) {
-                match decode_with(&f[..n - 2], &mut self.labels, &mut self.thread) {
-                    Some(mut p) => {
-                        p["frame_hex"] = crate::hex(&masked(&f[..n - 2])).into(); // for the bit view
-                        p
-                    }
-                    None => continue, // acknowledgements and frames without a source address
-                }
-            } else {
-                crc_failed("802.15.4")
-            };
+            let Some(payload) = psdu(&f, &mut self.labels, &mut self.thread) else { continue };
             out.events.push(PluginEvent {
                 source: 0,
                 kind: "zigbee".into(),
@@ -171,6 +160,17 @@ impl RxChannel for Rx {
         }
         Ok(())
     }
+}
+
+/// A PSDU with its FCS → its event; `None` for acknowledgements and frames without a source address.
+pub fn psdu(f: &[u8], labels: &mut Labels, th: &mut Thread) -> Option<Value> {
+    let n = f.len();
+    if fcs(&f[..n - 2]) != u16::from_le_bytes([f[n - 2], f[n - 1]]) {
+        return Some(crc_failed("802.15.4"));
+    }
+    let mut p = decode_with(&f[..n - 2], labels, th)?;
+    p["frame_hex"] = crate::hex(&masked(&f[..n - 2])).into(); // for the bit view
+    Some(p)
 }
 
 fn u16le(b: &[u8], at: usize) -> Option<u16> {

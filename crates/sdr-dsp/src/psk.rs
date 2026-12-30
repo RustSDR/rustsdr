@@ -50,7 +50,12 @@ impl Psk {
     /// BPSK with an RRC roll-off of 0.35. The frequency pulls in from up to about a fifth of the
     /// symbol rate. Each symbol is pushed as (I, Q).
     pub fn bpsk(sample_rate: f64, symbol_rate: f64) -> Self {
-        Self { bpsk: true, aid: 0.02, ..Self::with_rolloff(sample_rate, symbol_rate, false, 0.35) }
+        Self::bpsk_rolloff(sample_rate, symbol_rate, 0.35)
+    }
+
+    /// BPSK with another RRC roll-off (IEEE 802.15.4's sub-GHz BPSK sends raised-cosine pulses, roll-off 1).
+    pub fn bpsk_rolloff(sample_rate: f64, symbol_rate: f64, rolloff: f32) -> Self {
+        Self { bpsk: true, aid: 0.02, ..Self::with_rolloff(sample_rate, symbol_rate, false, rolloff) }
     }
 
     fn with_rolloff(sample_rate: f64, symbol_rate: f64, oqpsk: bool, rolloff: f32) -> Self {

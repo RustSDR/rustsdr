@@ -1693,6 +1693,7 @@ impl App {
                         | "badger_orion"
                         | "homeauto"
                         | "wisun"
+                        | "zigbee_subghz"
                         | "dect_base"
                         | "dect_occupancy"
                         | "dab_ensemble"

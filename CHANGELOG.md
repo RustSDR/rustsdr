@@ -121,6 +121,8 @@ What changed for users, newest first. The git history has the detail.
   you know to lower the gain.
 
 ### New decoders
+- Zigbee on 868 and 915 MHz: the IEEE 802.15.4 BPSK radio (868.3 MHz at 20 kbit/s, 906–924 MHz at
+  40 kbit/s) read by the same MAC and Zigbee decoder as 2.4 GHz, with a demo switch on 906 MHz.
 - Flex decoder for ISM devices: add your own 433/868 MHz OOK/FSK device by describing it in an
   rtl_433-style spec, and load whole `conf/*.conf` files of them from a setting; matching bursts
   report their named fields like any built-in decoder. No conf files are bundled.

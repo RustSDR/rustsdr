@@ -11,6 +11,8 @@
 //! - `badger_orion`: Badger Meter ORION Endpoint GIF2020 water meters (902–928 MHz, 200 kbit/s FSK).
 //! - `homeauto`: 868 MHz home automation: eQ-3 MAX!, Homematic BidCoS and KNX RF on 868.3 MHz, ELV
 //!   PCA 301 energy plugs on 868.95 MHz, tado° V3+ on 868.32 MHz (readings with the owner's network key).
+//! - `zigbee_subghz`: IEEE 802.15.4 BPSK on 868.3 MHz (20 kbit/s) and 906–924 MHz (40 kbit/s)
+//!   into the 802.15.4 MAC decoder of `zigbee`.
 //! - `wisun`: IEEE 802.15.4g SUN-FSK (Wi-SUN smart meters and street lights, 863–870 MHz, 50/100/150
 //!   kbit/s) into the 802.15.4 MAC decoder of `zigbee`.
 //! - `remote_id`: drone Remote ID (ASTM F3411) in BLE adverts; the `ble_adv` receiver reporting
@@ -49,6 +51,7 @@ pub mod wmbus;
 pub mod thread;
 pub mod wisun;
 pub mod zigbee;
+pub mod zigbee_subghz;
 pub mod zwave;
 pub mod zwave_cc;
 pub mod zwave_sec;
@@ -70,6 +73,7 @@ pub fn register(reg: &mut Registry) {
         Proto::Orion,
         Proto::HomeAuto,
         Proto::WiSun,
+        Proto::ZigbeeSubGhz,
     ] {
         reg.add_rx_channel(Plugin(p));
     }
@@ -88,6 +92,7 @@ enum Proto {
     Orion,
     HomeAuto,
     WiSun,
+    ZigbeeSubGhz,
 }
 
 struct Plugin(Proto);
@@ -141,6 +146,11 @@ impl RxChannelPlugin for Plugin {
                 "wisun",
                 "Wi-SUN / IEEE 802.15.4g SUN-FSK (863–870 MHz)",
                 wisun::MIN_RATE,
+            ),
+            Proto::ZigbeeSubGhz => (
+                "zigbee_subghz",
+                "Zigbee / IEEE 802.15.4 BPSK (868.3 MHz, 906–924 MHz)",
+                zigbee_subghz::MIN_RATE,
             ),
         };
         ChannelDescriptor {
@@ -196,6 +206,7 @@ impl RxChannelPlugin for Plugin {
                 Box::new(rx)
             }
             Proto::WiSun => Box::new(wisun::Rx::new(rate)),
+            Proto::ZigbeeSubGhz => Box::new(zigbee_subghz::Rx::new(rate)),
         })
     }
 }
@@ -253,7 +264,7 @@ mod tests {
     fn conformance() {
         let mut reg = Registry::default();
         register(&mut reg);
-        assert_eq!(reg.rx_channels().len(), 11);
+        assert_eq!(reg.rx_channels().len(), 12);
         for p in reg.rx_channels() {
             sdr_plugin_api::test_rx_channel(p.as_ref());
         }

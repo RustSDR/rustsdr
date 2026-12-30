@@ -90,6 +90,7 @@ const DOCS: &[(&str, &str)] = &[
     ("wspr", include_str!("../../../../docs/decoders/wspr.md")),
     ("wxsat", include_str!("../../../../docs/decoders/wxsat.md")),
     ("zigbee", include_str!("../../../../docs/decoders/zigbee.md")),
+    ("zigbee_subghz", include_str!("../../../../docs/decoders/zigbee_subghz.md")),
     ("zwave", include_str!("../../../../docs/decoders/zwave.md")),
 ];
 
@@ -181,7 +182,7 @@ impl Card {
             "aprs" | "ft8" | "wspr" | "js8" | "rtty" | "psk" | "skimmer" | "cw" | "sstv" => "Amateur radio",
             "digital" | "tetra" | "dect" | "freedv" => "Digital voice",
             "dab" | "dvbt" | "datv" | "drm" | "atv" | "timesig" => "Broadcast and TV",
-            "ism" | "zwave" | "wmbus" | "zigbee" | "ble_adv" | "nrf24" | "ant" | "badger_orion" | "homeauto" | "wisun" | "lora" => "Smart home, meters and mesh radio",
+            "ism" | "zwave" | "wmbus" | "zigbee" | "ble_adv" | "nrf24" | "ant" | "badger_orion" | "homeauto" | "wisun" | "zigbee_subghz" | "lora" => "Smart home, meters and mesh radio",
             "wxsat" | "cubesat" | "sonde" | "gnss" | "iridium" | "same" => "Weather and satellites",
             "pager" | "tones" => "Pagers and tones",
             "remote_id" | "droneid" => "Drones",

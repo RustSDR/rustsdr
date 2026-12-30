@@ -790,6 +790,18 @@ fn wisun_meter() {
     assert!(w.iter().any(|p| p["summary"] == "data › device #2 · encrypted" && p["rate"] == "100 kbit/s"), "{ev:?}");
 }
 
+/// The Zigbee switch on 906 MHz (40 kbit/s) and on 868.3 MHz (20 kbit/s), BPSK, through the
+/// 802.15.4 MAC decoder.
+#[test]
+fn zigbee_bpsk_switches() {
+    let rate = 2.4e6;
+    for (hz, kbits) in [(906e6, "40 kbit/s"), (868.3e6, "20 kbit/s")] {
+        let ev = decode(sdr_ch_packets::register, "zigbee_subghz", Value::Null, rate, &tuned(hz, rate, 0.0, 5.0));
+        let z = of_kind(&ev, "zigbee_subghz");
+        assert!(z.iter().any(|p| p["id"] == "PAN 1A62 · 0x4F21" && p["summary"] == "data › 0x0000 · NWK 0x4F21 › 0x0000 · On/Off" && p["rate"] == kbits), "{hz}: {ev:?}");
+    }
+}
+
 /// The MAX! thermostat and the Homematic weather sensor on 868.3 MHz, addresses as device numbers.
 #[test]
 fn home_automation_868() {

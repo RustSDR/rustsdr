@@ -1,6 +1,6 @@
 //! A signal for every band of every decoder card: the scene transmitters again on the other
 //! channels the cards offer (moved copies, built only once inside the span like the rest), and the
-//! kinds the scenes lack: AM amateur TV on 70 cm, BLE on channels 38/39, Zigbee, FT4, MF DSC, DWD
+//! kinds the scenes lack: AM amateur TV on 70 cm, BLE on channels 38/39, Zigbee (and its 868.3 MHz BPSK), FT4, MF DSC, DWD
 //! RTTY, a wM-Bus S1 meter, nRF24 links, an ANT+ heart-rate strap, MeshCore, FM SSTV (with tone calls on 145.500 MHz) and GLONASS.
 
 use super::*;
@@ -243,6 +243,7 @@ pub fn iq_all() -> Vec<IqEmitter> {
     v.extend([5.79e6, 6.005e6, 9.67e6, 15.11e6].map(|hz| IqEmitter { hz, ..drm_station() }));
     v.extend([1537.10e6, 1541.45e6].map(|hz| IqEmitter { hz, ..stdc_egc() }));
     v.push(glonass());
+    v.push(zigbee_868());
     v
 }
 

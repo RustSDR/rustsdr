@@ -2326,7 +2326,28 @@ pub struct IqEmitter {
 }
 
 pub fn iq_all() -> Vec<IqEmitter> {
-    vec![dab_ensemble(), drm_station(), gnss_l1(), stdc_egc(), aero_p_channel(), sgb_beacon(), qpsk31(), test_screen(), qo100_beacon()]
+    vec![dab_ensemble(), drm_station(), gnss_l1(), stdc_egc(), aero_p_channel(), sgb_beacon(), qpsk31(), test_screen(), qo100_beacon(), zigbee_915()]
+}
+
+/// A Zigbee switch on 906 MHz (IEEE 802.15.4 channel 1, BPSK at 600 kchip/s, 40 kbit/s): an
+/// On/Off command to the coordinator every 2 s.
+fn zigbee_915() -> IqEmitter {
+    IqEmitter { hz: 906e6, half_bw: 600e3, level: 0.05, build: || zigbee_bpsk(600e3), built: None, phase: 0 }
+}
+
+/// [`zigbee_915`]'s switch on 868.3 MHz (channel 0, 300 kchip/s, 20 kbit/s), at the even seconds,
+/// clear of the 868 MHz home-automation bursts.
+pub(super) fn zigbee_868() -> IqEmitter {
+    IqEmitter { hz: 868.3e6, half_bw: 300e3, level: 0.05, build: || zigbee_bpsk(300e3), built: None, phase: 0 }
+}
+
+fn zigbee_bpsk(chip_rate: f64) -> (f64, Vec<Complex32>) {
+    use sdr_ch_packets::{zigbee, zigbee_subghz::synth};
+    let rate = 2.4e6;
+    let f = zigbee::synth::zigbee_data(0x1A62, 0x4F21, 0x0000, false, 0x0006);
+    let mut iq = synth::bpsk(&synth::ppdu_bits(&f), chip_rate, rate, 0.0);
+    iq.resize((2.0 * rate) as usize, Complex32::default());
+    (rate, iq)
 }
 
 /// The QO-100 wideband transponder's DVB-S2 beacon (10491.5 MHz) as a 9750 MHz LNB hands it on,
