@@ -1,5 +1,25 @@
 [
  {
+  "id": "hydrogen_line",
+  "name": "Hydrogen line (radio astronomy)",
+  "group": "Utility",
+  "about": "Neutral hydrogen in the Milky Way at 1420.405751 MHz, Doppler-spread by about ±0.5 MHz; a passive band where nothing may transmit. Needs a dish or horn, an LNA and minutes of averaging (Radio astronomy tab).",
+  "ranges_hz": [[1400000000, 1427000000]],
+  "width_hz": [1000.0, 3000000.0],
+  "modulation": "noise",
+  "listen": {"mode": "Usb", "bandwidth_hz": 10000.0}
+ },
+ {
+  "id": "vlf_natural",
+  "name": "VLF natural radio (sferics, whistlers)",
+  "group": "Utility",
+  "about": "Lightning clicks (sferics), falling whistlers and dawn chorus below 30 kHz. Needs a radio or sound card that reaches VLF and an antenna away from mains wiring.",
+  "ranges_hz": [[0, 30000]],
+  "width_hz": [1000.0, 30000.0],
+  "modulation": "noise",
+  "listen": {"mode": "Usb", "bandwidth_hz": 11000.0}
+ },
+ {
   "id": "lw_am",
   "name": "Long-wave AM broadcast",
   "group": "Broadcast",

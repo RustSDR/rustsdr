@@ -5393,10 +5393,19 @@ fn radio_astronomy_tab() {
     run_for(&mut h, 100);
     h.get_by_label("■  Stop averaging").click();
     assert!(wait_until(&mut h, |h| h.query_by_label_contains("reference: ").is_some()), "reference not kept");
-    h.get_by_label("Measure: source off").scroll_to_me();
-    run_for(&mut h, 100);
-    h.get_by_label("Measure: source off").click();
-    assert!(wait_until(&mut h, |h| h.query_by_label("Measure: source off  ✔").is_some()), "noise measurement did not finish");
+    // The layout moves as spectrogram rows arrive, so a click can miss: try again.
+    let measured = |h: &Harness<'static, App>| h.query_by_label("Measure: source off  ✔").is_some();
+    for _ in 0..3 {
+        if let Some(b) = h.query_by_label("Measure: source off") {
+            b.scroll_to_me();
+            run_for(&mut h, 100);
+            h.get_by_label("Measure: source off").click();
+        }
+        if wait_until(&mut h, measured) {
+            break;
+        }
+    }
+    assert!(measured(&h), "noise measurement did not finish: {:?}", on_screen(&h));
     assert!(h.query_by_label("Waiting for the first rows…").is_none(), "no spectrogram rows");
     save(&mut h, "radio_astronomy");
 }
