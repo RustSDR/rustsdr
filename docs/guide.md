@@ -461,6 +461,13 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   A weather balloon's burst goes once per balloon to `<prefix>/sonde/burst` (not retained, no
   discovery: an event, not a device): `kind: "sonde_burst"`, `name`, `model`, `serial`, `alt_m`,
   `lat`, `lon` and the sonde's own `time_utc` where it sent them.
+- **🔌 Bench instruments (SCPI)** (☰ menu, desktop): talks to a signal generator, spectrum
+  analyser or power meter on the network over SCPI (LXI raw socket, TCP port 5025; type `host` or
+  `host:port`). Type a command and press Enter or *Send*: a command with `?` waits up to 3 s for its
+  reply, which shows in the log. Two helpers: *Signal generator to …* sends `FREQ` (the selected
+  receiver's frequency) and `POW` (the level set beside it), leaving the generator's RF output as it
+  is; *Read the spectrum analyser's marker* asks `CALC:MARK:X?` and `CALC:MARK:Y?`. Each click opens
+  a connection and closes it afterwards; nothing connects until you click.
 - **Stations:** the list of stations a decoder heard belongs to that decoder: starting another clears
   it, and it keeps the 2000 heard most recently.
 - **When something breaks:** a decoder that crashes is removed with an error, and the radio carries

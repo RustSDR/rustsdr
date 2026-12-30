@@ -4256,6 +4256,38 @@ fn disclaimer_asked_once() {
     let _ = std::fs::remove_file(&log);
 }
 
+/// Bench instruments: the panel opens from the menu as a tab, Send queries a (fake) SCPI
+/// instrument on a local TCP port and shows its reply.
+#[test]
+fn scpi_panel_queries_an_instrument() {
+    use egui_kittest::kittest::Queryable;
+    use std::io::{BufRead, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let mut w = s.try_clone().unwrap();
+            for line in std::io::BufReader::new(s).lines().map_while(Result::ok) {
+                if line == "*IDN?" {
+                    w.write_all(b"FAKE,ANALYSER,1,0.1\n").unwrap();
+                }
+            }
+        }
+    });
+    let mut h = harness(None);
+    run_for(&mut h, 200);
+    h.get_by_label("Menu").click();
+    run_for(&mut h, 200);
+    h.get_by_label_contains("Bench instruments (SCPI)").click();
+    run_for(&mut h, 300);
+    assert!(h.query_by_label("Read the spectrum analyser's marker").is_some(), "helpers missing");
+    h.state_mut().set_scpi_address(&addr);
+    run_for(&mut h, 100);
+    h.get_by_label("Send").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("< FAKE,ANALYSER,1,0.1").is_some()), "no reply shown");
+    save(&mut h, "scpi");
+}
+
 /// A tool borrows the radio and the listening receiver (GNSS retunes to 1575 MHz and sets NFM with
 /// a 2 MHz filter): when the last one stops, the radio is back where it was, so the next thing heard
 /// is the station you were on, not wideband noise.

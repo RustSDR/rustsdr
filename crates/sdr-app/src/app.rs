@@ -483,6 +483,8 @@ pub struct App {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) eibi: crate::ui::eibi::Eibi,
         pub(crate) space_weather: crate::ui::spaceweather::SpaceWeather,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) scpi: crate::ui::scpi::Scpi,
 }
 
 /// (label, what it is for, bandwidth presets in Hz, tuning step in Hz)
@@ -733,6 +735,8 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             eibi: Default::default(),
                         space_weather: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            scpi: Default::default(),
             ai_keys: if opts.audio {
                 crate::ui::analysis::load_keys()
             } else {
@@ -4903,6 +4907,8 @@ impl eframe::App for App {
         #[cfg(not(target_arch = "wasm32"))]
         self.sigid_frame();
         self.space_weather_window(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.scpi_window(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.licences_frame();
         self.pairing_window(&ctx);

@@ -203,6 +203,14 @@ impl App {
                     self.space_weather.show = true;
                     ui.close();
                 }
+                if ui
+                    .add(egui::Button::new("🔌  Bench instruments (SCPI)…").min_size(Vec2::new(250.0, 0.0)))
+                    .on_hover_text("Signal generators and spectrum analysers on the network (LXI, port 5025): type SCPI commands, set a generator to the receiver's frequency, read a marker")
+                    .clicked()
+                {
+                    self.scpi.show = true;
+                    ui.close();
+                }
             }
             ui.separator();
             if item(ui, "⚙  Settings…", &cmd(","))
