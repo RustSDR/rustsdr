@@ -120,7 +120,7 @@ impl App {
                     ui.label(g["label"].as_str().unwrap_or("broadcast"));
                     ui.label(format!("{} bytes", g["length"].as_u64().unwrap_or(0)));
                     ui.label(match (g["src"].as_str(), g["dst"].as_str()) {
-                        (Some(a), Some(b)) => format!("{a} → {b}"),
+                        (Some(a), Some(b)) => format!("{a} › {b}"),
                         _ => String::new(),
                     });
                     ui.end_row();
