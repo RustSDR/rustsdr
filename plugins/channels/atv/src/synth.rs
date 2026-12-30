@@ -1,5 +1,5 @@
 //! Transmitter side, for tests, the demo radio and later HackRF TX (nothing here transmits): test
-//! patterns, an RGB → 625/50 PAL or 525/60 NTSC composite encoder and FM / AM-VSB modulators to
+//! patterns, an RGB → 625/50 PAL or SECAM or 525/60 NTSC composite encoder and FM / AM-VSB modulators to
 //! complex baseband. Timing and levels come from the same BT.470 / BT.1700 tables as the receiver;
 //! the patterns are this project's own drawings of the classic card types.
 
@@ -199,7 +199,8 @@ fn glyph(c: char) -> [u8; 7] {
 /// samples like a band-limited source. t = 0 is the start of line 1. Levels: 0 = sync tip,
 /// 1 = peak white (blanking 0.30 for 625, 0.29 for 525). `colour` adds PAL (625) or NTSC (525)
 /// chroma and burst; without it the signal is monochrome. `Standard::Auto` means 625.
-/// shortcut: no SECAM and no luma / chroma band-limiting filters; add both before real TX.
+/// SECAM is [`secam`].
+/// shortcut: no luma / chroma band-limiting filters; add them before real TX.
 pub fn composite(img: &Image, standard: Standard, colour: bool, fs: f64, seconds: f64) -> Vec<f32> {
     let std = if standard == Standard::S525 {
         S525
@@ -229,8 +230,8 @@ fn level(img: &Image, std: &Std, colour: bool, t: f64) -> f64 {
     } else {
         (6.0, 6.0, 6.0, 2.3, 27.1)
     };
-    // Field 1's first broad pulse: start of line 1 (625) or line 4 (525); field 2's half a line later.
-    let tv1 = if std.pal { 0.0 } else { 3.0 * l };
+    // Field 1's first broad pulse; field 2's half a line later.
+    let tv1 = tv1(std);
     let sync = -std.sync_ire;
     for tv in [tv1 - frame, tv1 - half, tv1, tv1 + half, tv1 + frame] {
         let h = (ft - tv) / (l / 2.0);
@@ -264,29 +265,96 @@ fn level(img: &Image, std: &Std, colour: bool, t: f64) -> f64 {
             -std.burst_ire * wt.sin()
         };
     }
-    if tl >= std.active_start_us && tl < std.active_start_us + std.active_us {
-        let tv = [tv1 - half, tv1, tv1 + half]
-            .into_iter()
-            .filter(|&tv| tv <= ls + 1e-12)
-            .fold(f64::MIN, f64::max);
-        let row = (2.0 * ((ls - tv) / l - std.first_line)).round();
-        let rows = 2.0 * std.rows_per_field as f64;
-        if (0.0..rows).contains(&row) {
-            let rgb = img.at(
-                (tl - std.active_start_us) / std.active_us,
-                (row + 0.5) / rows,
-            );
-            let y = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
-            let k = 100.0 - std.setup_ire;
-            let mut ire = std.setup_ire + k * y;
-            if colour {
-                let (u, v) = (0.493 * (rgb[2] - y), 0.877 * (rgb[0] - y));
-                ire += k * (u * wt.sin() + sw * v * wt.cos());
-            }
-            return ire;
+    if tl >= std.active_start_us
+        && tl < std.active_start_us + std.active_us
+        && let Some(rgb) = row(std, ls).map(|row| pixel(img, std, row, tl))
+    {
+        let y = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+        let k = 100.0 - std.setup_ire;
+        let mut ire = std.setup_ire + k * y;
+        if colour {
+            let (u, v) = (0.493 * (rgb[2] - y), 0.877 * (rgb[0] - y));
+            ire += k * (u * wt.sin() + sw * v * wt.cos());
         }
+        return ire;
     }
     0.0
+}
+
+/// Field-1 broad-pulse start in frame time: line 1 (625) or line 4 (525).
+fn tv1(std: &Std) -> f64 {
+    if std.pal { 0.0 } else { 3.0 * std.line_us * US }
+}
+
+/// Picture row (both fields interleaved) of the line starting at frame time `ls`, if it has one.
+fn row(std: &Std, ls: f64) -> Option<f64> {
+    let l = std.line_us * US;
+    let (tv1, half) = (tv1(std), std.lines * l / 2.0);
+    let tv = [tv1 - half, tv1, tv1 + half]
+        .into_iter()
+        .filter(|&tv| tv <= ls + 1e-12)
+        .fold(f64::MIN, f64::max);
+    let row = (2.0 * ((ls - tv) / l - std.first_line)).round();
+    (0.0..2.0 * std.rows_per_field as f64).contains(&row).then_some(row)
+}
+
+/// The pixel of `img` under picture row `row` at `tl` µs into the line.
+fn pixel(img: &Image, std: &Std, row: f64, tl: f64) -> [f64; 3] {
+    let rows = 2.0 * std.rows_per_field as f64;
+    img.at((tl - std.active_start_us) / std.active_us, (row + 0.5) / rows)
+}
+
+/// SECAM rest frequencies (Hz) of the D'R and D'B lines, and their nominal deviations (BT.470 Table 2).
+pub const SECAM_F0: [f64; 2] = [4_406_250.0, 4_250_000.0];
+const SECAM_DEV: [f64; 2] = [280e3, 230e3];
+
+/// [`composite`] 625/50 with SECAM colour (ITU-R BT.470 Table 2): D'R = −1.902 (R'−Y') and
+/// D'B = 1.505 (B'−Y') on alternate lines, each low-frequency pre-emphasised (f1 = 85 kHz), frequency
+/// modulating its own subcarrier (4.40625 MHz ± 280 kHz, 4.25 MHz ± 230 kHz, held within 3.9 to
+/// 4.75625 MHz). Amplitude follows the "bell" G = M0 (1 + j16F) / (1 + j1.26F), F = f/f0 − f0/f,
+/// f0 = 4.286 MHz, 2 M0 = 23 % of white, at the instantaneous frequency f, as the table defines it.
+/// Line identification: the subcarrier runs at its rest frequency on the back porch from 5.6 µs. Its
+/// initial phase steps 0°, 0°, 180° from line to line and flips every frame.
+/// shortcut: no frame identification lines (7–15, 320–328); BT.470 prefers line identification.
+pub fn secam(img: &Image, fs: f64, seconds: f64) -> Vec<f32> {
+    let std = S625;
+    let (l, frame) = (std.line_us * US, std.lines * std.line_us * US);
+    let mut video = composite(img, Standard::S625, false, fs, seconds);
+    // Bilinear (1 + s/w1) / (1 + s/3w1): y = b0 x + b1 x' − a1 y'.
+    let (c, w1) = (2.0 * fs, TAU * 85e3);
+    let (b0, b1, a1) = (3.0 * (c + w1) / (c + 3.0 * w1), 3.0 * (w1 - c) / (c + 3.0 * w1), (3.0 * w1 - c) / (c + 3.0 * w1));
+    let (mut line, mut ph, mut x1, mut y1) = (-1i64, 0.0f64, 0.0f64, 0.0f64);
+    for (n, v) in video.iter_mut().enumerate() {
+        let t = n as f64 / fs;
+        let k = (t / l).floor() as i64;
+        let (ft, tl) = (t.rem_euclid(frame), (t - k as f64 * l) / US);
+        let ls = ft - tl * US;
+        let r = (k % 2) as usize;
+        if k != line {
+            line = k;
+            let flip = (k % 3 == 2) != ((t / frame).floor() as i64 % 2 == 1);
+            (ph, x1, y1) = (if flip { PI } else { 0.0 }, 0.0, 0.0);
+        }
+        let Some(row) = row(&std, ls).filter(|_| (5.6..std.active_start_us + std.active_us).contains(&tl)) else {
+            continue;
+        };
+        let d = if tl >= std.active_start_us {
+            let [cr, cg, cb] = pixel(img, &std, row, tl);
+            let y = 0.299 * cr + 0.587 * cg + 0.114 * cb;
+            if r == 0 { -1.902 * (cr - y) } else { 1.505 * (cb - y) }
+        } else {
+            0.0
+        };
+        let dp = b0 * d + b1 * x1 - a1 * y1;
+        (x1, y1) = (d, dp);
+        let f = (SECAM_F0[r] + SECAM_DEV[r] * dp).clamp(3.9e6, 4_756_250.0);
+        ph = (ph + TAU * f / fs) % TAU;
+        let big_f = f / 4.286e6 - 4.286e6 / f;
+        let g = Complex32::new(1.0, (16.0 * big_f) as f32) / Complex32::new(1.0, (1.26 * big_f) as f32);
+        let sc = 11.5 * (g * Complex32::from_polar(1.0, ph as f32)).re as f64;
+        *v += (sc / (100.0 + std.sync_ire)) as f32;
+    }
+    video
 }
 
 /// FM with positive white, as amateur ATV and FPV: sync tip at −`dev_hz`, peak white at +`dev_hz`.

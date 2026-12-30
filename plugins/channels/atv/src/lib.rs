@@ -210,6 +210,8 @@ pub struct Atv {
     last_sw: f64,
     acc: f64,
     burst_score: f32,
+    /// Line number of the last burst measured and whether it was steady.
+    steady_prev: (u64, bool),
     // Frame.
     w: usize,
     h: usize,
@@ -270,6 +272,7 @@ impl Atv {
             last_sw: 1.0,
             acc: 1.0,
             burst_score: 0.0,
+            steady_prev: (u64::MAX, false),
             w: 0,
             h: 0,
             luma: Vec::new(),
@@ -656,16 +659,22 @@ impl Atv {
         };
         let (mut s, mut c) = (TAU * (std.fsc / self.fs * b0 + self.psi).fract()).sin_cos();
         let (ds, dc) = (TAU * std.fsc / self.fs).sin_cos();
-        let (mut zu, mut zv) = (0.0, 0.0);
-        for &x in seg {
+        // Each half of the burst on its own: their phase difference gives its frequency offset.
+        let mut z = [(0.0, 0.0); 2];
+        for (i, &x) in seg.iter().enumerate() {
             let d = (x - self.blank_lvl) as f64;
-            zu += d * s;
-            zv += d * c;
+            let h = &mut z[(2 * i >= n) as usize];
+            h.0 += d * s;
+            h.1 += d * c;
             (s, c) = (s * dc + c * ds, c * dc - s * ds);
         }
-        let (zu, zv) = (2.0 * zu / n as f64, 2.0 * zv / n as f64);
+        let (zu, zv) = (2.0 * (z[0].0 + z[1].0) / n as f64, 2.0 * (z[0].1 + z[1].1) / n as f64);
         let amp = zu.hypot(zv) * scale;
-        let present = amp > 0.4 * std.burst_ire && amp < 3.0 * std.burst_ire;
+        let df = wrap(z[1].1.atan2(z[1].0) - z[0].1.atan2(z[0].0)) / (PI * n as f64 / self.fs);
+        // SECAM's back porch carries 4.40625 and 4.25 MHz on alternate lines; only the first is
+        // within 60 kHz of 4.43 MHz, so asking for two steady lines in a row keeps colour off.
+        let steady = amp > 0.4 * std.burst_ire && amp < 3.0 * std.burst_ire && df.abs() < 60e3;
+        let present = steady && std::mem::replace(&mut self.steady_prev, (self.line_no, steady)) == (self.line_no.wrapping_sub(1), true);
         self.burst_score += 0.05 * (present as u8 as f32 - self.burst_score);
         // Undetermined lines keep alternating.
         self.last_sw = if std.pal { -self.last_sw } else { 1.0 };

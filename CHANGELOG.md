@@ -146,6 +146,8 @@ What changed for users, newest first. The git history has the detail.
   issued and the sending station, plus the end of message; the three copies of a burst show once.
 
 ### Decoders improved
+- Analog TV: the test encoder makes SECAM colour (FM subcarriers on alternate lines, per ITU-R BT.470), and
+  the receiver shows a SECAM picture in black and white instead of mistaking it for PAL colour.
 - Mondrian: the FreeDV card also receives Mondrian, neural digital voice for HF (signal
   Mondrian 1), with its SNR, how far off tune it is, and the callsign and locator each station
   sends, listed as stations heard; this part needs no download and works in the browser too.

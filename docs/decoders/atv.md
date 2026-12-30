@@ -9,7 +9,7 @@ Analog television sends a picture as a signal that traces it line by line, with 
 - **FPV drones** ("first-person view") send live video from a small camera to the pilot's goggles. Many cheap analog FPV systems use FM video around 5.8 GHz.
 - **Amateur TV (ATV):** radio amateurs send live video, mostly FM on 23 cm (1.2–1.3 GHz) and sometimes AM on 70 cm.
 
-RustSDR finds PAL or NTSC, and colour or black-and-white, by itself.
+RustSDR finds PAL or NTSC, and colour or black-and-white, by itself. A SECAM picture shows in black and white.
 
 ## Where and when to hear it
 
@@ -48,6 +48,7 @@ Receiving analog video is generally allowed in Denmark and the rest of the EU. F
 ## Links
 
 - [ITU-R BT.1700](https://www.itu.int/rec/R-REC-BT.1700): analog composite video (PAL and NTSC).
+- [ITU-R BT.470](https://www.itu.int/rec/R-REC-BT.470): conventional television systems, including SECAM colour.
 - [Wikipedia: First-person view (remote control)](https://en.wikipedia.org/wiki/First-person_view_%28remote_control%29)
 - [Wikipedia: Amateur television](https://en.wikipedia.org/wiki/Amateur_television)
 - [Signal Identification Wiki: PAL Broadcast](https://www.sigidwiki.com/wiki/PAL_Broadcast)

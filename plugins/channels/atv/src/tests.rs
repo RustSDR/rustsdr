@@ -261,6 +261,77 @@ fn decodes_ntsc_colour_at_20_msps() {
     check_colour(&S525);
 }
 
+/// SECAM bars: on a D'R line and the D'B line after it, each bar's subcarrier sits at its rest
+/// frequency plus the nominal deviation times D' (the pre-emphasis has settled mid-bar), and the back
+/// porch carries the rest frequency that identifies the line.
+#[test]
+fn secam_bars_frequency_per_line() {
+    let fs = 20e6;
+    let bars = Image::pattern(Pattern::Bars, 720, 576);
+    let (l, us) = (64e-6, 1e-6);
+    let video = synth::secam(&bars, fs, 0.01);
+    let mono = synth::composite(&bars, Standard::S625, false, fs, 0.01);
+    let chroma: Vec<f64> = video.iter().zip(&mono).map(|(a, b)| (a - b) as f64).collect();
+    // Peak of the Hann-windowed spectrum between `a` and `b` µs into line `k`, on a 1 kHz grid.
+    let freq = |k: usize, a: f64, b: f64| {
+        let (n0, n1) = (((k as f64 * l + a * us) * fs) as usize, ((k as f64 * l + b * us) * fs) as usize);
+        let m = (n1 - n0) as f64;
+        (3_700..5_000)
+            .map(|khz| {
+                let f = khz as f64 * 1e3;
+                let z: Complex32 = (n0..n1)
+                    .map(|n| {
+                        let w = 0.5 - 0.5 * (TAU * (n - n0) as f64 / m).cos();
+                        Complex32::from_polar((w * chroma[n]) as f32, (-TAU * f * n as f64 / fs) as f32)
+                    })
+                    .sum();
+                (z.norm(), f)
+            })
+            .fold((0.0, 0.0), |a, b| if b.0 > a.0 { b } else { a })
+            .1
+    };
+    for k in [100, 101] {
+        let r = k % 2;
+        let back = freq(k, 5.8, 10.3);
+        assert!((back - synth::SECAM_F0[r]).abs() < 15e3, "line {k}: back porch {back}");
+        for bar in 0..8 {
+            let [cr, cg, cb] = bars.px[bar * 90 + 45].map(|c| c as f64);
+            let y = 0.299 * cr + 0.587 * cg + 0.114 * cb;
+            let want = if r == 0 { 4_406_250.0 - 280e3 * 1.902 * (cr - y) } else { 4.25e6 + 230e3 * 1.505 * (cb - y) };
+            let a = 10.5 + 6.5 * bar as f64;
+            let got = freq(k, a + 2.5, a + 6.0);
+            assert!((got - want).abs() < 20e3, "line {k} bar {bar}: {got} vs {want}");
+        }
+    }
+    // Nothing during sync and the front porch.
+    assert!(chroma[(100.0 * l * fs) as usize..][..(4.7 * us * fs) as usize].iter().all(|c| c.abs() < 1e-6));
+}
+
+/// A SECAM picture through the receiver: no PAL burst is taken from its back porch, so it shows in
+/// black and white with each bar's luma.
+#[test]
+fn secam_shows_in_black_and_white() {
+    let fs = 20e6;
+    let bars = Image::pattern(Pattern::Bars, 720, 576);
+    let mut iq = synth::fm(&synth::secam(&bars, fs, 0.3), fs, 6e6);
+    synth::add_noise(&mut iq, 25.0, &mut Rng(3));
+    let (videos, status) = decode(Settings::default(), fs, &iq);
+    assert_eq!((&status["standard"], &status["colour"]), (&"625/50".into(), &false.into()), "{status}");
+    let f = frame(videos.last().unwrap());
+    assert!(!f.rgb);
+    for bar in 0..8 {
+        let want = luma(bars.px[bar * 90 + 45].map(|c| c as f64));
+        let (mut got, mut n) = (0.0, 0.0);
+        for y in (f.h / 10)..(f.h * 9 / 10) {
+            for x in (f.w * (4 * bar + 1) / 32)..(f.w * (4 * bar + 3) / 32) {
+                got += f.at(x, y)[0];
+                n += 1.0;
+            }
+        }
+        assert!((got / n - want).abs() < 0.05, "bar {bar}: {} vs {want}", got / n);
+    }
+}
+
 #[test]
 fn colour_off_gives_gray_and_forced_standard_holds() {
     // Monochrome card with colour off: gray8 even though the decoder could do colour at this rate.
