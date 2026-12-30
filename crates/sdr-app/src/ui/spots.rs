@@ -633,7 +633,7 @@ impl App {
         if p.tx.call.trim().is_empty() || p.tx.grid.trim().is_empty() {
             (p.net.pskreporter, p.net.wsprnet, p.net.js8net, p.net.aprsis) = (false, false, false, false);
         }
-        if !theme::fold(ui, "Report what you hear (PSK Reporter, WSPRnet, JS8NET, APRS-IS)", "Uploads the stations your FT8, FT4 and JS8 decoders hear to PSK Reporter, and your WSPR decodes to WSPRnet, under your callsign and locator, as WSJT-X does. Nothing is sent by radio. Off until you tick it.") {
+        if !theme::fold(ui, "Report what you hear (PSK Reporter, WSPRnet, JS8NET, APRS-IS, hamdv)", "Uploads the stations your FT8, FT4 and JS8 decoders hear to PSK Reporter, your WSPR decodes to WSPRnet, and the Mondrian stations you hear to the hamdv.rfcake.com map, under your callsign and locator, as WSJT-X does. Nothing is sent by radio. Off until you tick it.") {
             return;
         }
         ui.label(RichText::new("Share what your decoders hear, under your callsign. Nothing is sent by radio; off until you tick it.").color(theme::TEXT_DIM));
@@ -684,6 +684,7 @@ impl App {
                 .color(theme::GOOD),
             );
         }
+        self.hamdv_settings(ui);
     }
 }
 

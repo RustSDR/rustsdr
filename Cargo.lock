@@ -5562,6 +5562,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "tungstenite",
  "walkers",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -7821,6 +7822,9 @@ dependencies = [
  "httparse",
  "log",
  "rand 0.9.5",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
  "sha1",
  "thiserror 2.0.21",
 ]

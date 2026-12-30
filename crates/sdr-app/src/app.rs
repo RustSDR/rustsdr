@@ -420,6 +420,8 @@ pub struct App {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) spots: crate::ui::spots::Spots,
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) hamdv: crate::ui::hamdv::Hamdv,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) js8: crate::ui::js8inbox::Js8Inbox,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) js8api: Option<crate::ui::js8call::Api>,
@@ -692,6 +694,8 @@ impl App {
             tx: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             spots: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            hamdv: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             js8: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -4720,6 +4724,8 @@ impl eframe::App for App {
         self.sondehub_poll();
         #[cfg(not(target_arch = "wasm32"))]
         self.spots_poll();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.hamdv_poll();
         #[cfg(not(target_arch = "wasm32"))]
         self.js8_band_hop();
         #[cfg(not(target_arch = "wasm32"))]

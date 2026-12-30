@@ -30,6 +30,8 @@ pub(crate) struct NetPrefs {
     /// JS8 stations heard as replies to send (`ui::spots`).
     pub aprsis_cmd: bool,
     pub aprsis_inbound: bool,
+    /// Mondrian stations heard to the public map hamdv.rfcake.com (`ui::hamdv`).
+    pub hamdv: bool,
     /// The aircraft decoder's frames as dump1090 serves them: Beast binary and BaseStation (SBS) text.
     pub beast: bool,
     pub beast_port: u16,
@@ -55,6 +57,7 @@ impl Default for NetPrefs {
             aprsis: false,
             aprsis_cmd: false,
             aprsis_inbound: false,
+            hamdv: false,
             beast: false,
             beast_port: 30005,
             sbs: false,

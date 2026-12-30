@@ -153,6 +153,9 @@ What changed for users, newest first. The git history has the detail.
 - Mondrian voice: download the speech weights on the FreeDV page (15 MB, or 3.2 MB for Lite;
   `rustsdr freedv mondrian`), checked against the project's published checksum, and the Mondrian
   speech plays; the station ID still works without them.
+- Mondrian on the map: tick it in Settings › Network and the Mondrian stations you hear show on
+  the public map hamdv.rfcake.com with your station (off until you do; only callsigns the
+  receiver read, only Mondrian, and never to the FreeDV Reporter).
 - Mondrian displays: the FreeDV page shows Mondrian's constellation, the SNR of each carrier, the
   channel's impulse response and the search correlation that finds a signal.
 - LTE cells too weak for their Master Information Block are listed too, from their sync signals

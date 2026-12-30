@@ -184,6 +184,10 @@ impl App {
                 ui.label(RichText::new("Transcribe what is said").small().color(theme::TEXT_DIM));
             }
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        if mondrian && self.prefs.net.hamdv {
+            ui.label(RichText::new("Reporting to the public map hamdv.rfcake.com (Settings › Network)").small().color(theme::TEXT_DIM));
+        }
         if mondrian {
             self.mondrian_displays(ui);
             self.mondrian_stations(ui);

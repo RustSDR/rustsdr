@@ -72,6 +72,8 @@ Below the status, four small displays show what the receiver sees:
 
 **The voice** needs the speech network's weights, which RustSDR does not include. The page offers two downloads from the mondrian-vocoder project on GitHub: **Mondrian voice** (15 MB, the best sound) and **Mondrian Lite voice** (3.2 MB, a quarter of the computing, a little rougher on good signals). Both receive every Mondrian 1 station. Each download is checked against the checksum the project publishes, so a changed or damaged file is refused, and is kept in RustSDR's settings folder in `freedv/`; the full one is used when both are there. On the command line: `rustsdr freedv mondrian` or `rustsdr freedv mondrian-lite`. The weights were trained on public speech collections under CC BY 4.0. The page then says which weights it plays the voice with. `RUSTSDR_MONDRIAN_WEIGHTS` points to a weights file kept elsewhere (only the published ones are accepted). The browser build cannot load the weights, so there it shows the station ID without the voice. To remove the voice, delete `mondrian.bin` or `mondrian_lite.bin` in that folder.
 
+**On the map:** [hamdv.rfcake.com](https://hamdv.rfcake.com) is a public live map of who is on Mondrian and who hears them. In **Settings › Network › Report what you hear**, type your callsign and locator and tick **Show my station and the Mondrian stations I hear on hamdv.rfcake.com**. It is off until you tick it. The map is public: anyone can see your callsign, locator, dial frequency and what you hear. While the decoder runs in Mondrian mode, RustSDR keeps a connection to the map (the FreeDV Reporter's protocol at the map's own address, mode `MONDRIAN1`), shows your station as a listener, and about once a second while it hears a signal reports its SNR and, once read from that signal, the station's callsign. Only callsigns the receiver decoded are sent, and only Mondrian goes there; nothing goes to the FreeDV Reporter.
+
 The demo radio has a Mondrian station on 14.236 MHz (W1MDR, FN31): it sends 10 s overs with made-up voice values, so its station ID is real and its voice is not.
 
 ## Writing down what is said
@@ -98,7 +100,7 @@ FreeDV speech is clean once it is decoded, so it transcribes well. Callsigns spe
 
 ## Legal and privacy
 
-Amateur radio is meant to be heard by anyone: in most countries listening to it is allowed, and FreeDV is not encrypted. Transcripts stay on your computer. This is not legal advice.
+Amateur radio is meant to be heard by anyone: in most countries listening to it is allowed, and FreeDV is not encrypted. Transcripts stay on your computer. Nothing is reported anywhere unless you switch on the hamdv.rfcake.com map, which is public. This is not legal advice.
 
 ## How it works
 
@@ -112,4 +114,5 @@ Mondrian sends 120 ms frames of one pilot symbol and four data symbols. The pilo
 - [freedv/rade_c](https://github.com/freedv/rade_c): the decoder RustSDR builds, with its API notes.
 - [FreeDV Reporter](https://qso.freedv.org/): who is on the air now.
 - [ibelinp/mondrian-vocoder](https://github.com/ibelinp/mondrian-vocoder): Mondrian, its signal (`docs/waveform.md`) and its C library.
+- [hamdv.rfcake.com](https://hamdv.rfcake.com): who is on Mondrian now.
 - [Signal Identification Wiki: FreeDV](https://www.sigidwiki.com/wiki/FreeDV)

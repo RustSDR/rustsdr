@@ -1065,7 +1065,8 @@ neural HF voice outside FreeDV: 47 carriers from 350 to 2650 Hz above the dial, 
 200 Hz off tune. Its receiver is RustSDR's own port and needs no download: it shows the signal number
 (Mondrian 1), the SNR, the tuning offset and the callsign and locator each station sends every 4.8 s,
 and lists the stations heard, with its constellation, SNR per carrier, impulse response and search
-correlation. The voice needs the speech weights, downloaded on request from the
+correlation. Settings › Network can show your station and the Mondrian stations you hear on the
+public map hamdv.rfcake.com (off until ticked; only decoded callsigns, only Mondrian). The voice needs the speech weights, downloaded on request from the
 project on GitHub and checked against its published SHA-256 (*Install Mondrian voice*, 15 MB, or
 *Lite*, 3.2 MB, on the page; `rustsdr freedv mondrian` or `mondrian-lite`), kept in `freedv/` and
 never bundled. The demo radio has a Mondrian station on 14.236 MHz.

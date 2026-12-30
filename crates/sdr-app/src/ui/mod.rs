@@ -36,6 +36,8 @@ pub mod dvscan;
 pub mod errors;
 pub mod filters;
 pub mod flow;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod hamdv;
 pub mod heard;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod igate;
