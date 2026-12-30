@@ -59,10 +59,9 @@ fn decoder(spec: &BlockSpec, rate: f64) -> Made {
     if rate < d.min_sample_rate * 0.999 {
         return Err(format!("{id}: {} needs at least {:.0} S/s; this input runs at {rate:.0}", d.name, d.min_sample_rate));
     }
-    let most = ((rate / d.min_sample_rate).floor() as usize).max(1);
-    let factor = p.max_sample_rate().map_or(most, |max| ((rate / max).ceil() as usize).clamp(1, most));
     let text = spec.text("settings");
     let settings = if text.trim().is_empty() { Value::Null } else { serde_json::from_str(&text).map_err(|e| format!("{id}: settings: {e}"))? };
+    let factor = sdr_plugin_api::decimation(p, &settings, rate);
     let ch = p.create(settings, rate / factor as f64).map_err(|e| format!("{id}: {e}"))?;
     let audio = ch.audio_rate().unwrap_or(AUDIO_RATE);
     Ok((Box::new(Decoder { ch, dec: Decimator::new(factor), iq: Vec::new() }), audio))

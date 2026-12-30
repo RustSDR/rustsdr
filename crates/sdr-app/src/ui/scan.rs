@@ -211,13 +211,11 @@ pub(crate) fn decode(plugin: &'static str, taps: impl Fn(&Channel) -> Vec<Tap> +
             .rx_channel(plugin)
             .filter(|p| rate >= p.descriptor().min_sample_rate * 0.999)
             .map(|p| {
-                let (min, max) = (p.descriptor().min_sample_rate, p.max_sample_rate());
-                // As the session plans a channel: the largest integer factor that keeps the plugin's rate.
-                let most = ((rate / min).floor() as usize).max(1);
-                let factor = max.map_or(most, |m| ((rate / m).ceil() as usize).clamp(1, most));
                 taps(ch)
                     .into_iter()
                     .filter_map(|t| {
+                        // As the session plans a channel.
+                        let factor = sdr_plugin_api::decimation(p, &t.settings, rate);
                         let decoder = p.create(t.settings, rate / factor as f64).ok()?;
                         // The taps sit around the channel's centre, where the IQ is centred.
                         let nco = Nco::new(t.hz - ch.fc, rate);

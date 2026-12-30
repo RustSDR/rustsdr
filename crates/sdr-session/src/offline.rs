@@ -9,18 +9,15 @@ use serde_json::Value;
 /// Samples handed to the decoder at a time, as a radio would.
 const BLOCK: usize = 16_384;
 
-/// Decimation factor and the channel's input rate for `p` at `rate` (as the session plans a live channel).
-pub(crate) fn plan(p: &dyn RxChannelPlugin, rate: f64) -> Result<(usize, f64)> {
+/// Decimation factor and the channel's input rate for `p` made with `settings` at `rate` (as the
+/// session plans a live channel).
+pub(crate) fn plan(p: &dyn RxChannelPlugin, settings: &Value, rate: f64) -> Result<(usize, f64)> {
     let min = p.descriptor().min_sample_rate;
     // Radios quantise their rate (the MSi2500 gives 2047999.95 for 2.048 MS/s): allow 0.1 % under.
     if rate < min * 0.999 {
         return Err(Error::InvalidArgument(format!("{} needs at least {min} S/s, device runs at {rate}", p.descriptor().id)));
     }
-    let most = ((rate / min).floor() as usize).max(1);
-    let factor = match p.max_sample_rate() {
-        Some(max) => ((rate / max).ceil() as usize).clamp(1, most),
-        None => most,
-    };
+    let factor = sdr_plugin_api::decimation(p, settings, rate);
     Ok((factor, rate / factor as f64))
 }
 
@@ -28,7 +25,7 @@ pub(crate) fn plan(p: &dyn RxChannelPlugin, rate: f64) -> Result<(usize, f64)> {
 /// signal `offset_hz` from its centre, and returns every event it sent.
 pub fn decode_iq(reg: &Registry, plugin: &str, settings: Value, iq: &[Complex32], rate: f64, offset_hz: f64) -> Result<Vec<PluginEvent>> {
     let p = reg.rx_channel(plugin).ok_or_else(|| Error::NotFound(format!("channel plugin {plugin}")))?;
-    let (factor, input_rate) = plan(p, rate)?;
+    let (factor, input_rate) = plan(p, &settings, rate)?;
     let mut ch = p.create(settings, input_rate)?;
     let (mut nco, mut dec) = (Nco::new(offset_hz, rate), Decimator::new(factor));
     let (mut tmp, mut narrow, mut out) = (Vec::new(), Vec::new(), ChannelOutput::default());

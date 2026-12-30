@@ -126,11 +126,46 @@ impl RxChannelPlugin for WidePlugin {
     }
 }
 
+/// A channel whose rate is a setting, as a flowgraph's: it wants `settings["rate"]`.
+struct AsksPlugin;
+
+/// A power meter that keeps its settings as given.
+struct Asks(PowerMeter, Value);
+
+impl RxChannel for Asks {
+    fn process(&mut self, iq: &[Complex32], out: &mut ChannelOutput) {
+        self.0.process(iq, out);
+    }
+    fn audio_rate(&self) -> Option<f64> {
+        self.0.audio_rate()
+    }
+    fn settings(&self) -> Value {
+        self.1.clone()
+    }
+    fn set_settings(&mut self, v: Value) -> Result<()> {
+        self.1 = v;
+        Ok(())
+    }
+}
+
+impl RxChannelPlugin for AsksPlugin {
+    fn descriptor(&self) -> ChannelDescriptor {
+        ChannelDescriptor { id: "asks", name: "Asks", min_sample_rate: 50_000.0 }
+    }
+    fn sample_rate_for(&self, settings: &Value) -> Option<f64> {
+        settings.get("rate").and_then(Value::as_f64)
+    }
+    fn create(&self, settings: Value, _input_rate: f64) -> Result<Box<dyn RxChannel>> {
+        Ok(Box::new(Asks(PowerMeter { gain: 1.0, stereo: false }, settings)))
+    }
+}
+
 fn session() -> Session {
     let mut reg = Registry::default();
     reg.add_device(FakeDevices);
     reg.add_rx_channel(PowerMeterPlugin);
     reg.add_rx_channel(WidePlugin);
+    reg.add_rx_channel(AsksPlugin);
     let mut s = Session::new(reg);
     s.handle(Command::OpenDevice { driver: "fake".into(), id: "0".into() });
     s.handle(Command::SetRunning(true));
@@ -200,6 +235,28 @@ fn wideband_channel_gets_the_highest_rate_up_to_its_max() {
     s.handle(Command::SetSampleRate { hz: 300_000.0 });
     s.pump(30_000);
     assert_eq!(lens(s.pump(30_000)), [30_000, 5_000]);
+}
+
+#[test]
+fn a_channel_asking_for_its_rate_gets_it_and_a_new_rate_when_its_settings_change() {
+    test_rx_channel(&AsksPlugin);
+    let mut s = session();
+    let lens = |a: Vec<sdr_session::ChannelAudio>| a.iter().map(|a| a.samples.len()).collect::<Vec<_>>();
+    s.handle(Command::AddChannel { plugin: "asks".into(), offset_hz: 0.0, settings: json!({ "rate": 100_000.0 }) });
+    // 1 MS/s: decimated by 10 to the 100 kS/s it asked for.
+    s.pump(100_000);
+    assert_eq!(lens(s.pump(100_000)), [10_000]);
+    // Asking for 250 kS/s plans it again (decimated by 4); a setting that keeps the rate does not.
+    s.handle(Command::SetChannelSettings { id: 1, settings: json!({ "rate": 250_000.0 }) });
+    s.pump(100_000);
+    assert_eq!(lens(s.pump(100_000)), [25_000]);
+    s.handle(Command::SetChannelSettings { id: 1, settings: json!({ "rate": 210_000.0 }) });
+    assert_eq!(lens(s.pump(100_000)), [25_000]);
+    // The device rate changes: planned from the settings it has (500 kS/s by 2 for 210 kS/s).
+    s.handle(Command::SetSampleRate { hz: 500_000.0 });
+    s.pump(100_000);
+    assert_eq!(lens(s.pump(100_000)), [50_000]);
+    assert!(!s.drain_events().iter().any(|e| matches!(e, Event::Error(_))));
 }
 
 #[test]

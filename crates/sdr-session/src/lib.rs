@@ -400,7 +400,7 @@ impl Session {
             Command::SetSampleRate { hz } => {
                 // Check every channel can run at the new rate first, so a rejected rate leaves the device untouched.
                 for slot in &self.channels {
-                    self.channel_plan(&slot.plugin, hz)?;
+                    self.channel_plan(&slot.plugin, &slot.channel.settings(), hz)?;
                 }
                 self.device_mut()?.set_sample_rate(hz)?;
                 self.rebuild()?;
@@ -409,9 +409,10 @@ impl Session {
             Command::AddChannel { plugin, offset_hz, settings } => {
                 let rate = self.device_mut()?.sample_rate();
                 check_offset(offset_hz, rate)?;
-                let (factor, input_rate) = self.channel_plan(&plugin, rate)?;
+                let settings = self.fit(&plugin, settings);
+                let (factor, input_rate) = self.channel_plan(&plugin, &settings, rate)?;
                 let p = self.registry.rx_channel(&plugin).expect("checked by channel_plan");
-                let channel = p.create(self.fit(&plugin, settings), input_rate)?;
+                let channel = p.create(settings, input_rate)?;
                 let id = self.next_id;
                 self.next_id += 1;
                 self.events.push(Event::ChannelAdded { id, plugin: plugin.clone(), offset_hz, settings: channel.settings() });
@@ -444,9 +445,18 @@ impl Session {
             Command::SetChannelSettings { id, settings } => {
                 let i = self.slot_index(id)?;
                 let settings = self.fit(&self.channels[i].plugin, settings);
-                let ch = &mut self.channels[i].channel;
-                ch.set_settings(settings)?;
-                self.events.push(Event::ChannelSettings { id, settings: ch.settings() });
+                // A channel whose rate follows its settings (a flowgraph) is made again at the new rate.
+                let plan = self.sample_rate().map(|rate| self.channel_plan(&self.channels[i].plugin, &settings, rate)).transpose()?;
+                let slot = &mut self.channels[i];
+                match plan {
+                    Some((factor, input_rate)) if factor != slot.decim.factor() => {
+                        let p = self.registry.rx_channel(&slot.plugin).expect("checked by channel_plan");
+                        slot.channel = p.create(settings, input_rate)?;
+                        slot.decim = Decimator::new(factor);
+                    }
+                    _ => slot.channel.set_settings(settings)?,
+                }
+                self.events.push(Event::ChannelSettings { id, settings: slot.channel.settings() });
             }
             Command::SetDeviceSettings(v) => {
                 let dev = self.device_mut()?;
@@ -455,7 +465,7 @@ impl Session {
                 // Decimation changes the rate: every channel must still run, as for SetSampleRate.
                 let new = dev.sample_rate();
                 if new != rate {
-                    if let Some(e) = self.channels.iter().find_map(|s| self.channel_plan(&s.plugin, new).err()) {
+                    if let Some(e) = self.channels.iter().find_map(|s| self.channel_plan(&s.plugin, &s.channel.settings(), new).err()) {
                         self.device_mut()?.set_settings(old)?;
                         return Err(e);
                     }
@@ -530,10 +540,10 @@ impl Session {
         self.channels.iter().position(|s| s.id == id).ok_or_else(|| Error::NotFound(format!("channel {id}")))
     }
 
-    /// Decimation factor and resulting channel input rate for `plugin` at device rate `rate`.
-    fn channel_plan(&self, plugin: &str, rate: f64) -> Result<(usize, f64)> {
+    /// Decimation factor and resulting channel input rate for `plugin` made with `settings` at device rate `rate`.
+    fn channel_plan(&self, plugin: &str, settings: &Value, rate: f64) -> Result<(usize, f64)> {
         let p = self.registry.rx_channel(plugin).ok_or_else(|| Error::NotFound(format!("channel plugin {plugin}")))?;
-        offline::plan(p, rate)
+        offline::plan(p, settings, rate)
     }
 
     fn new_spectrum(&self, rate: f64) -> Spectrum {
@@ -552,9 +562,9 @@ impl Session {
         let Some(rate) = self.sample_rate() else { return Ok(()) };
         self.spectrum = Some(self.new_spectrum(rate));
         for i in 0..self.channels.len() {
-            let (factor, input_rate) = self.channel_plan(&self.channels[i].plugin, rate)?;
-            let p = self.registry.rx_channel(&self.channels[i].plugin).expect("checked by channel_plan");
             let settings: Value = self.channels[i].channel.settings();
+            let (factor, input_rate) = self.channel_plan(&self.channels[i].plugin, &settings, rate)?;
+            let p = self.registry.rx_channel(&self.channels[i].plugin).expect("checked by channel_plan");
             let slot = &mut self.channels[i];
             slot.channel = p.create(settings, input_rate)?;
             slot.decim = Decimator::new(factor);

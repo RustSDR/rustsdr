@@ -101,6 +101,13 @@ pub trait RxChannelPlugin: Send + Sync {
     fn max_sample_rate(&self) -> Option<f64> {
         None
     }
+    /// The IQ rate one channel made with `settings` wants, for channels whose bandwidth is a
+    /// setting (a flowgraph's Receiver IQ). When set, the host decimates by the largest factor that
+    /// keeps the rate at or above it (never below `min_sample_rate`) in place of `max_sample_rate`,
+    /// and plans again when the settings change. `None` (the default): the plugin's rates decide.
+    fn sample_rate_for(&self, _settings: &Value) -> Option<f64> {
+        None
+    }
     /// `settings` may be `Value::Null`, meaning defaults. `input_rate` >= `min_sample_rate`.
     fn create(&self, settings: Value, input_rate: f64) -> Result<Box<dyn RxChannel>>;
 }
@@ -147,6 +154,18 @@ impl Registry {
     }
 }
 
+/// The decimation factor the host uses for a channel of `p` made with `settings` at IQ rate `rate`:
+/// the largest integer that keeps `min_sample_rate` (or the instance's wanted rate), or the
+/// smallest that reaches `max_sample_rate`. The caller checks `rate` is at least `min_sample_rate`.
+pub fn decimation(p: &dyn RxChannelPlugin, settings: &Value, rate: f64) -> usize {
+    let most = ((rate / p.descriptor().min_sample_rate).floor() as usize).max(1);
+    match (p.sample_rate_for(settings), p.max_sample_rate()) {
+        (Some(want), _) => ((rate / want).floor() as usize).clamp(1, most),
+        (None, Some(max)) => ((rate / max).ceil() as usize).clamp(1, most),
+        (None, None) => most,
+    }
+}
+
 /// Checks every RX channel plugin must pass. Call it from each plugin's tests.
 pub fn test_rx_channel(plugin: &dyn RxChannelPlugin) {
     let d = plugin.descriptor();
@@ -158,6 +177,9 @@ pub fn test_rx_channel(plugin: &dyn RxChannelPlugin) {
 
     let mut ch = plugin.create(Value::Null, d.min_sample_rate).expect("create with default settings");
     let settings = ch.settings();
+    if let Some(want) = plugin.sample_rate_for(&settings) {
+        assert!(want > 0.0, "{}: sample_rate_for must be positive", d.id);
+    }
     let mut again = plugin.create(settings.clone(), d.min_sample_rate * 1.7).expect("create from its own settings at another rate");
     assert_eq!(again.settings(), settings, "{}: settings must round-trip", d.id);
     ch.set_settings(settings).expect("set_settings with its own settings");
@@ -181,5 +203,40 @@ pub fn test_rx_channel(plugin: &dyn RxChannelPlugin) {
     }
     if let Some(rate) = ch.audio_rate() {
         assert!(rate > 0.0, "{}: audio_rate must be positive", d.id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Needs 50 kS/s; may use up to `max`; an instance asks for `settings["rate"]`.
+    struct Rates(Option<f64>);
+    impl RxChannelPlugin for Rates {
+        fn descriptor(&self) -> ChannelDescriptor {
+            ChannelDescriptor { id: "rates", name: "Rates", min_sample_rate: 50_000.0 }
+        }
+        fn max_sample_rate(&self) -> Option<f64> {
+            self.0
+        }
+        fn sample_rate_for(&self, settings: &Value) -> Option<f64> {
+            settings.get("rate").and_then(Value::as_f64)
+        }
+        fn create(&self, _: Value, _: f64) -> Result<Box<dyn RxChannel>> {
+            Err(sdr_core::Error::InvalidArgument("not run".into()))
+        }
+    }
+
+    #[test]
+    fn decimation_follows_the_instance_then_the_plugin() {
+        let ask = |r: f64| serde_json::json!({ "rate": r });
+        // The plugin's own rates: as close to the minimum as it goes, or up to the maximum.
+        assert_eq!(decimation(&Rates(None), &Value::Null, 1e6), 20);
+        assert_eq!(decimation(&Rates(Some(400e3)), &Value::Null, 1e6), 3);
+        // An instance's wanted rate: at or above it, never under the minimum, never below 1.
+        assert_eq!(decimation(&Rates(Some(400e3)), &ask(250e3), 1e6), 4);
+        assert_eq!(decimation(&Rates(None), &ask(240e3), 1e6), 4);
+        assert_eq!(decimation(&Rates(None), &ask(10e3), 1e6), 20);
+        assert_eq!(decimation(&Rates(None), &ask(5e6), 1e6), 1);
     }
 }
