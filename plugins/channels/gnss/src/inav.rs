@@ -208,6 +208,7 @@ impl Inav {
             af1: sget(w4, 99, 21, -46, false),
             af2: sget(w4, 120, 6, -59, false),
             tgd,
+            ..Default::default()
         });
     }
 }

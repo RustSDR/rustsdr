@@ -1433,7 +1433,7 @@ impl App {
         // The Galileo E1-B codes the user downloaded (GPS card), for L1.
         #[cfg(not(target_arch = "wasm32"))]
         let settings = match crate::app::config_dir().and_then(|d| sdr_galileo::load(&d)) {
-            Some(codes) if id == "gnss" && !preset.starts_with("glonass") => {
+            Some(codes) if id == "gnss" && !preset.starts_with("glonass") && preset != "beidou" => {
                 let mut s = settings;
                 s["e1_codes"] = json!(codes);
                 s

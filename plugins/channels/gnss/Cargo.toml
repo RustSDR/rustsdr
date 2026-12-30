@@ -1,6 +1,6 @@
 [package]
 name = "sdr-ch-gnss"
-description = "GNSS receiver channel: GPS L1 C/A and Galileo E1-B/C, or GLONASS L1OF. Acquisition, tracking, nav decode, satellite positions and a least-squares position/time fix (receive-only, the user's own position)."
+description = "GNSS receiver channel: GPS L1 C/A and Galileo E1-B/C, GLONASS L1OF, or BeiDou B1I. Acquisition, tracking, nav decode, satellite positions and a least-squares position/time fix (receive-only, the user's own position)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -58,6 +58,9 @@ pub struct Ephemeris {
     pub week: u32,
     /// A Galileo ephemeris (I/NAV): its own gravitational constant; `tgd` holds BGD(E1,E5b).
     pub galileo: bool,
+    /// A BeiDou ephemeris (D1): CGCS2000's gravitational constant and Earth rotation rate, times in
+    /// BDT; `tgd` holds TGD1 (B1I).
+    pub beidou: bool,
     // Clock (subframe 1).
     pub toc: f64,
     pub af0: f64,

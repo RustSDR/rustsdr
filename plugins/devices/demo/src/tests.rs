@@ -1578,6 +1578,14 @@ fn glonass_satellites() {
 }
 
 #[test]
+#[ignore = "slow in debug builds: BeiDou acquisition"]
+fn beidou_satellites() {
+    let ev = decode(sdr_ch_gnss::register, "gnss", serde_json::json!({ "preset": "beidou" }), 4e6, &tuned(1561.098e6, 4e6, 0.0, 1.0));
+    let g = of_kind(&ev, "gnss").pop().cloned().unwrap_or_default();
+    assert_eq!(g["clock"]["n_tracked"], 3, "{g}");
+}
+
+#[test]
 fn the_test_screen_is_rebuilt_on_300_mhz() {
     use sdr_dsp::tempest::{DEMO_SCREEN, Screen};
     let rate = 2_048_000.0;

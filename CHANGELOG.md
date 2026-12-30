@@ -143,6 +143,9 @@ What changed for users, newest first. The git history has the detail.
   issued and the sending station, plus the end of message; the three copies of a burst show once.
 
 ### Decoders improved
+- BeiDou B1I: the satellite navigation card also receives BeiDou on 1561.098 MHz (the MEO and IGSO
+  satellites' D1 message, their orbits and a BeiDou-only fix, the clock shown in GPS time), with a
+  band button and three demo satellites; the geostationary satellites' D2 message is not decoded.
 - FST4 and FST4W: the FT8 card also decodes WSJT-X's slow modes for LF and MF (FST4 slots of 15 s
   to 30 min, FST4W beacons of 2 to 30 min), with band buttons for 136 and 474.2 kHz and demo
   signals there.

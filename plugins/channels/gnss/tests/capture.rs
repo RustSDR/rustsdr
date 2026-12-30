@@ -34,7 +34,7 @@ fn run_capture() {
         .and_then(|p| std::fs::read_to_string(p).ok())
         .map(|t| t.lines().filter_map(|l| code::e1_from_hex(l.split_once(';')?.1.trim())).collect())
         .unwrap_or_default();
-    let mut rx = Gnss::new(fs, None, e1);
+    let mut rx = Gnss::new(fs, None, false, e1);
     let mut out = ChannelOutput::default();
     for (i, chunk) in iq.chunks(ms * 10).enumerate() {
         rx.process(chunk, &mut out);

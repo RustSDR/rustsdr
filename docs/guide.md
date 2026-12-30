@@ -1023,8 +1023,8 @@ not decoded. Built from `docs/specs/drm.md`; not DMR.
 ### Satellite navigation (GNSS)
 
 Decode › *Satellite navigation (GPS + Galileo)* receives the GPS
-L1 C/A and Galileo E1 navigation satellites on 1575.42 MHz (and, on its own band, GLONASS L1OF
-around 1602 MHz: the seven FDMA channels that fit in 4 MS/s) and works out your own position from
+L1 C/A and Galileo E1 navigation satellites on 1575.42 MHz (and, each on its own band, GLONASS L1OF
+around 1602 MHz: the seven FDMA channels that fit in 4 MS/s, and BeiDou B1I on 1561.098 MHz) and works out your own position from
 them. It acquires each PRN (parallel code-phase FFT + Doppler search), tracks it (DLL + FLL-assisted
 Costas PLL), decodes the navigation message, computes satellite positions from the ephemeris, forms
 pseudoranges and solves a least-squares position/time fix. The card shows a sky plot of the
@@ -1040,8 +1040,10 @@ spreading codes, which the EU publishes in the Galileo interface document but wh
 include: the *Download the Galileo codes* button (on the GPS decoder's card and its decoded view) fetches that document (about 5 MB) from the
 European GNSS Service Centre and keeps only the code table in the settings folder. With them, Galileo
 satellites are found, their I/NAV message is decoded and they count in the fix. GLONASS corrects
-single bit errors in its strings and is tested on synthetic signals only; BeiDou B1I is
-not implemented. Start it on its card in the Decode tab; its decoded view shows the sky plot,
+single bit errors in its strings and is tested on synthetic signals only. BeiDou B1I reads the D1
+message of the MEO and IGSO satellites (Neumann-Hoffman bit sync, BCH single-error correction,
+CGCS2000 orbit constants, the clock shown in GPS time); the geostationary satellites' D2 message is
+not decoded, and it too is tested on synthetic signals and the demo radio only. Start it on its card in the Decode tab; its decoded view shows the sky plot,
 position, clock and every satellite.
 
 ### FreeDV digital voice

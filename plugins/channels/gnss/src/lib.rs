@@ -1,6 +1,7 @@
-//! GNSS (satellite navigation) receiver: GPS L1 C/A and Galileo E1-B/C on 1575.42 MHz, or GLONASS
-//! L1OF on 1602 MHz (the `glonass` preset: the centres are too far apart for one capture, so the
-//! two never mix in one fix). Acquisition (parallel
+//! GNSS (satellite navigation) receiver: GPS L1 C/A and Galileo E1-B/C on 1575.42 MHz, GLONASS
+//! L1OF on 1602 MHz (the `glonass` preset) or BeiDou B1I on 1561.098 MHz (the `beidou` preset; MEO
+//! and IGSO satellites, D1 message). The centres are too far apart for one capture, so the systems
+//! of different bands never mix in one fix. Acquisition (parallel
 //! code-phase FFT + Doppler search), tracking (DLL + FLL-assisted Costas PLL), LNAV decode,
 //! satellite position from ephemeris (Keplerian, or PZ-90 Runge-Kutta for GLONASS), pseudorange
 //! and a least-squares position/time fix.
@@ -20,6 +21,7 @@
 //! the fix and clock when enough has been decoded.
 
 pub mod acquire;
+pub mod beidou;
 pub mod code;
 pub mod glonass;
 pub mod inav;
@@ -57,6 +59,7 @@ fn make_code(sys: Sys, id: i8, e1: &[Vec<f32>]) -> Code {
             None => code::e1_code(id as u8),
         },
         Sys::Glonass => code::glo_code(),
+        Sys::Beidou => code::b1i_code(id as u8),
     }
 }
 
@@ -67,11 +70,12 @@ struct Sat {
     id: i8,
     lnav: nav::Lnav,
     inav: inav::Inav,
+    d1: beidou::D1,
     eph: Option<nav::Ephemeris>,
     glo_nav: glonass::Nav,
     glo_eph: Option<glonass::Ephemeris>,
-    /// Satellite time at the last decoded boundary: GPS/Galileo seconds of week, GLONASS seconds of
-    /// the Moscow day.
+    /// Satellite time at the last decoded boundary: GPS/Galileo seconds of week, BeiDou BDT seconds
+    /// of week, GLONASS seconds of the Moscow day.
     tow: Option<f64>,
     week: u32,
     /// Code periods elapsed since `tow` was set (for the transmit time).
@@ -92,6 +96,7 @@ impl Sat {
             id,
             lnav: nav::Lnav::default(),
             inav: inav::Inav::default(),
+            d1: beidou::D1::default(),
             eph: None,
             glo_nav: glonass::Nav::default(),
             glo_eph: None,
@@ -107,8 +112,10 @@ impl Sat {
 
 pub struct Gnss {
     fs: f64,
-    /// GLONASS, with the FDMA channel the capture is centred on; None is L1 (GPS + Galileo).
+    /// GLONASS, with the FDMA channel the capture is centred on; None is L1 (GPS + Galileo) or B1I.
     glonass: Option<i8>,
+    /// BeiDou B1I instead of L1.
+    beidou: bool,
     /// The downloaded Galileo E1-B codes as `±1` chips, PRN 1 first; empty without them.
     e1: Vec<Vec<f32>>,
     scan: Vec<(Sys, i8)>,
@@ -124,19 +131,23 @@ pub struct Gnss {
 }
 
 impl Gnss {
-    /// A receiver on L1 (GPS + Galileo), or with `glonass` on the GLONASS L1OF band, the capture
-    /// centred on that FDMA channel.
-    pub fn new(fs: f64, glonass: Option<i8>, e1: Vec<Vec<f32>>) -> Self {
+    /// A receiver on L1 (GPS + Galileo), with `glonass` on the GLONASS L1OF band, the capture
+    /// centred on that FDMA channel, or with `beidou` on B1I.
+    pub fn new(fs: f64, glonass: Option<i8>, beidou: bool, e1: Vec<Vec<f32>>) -> Self {
         // Every Galileo PRN with the real codes; the stand-in codes only exist in the demo.
         let gal = if e1.is_empty() { 10 } else { e1.len() as i8 };
         let scan: Vec<(Sys, i8)> = if let Some(c) = glonass {
             glonass::channels_in(fs, c).into_iter().map(|k| (Sys::Glonass, k)).collect()
+        } else if beidou {
+            // The D1 (MEO/IGSO) PRNs; the GEO ones send D2, which is not decoded.
+            (6..=58).map(|p| (Sys::Beidou, p)).collect()
         } else {
             (1..=32).map(|p| (Sys::Gps, p)).chain((1..=gal).map(|p| (Sys::Galileo, p))).collect()
         };
         Self {
             fs,
             glonass,
+            beidou,
             e1,
             scan,
             scan_ix: 0,
@@ -193,7 +204,7 @@ impl Gnss {
                 // Once bit-synced, integrate prompt I over each symbol (20 ms bit, or 10 ms GLONASS
                 // meander half) and feed the collector.
                 if let Some(bp) = sat.ch.bit_phase {
-                    sat.bit_sum += ep.i_p;
+                    sat.bit_sum += ep.i_p * ep.sec;
                     if sat.epoch_ix % sat.ch.sym_ms() as u64 == bp as u64 {
                         let sym = std::mem::take(&mut sat.bit_sum);
                         if sat.ch.sys() == Sys::Glonass {
@@ -204,6 +215,13 @@ impl Gnss {
                                 sat.tow = Some((tk + 2.0 * m as f64) % 86_400.0);
                                 sat.periods_since_tow = 0;
                                 sat.glo_eph = sat.glo_nav.ephemeris().or(sat.glo_eph.take());
+                            }
+                        } else if sat.ch.sys() == Sys::Beidou {
+                            if let Some((week, tow, eph)) = sat.d1.push(sym) {
+                                sat.week = week;
+                                sat.tow = Some(tow);
+                                sat.periods_since_tow = 0;
+                                sat.eph = eph.or(sat.eph.take());
                             }
                         } else if sat.ch.sys() == Sys::Galileo {
                             if let Some((week, tow, eph)) = sat.inav.push(sym) {
@@ -262,6 +280,8 @@ impl Gnss {
         let fix_pos = fix.as_ref().map(|f| f.pos);
         let week = self.sats.iter().map(|s| s.week).max().unwrap_or(0);
         let tow = self.sats.iter().filter_map(|s| s.tow).fold(0.0f64, f64::max);
+        // BeiDou keeps BDT; the clock panel shows GPS time.
+        let (week, tow) = if self.beidou && tow > 0.0 { bdt_to_gps(week, tow) } else { (week, tow) };
         let svs: Vec<Value> = self
             .sats
             .iter()
@@ -325,6 +345,13 @@ impl Gnss {
     }
 }
 
+/// GPS week and seconds of week from a BDT week (0: not known yet) and seconds of week.
+fn bdt_to_gps(week: u32, sow: f64) -> (u32, f64) {
+    let t = sow + beidou::GPS_SECONDS_AHEAD;
+    let (dw, t) = if t >= 604_800.0 { (1, t - 604_800.0) } else { (0, t) };
+    (if week > 0 { week + beidou::GPS_WEEK_OFFSET + dw } else { 0 }, t)
+}
+
 /// The Doppler (Hz) a receiver at rest at `rx` should see from a satellite that moves from
 /// `a` to `b` over one second (ECEF, so the receiver's own turn with the Earth is in it), on a
 /// carrier of `f` Hz: the range rate, plus the satellite clock's own rate.
@@ -354,6 +381,7 @@ impl Sat {
     fn carrier_hz(&self) -> f64 {
         match self.ch.sys() {
             Sys::Glonass => glonass::BASE_HZ + glonass::offset_hz(self.id),
+            Sys::Beidou => beidou::B1I_HZ,
             _ => 1_575_420_000.0,
         }
     }
@@ -396,7 +424,7 @@ impl RxChannelPlugin for GnssPlugin {
     fn descriptor(&self) -> ChannelDescriptor {
         ChannelDescriptor {
             id: "gnss",
-            name: "Satellite navigation (GPS L1 + Galileo E1, or GLONASS L1OF)",
+            name: "Satellite navigation (GPS L1 + Galileo E1, GLONASS L1OF or BeiDou B1I)",
             min_sample_rate: 2_000_000.0,
         }
     }
@@ -407,16 +435,17 @@ impl RxChannelPlugin for GnssPlugin {
     }
 
     fn create(&self, settings: Value, input_rate: f64) -> Result<Box<dyn RxChannel>> {
-        let (glonass, e1) = parse_settings(&settings)?;
-        Ok(Box::new(Gnss::new(input_rate, glonass, e1)))
+        let (glonass, beidou, e1) = parse_settings(&settings)?;
+        Ok(Box::new(Gnss::new(input_rate, glonass, beidou, e1)))
     }
 }
 
 /// `{"preset": "glonass"}` selects the GLONASS band centred on 1602 MHz (`glonass-low` and
-/// `glonass-high`: its lower and upper seven channels); no settings (or `"l1"`) is L1.
-/// `"e1_codes"`: the downloaded Galileo E1-B codes, one ICD hex string per PRN from 1.
-fn parse_settings(settings: &Value) -> Result<(Option<i8>, Vec<Vec<f32>>)> {
-    let bad = || Error::InvalidArgument("gnss takes {\"preset\": \"l1\" | \"glonass\" | \"glonass-low\" | \"glonass-high\", \"e1_codes\": [hex, …]}".into());
+/// `glonass-high`: its lower and upper seven channels), `"beidou"` B1I on 1561.098 MHz; no settings
+/// (or `"l1"`) is L1. `"e1_codes"`: the downloaded Galileo E1-B codes, one ICD hex string per PRN
+/// from 1.
+fn parse_settings(settings: &Value) -> Result<(Option<i8>, bool, Vec<Vec<f32>>)> {
+    let bad = || Error::InvalidArgument("gnss takes {\"preset\": \"l1\" | \"glonass\" | \"glonass-low\" | \"glonass-high\" | \"beidou\", \"e1_codes\": [hex, …]}".into());
     let (preset, codes) = match settings {
         Value::Null => (None, None),
         Value::Object(m) if m.keys().all(|k| k == "preset" || k == "e1_codes") => (m.get("preset"), m.get("e1_codes")),
@@ -431,12 +460,16 @@ fn parse_settings(settings: &Value) -> Result<(Option<i8>, Vec<Vec<f32>>)> {
             .ok_or_else(|| Error::InvalidArgument("gnss: e1_codes must be ICD hex strings of 4092 chips".into()))?,
         Some(_) => return Err(bad()),
     };
-    let glonass = match preset.map(Value::as_str) {
-        None | Some(Some("l1")) => None,
-        Some(Some(p)) => Some(glonass::CENTRES.iter().find(|c| c.0 == p).ok_or_else(bad)?.1),
+    let preset = match preset.map(Value::as_str) {
+        None => None,
+        Some(Some(p)) => Some(p),
         _ => return Err(bad()),
     };
-    Ok((glonass, e1))
+    let glonass = match preset {
+        None | Some("l1" | "beidou") => None,
+        Some(p) => Some(glonass::CENTRES.iter().find(|c| c.0 == p).ok_or_else(bad)?.1),
+    };
+    Ok((glonass, preset == Some("beidou"), e1))
 }
 
 impl RxChannel for Gnss {
@@ -470,14 +503,15 @@ impl RxChannel for Gnss {
     fn settings(&self) -> Value {
         match glonass::CENTRES.iter().find(|c| Some(c.1) == self.glonass) {
             Some(c) => json!({ "preset": c.0 }),
+            None if self.beidou => json!({ "preset": "beidou" }),
             None => Value::Null,
         }
     }
 
     fn set_settings(&mut self, settings: Value) -> Result<()> {
-        let (glonass, e1) = parse_settings(&settings)?;
-        if glonass != self.glonass || e1 != self.e1 {
-            *self = Gnss::new(self.fs, glonass, e1); // another band or codes: start over
+        let (glonass, beidou, e1) = parse_settings(&settings)?;
+        if glonass != self.glonass || beidou != self.beidou || e1 != self.e1 {
+            *self = Gnss::new(self.fs, glonass, beidou, e1); // another band or codes: start over
         }
         Ok(())
     }
@@ -531,7 +565,7 @@ mod tests {
         for (v, w) in iq.iter_mut().zip(synth::glonass(plan[1].0, fs, plan[1].1, plan[1].2, &meander, 0.4, 4)) {
             *v += w;
         }
-        let mut rx = Gnss::new(fs, Some(0), Vec::new());
+        let mut rx = Gnss::new(fs, Some(0), false, Vec::new());
         // Two empty channels next to the busy ones; scanning all seven only slows the debug test.
         rx.scan.retain(|&(_, k)| [-3, -2, 2, 3].contains(&k));
         let mut out = ChannelOutput::default();
@@ -562,7 +596,7 @@ mod tests {
         // The same signal as a capture tuned to channel −4 sees it.
         let iq: Vec<Complex32> = acquire::mix(&at_1602, glonass::offset_hz(-4), fs).collect();
         assert!(!glonass::channels_in(fs, 0).contains(&k), "the middle setting cannot hear it");
-        let mut rx = Gnss::new(fs, Some(-4), Vec::new());
+        let mut rx = Gnss::new(fs, Some(-4), false, Vec::new());
         let mut out = ChannelOutput::default();
         for chunk in iq.chunks(10_000) {
             rx.process(chunk, &mut out);
@@ -599,7 +633,7 @@ mod tests {
         }
         syms.extend(meander(10));
         let iq = synth::glonass(k, fs, delay, doppler, &syms, 0.5, 9);
-        let mut rx = Gnss::new(fs, Some(0), Vec::new());
+        let mut rx = Gnss::new(fs, Some(0), false, Vec::new());
         rx.scan.retain(|&(_, id)| id == k); // only the channel with a signal: keeps the test fast
         let mut out = ChannelOutput::default();
         for chunk in iq.chunks(8192) {
@@ -659,6 +693,95 @@ mod tests {
         assert!(err < 500.0, "fix off by {err:.0} m");
     }
 
+    fn bds_sample(m0: f64, omega0: f64) -> nav::Ephemeris {
+        nav::Ephemeris {
+            beidou: true,
+            toe: 230_400.0,
+            toc: 230_400.0,
+            sqrt_a: 5282.6,
+            e: 0.002,
+            m0,
+            i0: 0.96,
+            omega0,
+            omega: 0.3,
+            delta_n: 4.0e-9,
+            af0: 1.0e-4,
+            tgd: 3.0e-9,
+            ..Default::default()
+        }
+    }
+
+    /// One BeiDou MEO satellite carrying subframes 1–3 through the whole DSP chain: acquisition,
+    /// tracking, Neumann-Hoffman bit sync, preamble framing, BCH, ephemeris decode, and a transmit
+    /// time that matches the signal's own clock.
+    #[test]
+    fn beidou_d1_decodes_through_tracking() {
+        let fs = 4_000_000.0;
+        let (prn, delay, doppler) = (11u8, 1777usize, -1300.0);
+        let eph = bds_sample(0.8, 1.1);
+        let sow = 230_430u64;
+        // 1 s of the previous frame's end (acquisition and bit sync), subframes 1–3, and 0.6 s more
+        // so the next preamble frames subframe 3 and the code delay cuts nothing off.
+        let prev = beidou::synth::frame(&eph, 1100, sow - 30);
+        let frame = beidou::synth::frame(&eph, 1100, sow);
+        let bits: Vec<u8> = prev[1450..].iter().chain(&frame[..930]).copied().collect();
+        let mut rx = Gnss::new(fs, None, true, Vec::new());
+        rx.scan.retain(|&(_, id)| id == prn as i8); // only the PRN with a signal: keeps the test fast
+        let mut out = ChannelOutput::default();
+        let mut sig = synth::beidou(prn, fs, delay, doppler, &bits, 0.5, 9);
+        let mut n = 0usize;
+        loop {
+            let chunk: Vec<Complex32> = sig.by_ref().take(8192).collect();
+            if chunk.is_empty() {
+                break;
+            }
+            n += chunk.len();
+            rx.process(&chunk, &mut out);
+        }
+        assert_eq!(rx.sats.len(), 1);
+        let s = &rx.sats[0];
+        assert_eq!((s.ch.sys(), s.ch.prn()), (Sys::Beidou, prn));
+        let got = s.eph.as_ref().expect("ephemeris decoded");
+        assert!(got.beidou && got.toe == eph.toe && (got.sqrt_a - eph.sqrt_a).abs() < 1e-5);
+        assert_eq!(s.week, 1100);
+        // Satellite time at the last sample: subframe 1 began at `sow`, 1 s after the signal's start.
+        let chips = n as f64 * 2_046_000.0 * (1.0 + doppler / beidou::B1I_HZ) / fs - delay as f64 * 2_046_000.0 / fs;
+        let want = sow as f64 - 1.0 + chips / 2_046_000.0;
+        let (t, _) = s.state().expect("time and ephemeris");
+        assert!((t - want).abs() < 1e-6, "transmit time off by {:.3e} s", t - want);
+        let snap = rx.snapshot();
+        assert_eq!((snap["svs"][0]["sys"].as_str(), snap["svs"][0]["state"].as_str()), (Some("BDS"), Some("used")));
+        // The clock panel gets GPS time: BDT + 14 s, week + 1356.
+        assert_eq!(snap["clock"]["gps_week"], 1100 + 1356);
+        assert!((snap["clock"]["tow_s"].as_f64().unwrap() - (t.floor() + 14.0)).abs() < 1.0);
+    }
+
+    /// BeiDou-only fix: six MEO ephemerides round-trip through the D1 encoder and framer, and the
+    /// solver recovers the receiver with the CGCS2000 constants.
+    #[test]
+    fn beidou_fix_from_ephemerides() {
+        let rx = geodetic_to_ecef(52.0, 13.0, 80.0);
+        let bias = -5_000.0;
+        let mut sv_pos = Vec::new();
+        let mut pr = Vec::new();
+        for (om0, m0) in [(0.1, 0.2), (1.1, 1.0), (2.2, -0.5), (-1.3, 0.8), (-2.4, 1.7), (0.9, -1.2)] {
+            let mut d1 = beidou::D1::default();
+            let back = beidou::synth::frame(&bds_sample(m0, om0), 1100, 230_430)
+                .iter()
+                .filter_map(|&b| d1.push(if b == 1 { -1.0 } else { 1.0 }))
+                .find_map(|r| r.2)
+                .expect("ephemeris decoded");
+            let sv = pvt::sv_state(&back, back.toe).pos;
+            let d = [sv[0] - rx[0], sv[1] - rx[1], sv[2] - rx[2]];
+            sv_pos.push(sv);
+            pr.push((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() + bias);
+        }
+        let fix = pvt::solve(&sv_pos, &pr, None).expect("a fix");
+        // As in the GPS test, static ranges vs the solver's Sagnac term cost ~100 m.
+        let err = ((fix.pos[0] - rx[0]).powi(2) + (fix.pos[1] - rx[1]).powi(2) + (fix.pos[2] - rx[2]).powi(2)).sqrt();
+        assert!(err < 500.0, "fix off by {err:.0} m");
+    }
+
     #[test]
     fn glonass_preset_settings() {
         let ch = GnssPlugin.create(json!({ "preset": "glonass" }), 4e6).unwrap();
@@ -666,6 +789,8 @@ mod tests {
         assert!(GnssPlugin.create(json!({ "preset": "l1" }), 4e6).unwrap().settings().is_null());
         assert!(GnssPlugin.create(json!({ "preset": "nope" }), 4e6).is_err());
         assert!(GnssPlugin.create(json!({ "foo": 1 }), 4e6).is_err());
+        let bds = GnssPlugin.create(json!({ "preset": "beidou" }), 4e6).unwrap();
+        assert_eq!(bds.settings(), json!({ "preset": "beidou" }));
         assert_eq!(glonass::channels_in(4e6, 0), [-3, -2, -1, 0, 1, 2, 3]);
         assert_eq!(glonass::channels_in(4e6, -4), [-7, -6, -5, -4, -3, -2, -1]);
         assert_eq!(glonass::channels_in(4e6, 3), [0, 1, 2, 3, 4, 5, 6]);
@@ -673,8 +798,8 @@ mod tests {
         assert_eq!(high.settings(), json!({ "preset": "glonass-high" }));
         // Downloaded Galileo codes: every PRN in the table is scanned; a malformed one is refused.
         let codes = vec!["A5".repeat(511) + "A"; 36];
-        let (_, e1) = parse_settings(&json!({ "e1_codes": codes })).unwrap();
-        let rx = Gnss::new(4e6, None, e1);
+        let (_, _, e1) = parse_settings(&json!({ "e1_codes": codes })).unwrap();
+        let rx = Gnss::new(4e6, None, false, e1);
         assert_eq!(rx.scan.iter().filter(|s| s.0 == Sys::Galileo).count(), 36);
         assert!(GnssPlugin.create(json!({ "e1_codes": ["123"] }), 4e6).is_err());
     }

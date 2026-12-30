@@ -2034,6 +2034,13 @@
     "sample_rate_hz": 4000000
    },
    {
+    "label": "B1I BeiDou · 1561.098 MHz",
+    "hz": 1561098000,
+    "about": "BeiDou B1I from the MEO and IGSO satellites (the GEO ones over Asia are not decoded); needs ~4 MS/s for the full signal",
+    "preset": "beidou",
+    "sample_rate_hz": 4000000
+   },
+   {
     "label": "L1 GLONASS · 1602 MHz",
     "hz": 1602000000,
     "about": "GLONASS L1OF: each satellite on its own channel, 0.5625 MHz apart around 1602 MHz. At 4 MS/s you hear seven of the fourteen: here the middle ones (−3…+3). If too few satellites show, try the low or high half",

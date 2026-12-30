@@ -47,12 +47,13 @@ impl Gnss {
     }
 }
 
-/// A satellite's short name: G (GPS), E (Galileo) or R (GLONASS) and its number. A GLONASS
+/// A satellite's short name: G (GPS), E (Galileo), R (GLONASS) or C (BeiDou) and its number. A GLONASS
 /// satellite shows its frequency channel (k) until its slot number has been decoded.
 fn sv_tag(sv: &Value) -> String {
     let n = sv["prn"].as_i64().unwrap_or(0);
     match sv["sys"].as_str() {
         Some("GAL") => format!("E{n:02}"),
+        Some("BDS") => format!("C{n:02}"),
         Some("GLO") if n <= 0 || sv["prn"] == sv["k"] => format!("R k{n:+}"),
         Some("GLO") => format!("R{n:02}"),
         _ => format!("G{n:02}"),
@@ -64,6 +65,7 @@ fn sys_color(sys: &str) -> Color32 {
     match sys {
         "GAL" => Color32::from_rgb(90, 180, 255), // Galileo blue
         "GLO" => Color32::from_rgb(240, 120, 110), // GLONASS red
+        "BDS" => Color32::from_rgb(240, 200, 90),  // BeiDou yellow
         _ => Color32::from_rgb(120, 220, 140),    // GPS green
     }
 }
@@ -189,6 +191,7 @@ fn sat_table(ui: &mut egui::Ui, svs: &[Value]) {
                 ui.label(match sys {
                     "GAL" => "Galileo",
                     "GLO" => "GLONASS",
+                    "BDS" => "BeiDou",
                     _ => "GPS",
                 });
                 ui.label(deg(&sv["az"]));

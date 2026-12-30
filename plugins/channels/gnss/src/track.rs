@@ -1,7 +1,8 @@
 //! One tracking channel per acquired PRN (spec §4): E/P/L correlators driven by a carrier NCO and a
 //! carrier-aided code NCO, a non-coherent E−L DLL, and an FLL-assisted Costas PLL. Bit sync by the
 //! transition-histogram method. A GLONASS channel ([`Channel::fdma`]) also wipes off its FDMA
-//! offset from the 1602 MHz centre and syncs to the 10 ms meander symbols instead of 20 ms bits.
+//! offset from the 1602 MHz centre and syncs to the 10 ms meander symbols instead of 20 ms bits. A
+//! BeiDou channel finds its bit edges by the Neumann-Hoffman code over each 20 ms bit instead.
 
 use crate::code::{Code, Sys};
 use num_complex::{Complex32, Complex64};
@@ -15,6 +16,9 @@ pub struct Epoch {
     pub q_p: f64,
     /// Carrier-lock indicator `(I²−Q²)/(I²+Q²)`, near +1 when locked (spec §4).
     pub lock: f64,
+    /// The secondary-code chip (`±1`) this period carries once bit-synced: BeiDou's Neumann-Hoffman
+    /// code, else 1.
+    pub sec: f64,
     /// Current carrier Doppler estimate, Hz.
     pub doppler: f64,
 }
@@ -48,6 +52,9 @@ pub struct Channel {
     ms_index: u32,
     last_ip_sign: f64,
     pub bit_phase: Option<u32>,
+    // BeiDou: the last 20 prompt I by period, and the summed NH correlation per bit phase.
+    ring: [f64; 20],
+    nh_sum: [f64; 20],
 }
 
 impl Channel {
@@ -62,7 +69,7 @@ impl Channel {
                 _ => 20,
             },
             if_hz: 0.0,
-            rf_hz: L1_HZ,
+            rf_hz: if code.sys == Sys::Beidou { crate::beidou::B1I_HZ } else { L1_HZ },
             code_phase: code_phase_from_samples(&code, fs, code_phase_samples),
             code,
             fs,
@@ -81,6 +88,8 @@ impl Channel {
             ms_index: 0,
             last_ip_sign: 0.0,
             bit_phase: None,
+            ring: [0.0; 20],
+            nh_sum: [0.0; 20],
         }
     }
 
@@ -206,10 +215,11 @@ impl Channel {
         if let Some(prev) = self.prev_prompt {
             let cross = prev.re as f64 * q_p - i_p * prev.im as f64;
             let dot = prev.re as f64 * i_p + prev.im as f64 * q_p;
-            // GLONASS's meander flips the sign every 10 ms and Galileo's symbols every 4 ms; the
-            // four-quadrant form would read each flip as a half-cycle and bias the loop, so fold it
-            // to two quadrants there.
-            let (cross, dot) = if self.sym_ms < 20 && dot < 0.0 { (-cross, -dot) } else { (cross, dot) };
+            // GLONASS's meander flips the sign every 10 ms, Galileo's symbols every 4 ms and
+            // BeiDou's NH code every few ms; the four-quadrant form would read each flip as a
+            // half-cycle and bias the loop, so fold it to two quadrants there.
+            let flips = self.sym_ms < 20 || self.code.sys == Sys::Beidou;
+            let (cross, dot) = if flips && dot < 0.0 { (-cross, -dot) } else { (cross, dot) };
             d_freq = cross.atan2(dot) / (std::f64::consts::TAU * t);
         }
         self.prev_prompt = Some(pa);
@@ -229,20 +239,32 @@ impl Channel {
         self.epochs += 1;
 
         // Bit-sync histogram: count I_P sign changes at each of the 20 ms phases.
+        let m = self.ms_index as usize;
         let sign = if i_p >= 0.0 { 1.0 } else { -1.0 };
         if self.last_ip_sign != 0.0 && sign != self.last_ip_sign {
-            self.hist[self.ms_index as usize] += 1;
+            self.hist[m] += 1;
         }
         self.last_ip_sign = sign;
+        if self.code.sys == Sys::Beidou {
+            // NH correlation if this period ends a bit; a bit ending here means the next begins
+            // at phase m + 1, which is what `bit_phase` names.
+            self.ring[m] = i_p;
+            let c: f64 = (0..20).map(|k| self.ring[(m + 1 + k) % 20] * crate::beidou::NH[k]).sum();
+            self.nh_sum[(m + 1) % 20] += c.abs();
+        }
         self.ms_index = (self.ms_index + 1) % self.sym_ms;
         if self.epochs > 400 {
-            let hist = &self.hist[..self.sym_ms as usize];
-            let (best, _) = hist.iter().enumerate().max_by_key(|&(_, &c)| c).unwrap();
+            let score: Vec<f64> = if self.code.sys == Sys::Beidou { self.nh_sum.to_vec() } else { self.hist[..self.sym_ms as usize].iter().map(|&c| c as f64).collect() };
+            let (best, _) = score.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap();
             self.bit_phase = Some(best as u32);
         }
+        let sec = match self.bit_phase {
+            Some(bp) if self.code.sys == Sys::Beidou => crate::beidou::NH[(m + 20 - bp as usize) % 20],
+            _ => 1.0,
+        };
 
         let lock = if power > 0.0 { (i_p * i_p - q_p * q_p) / power } else { 0.0 };
-        Epoch { i_p, q_p, lock, doppler: self.doppler }
+        Epoch { i_p, q_p, lock, doppler: self.doppler, sec }
     }
 }
 

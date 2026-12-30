@@ -288,6 +288,7 @@ pub fn iq_all() -> Vec<IqEmitter> {
     v.extend([5.79e6, 6.005e6, 9.67e6, 15.11e6].map(|hz| IqEmitter { hz, ..drm_station() }));
     v.extend([1537.10e6, 1541.45e6].map(|hz| IqEmitter { hz, ..stdc_egc() }));
     v.push(glonass());
+    v.push(beidou());
     v.push(zigbee_868());
     v
 }
@@ -300,6 +301,27 @@ const DAB_BLOCKS: [f64; 37] = [
     211.648e6, 213.360e6, 215.072e6, 216.928e6, 218.640e6, 220.352e6, 222.064e6, 223.936e6, 225.648e6, 227.360e6,
     229.072e6, 230.784e6, 232.496e6, 234.208e6, 235.776e6, 237.488e6, 239.200e6,
 ];
+
+/// BeiDou B1I on 1561.098 MHz: three MEO satellites (PRN 11, 23 and 34), each at its own code
+/// phase and Doppler, a constant D1 bit under the Neumann-Hoffman code; 20 ms loop.
+fn beidou() -> IqEmitter {
+    IqEmitter {
+        hz: sdr_ch_gnss::beidou::B1I_HZ,
+        half_bw: 2e6,
+        level: 0.06,
+        build: || {
+            let fs = 4e6;
+            let mut iq = vec![Complex32::default(); (fs * 0.02) as usize];
+            for (prn, delay, doppler) in [(11u8, 1777usize, -1300.0), (23, 640, 2100.0), (34, 3100, 400.0)] {
+                let s = sdr_ch_gnss::synth::beidou(prn, fs, delay, doppler, &[0], 0.0, 1);
+                iq.iter_mut().zip(s).for_each(|(v, w)| *v += w);
+            }
+            (fs, iq)
+        },
+        built: None,
+        phase: 0,
+    }
+}
 
 /// GLONASS L1OF around 1602 MHz: three satellites on FDMA channels −2, +1 and +3 (inside a
 /// 4 MS/s capture), each at its own code phase and Doppler, with the 100 Hz meander; 20 ms loop.

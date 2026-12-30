@@ -27,7 +27,9 @@ A later implementer builds from this file and the cited standards, not from any 
   not yet against an off-air capture; §10.2 Galileo E1 is tracked as BOC(1,1) (not CBOC) on E1-B only,
   with no side-peak check, the GST-GPS time offset is ignored, and without downloaded codes (the demo)
   a per-PRN stand-in code is used; §12 UTC uses a fixed 18 s leap count.
-- **Not implemented:** §10.1 BeiDou; §9 velocity; `rustsdr gnss` CLI and a dedicated `gnss_fix` MCP tool
+- **Partial:** §10.1 BeiDou B1I: D1 (PRN 6–58) only, its own band setting (`beidou`), BDT shown as GPS
+  time (+14 s, week +1356); GEO satellites (D2, 500 bit/s, extra ephemeris rotation) are not decoded.
+- **Not implemented:** §9 velocity; `rustsdr gnss` CLI and a dedicated `gnss_fix` MCP tool
   (the fix reaches MCP only through the event log); a warning when `bias_tee` is off (the UI only tells
   the user to turn it on); any off-air capture (§13).
 - **Tests:** `code.rs`: `ca_prn1_first_ten_chips`, `ca_balance_and_autocorrelation`; `acquire.rs`:

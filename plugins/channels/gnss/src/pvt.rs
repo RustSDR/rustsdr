@@ -3,8 +3,9 @@
 use crate::nav::Ephemeris;
 
 const MU: f64 = 3.986005e14; // WGS-84 gravitational constant, m³/s²
-const MU_GALILEO: f64 = 3.986004418e14; // Galileo OS SIS ICD Table 66
+const MU_GALILEO: f64 = 3.986004418e14; // Galileo OS SIS ICD Table 66; CGCS2000 (BeiDou) the same
 const OMEGA_E: f64 = 7.2921151467e-5; // Earth rotation rate, rad/s
+const OMEGA_BDS: f64 = 7.2921150e-5; // CGCS2000 Earth rotation rate (BDS-SIS-ICD-B1I), rad/s
 pub const C: f64 = 2.99792458e8; // speed of light, m/s
 const F_REL: f64 = -4.442807633e-10; // relativistic correction constant, s/√m
 
@@ -25,10 +26,12 @@ fn wrap_week(mut t: f64) -> f64 {
     t
 }
 
-/// SV ECEF position and clock correction at transmit time `t` (GPS seconds of week), spec §7.
+/// SV ECEF position and clock correction at transmit time `t` (GPS seconds of week; BDT for a
+/// BeiDou ephemeris), spec §7. BeiDou: MEO/IGSO only (a GEO ephemeris needs an extra rotation).
 pub fn sv_state(e: &Ephemeris, t: f64) -> SvState {
     let a = e.sqrt_a * e.sqrt_a;
-    let mu = if e.galileo { MU_GALILEO } else { MU };
+    let mu = if e.galileo || e.beidou { MU_GALILEO } else { MU };
+    let we = if e.beidou { OMEGA_BDS } else { OMEGA_E };
     let n0 = (mu / (a * a * a)).sqrt();
     let tk = wrap_week(t - e.toe);
     let n = n0 + e.delta_n;
@@ -52,7 +55,7 @@ pub fn sv_state(e: &Ephemeris, t: f64) -> SvState {
     let r = a * (1.0 - e.e * ek.cos()) + dr;
     let i = e.i0 + di + e.idot * tk;
     let (xp, yp) = (r * u.cos(), r * u.sin());
-    let omega = e.omega0 + (e.omega_dot - OMEGA_E) * tk - OMEGA_E * e.toe;
+    let omega = e.omega0 + (e.omega_dot - we) * tk - we * e.toe;
     let (so, co) = omega.sin_cos();
     let (si, ci) = i.sin_cos();
     let pos = [
@@ -61,7 +64,7 @@ pub fn sv_state(e: &Ephemeris, t: f64) -> SvState {
         yp * si,
     ];
     // Clock correction (spec §7), including the relativistic term.
-    let f_rel = if e.galileo { -2.0 * mu.sqrt() / (C * C) } else { F_REL };
+    let f_rel = if e.galileo || e.beidou { -2.0 * mu.sqrt() / (C * C) } else { F_REL };
     let dtr = f_rel * e.e * e.sqrt_a * ek.sin();
     let dt = wrap_week(t - e.toc);
     let clock = e.af0 + e.af1 * dt + e.af2 * dt * dt + dtr - e.tgd;

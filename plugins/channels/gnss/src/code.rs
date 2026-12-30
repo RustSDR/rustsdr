@@ -1,5 +1,5 @@
 //! Spreading codes: GPS L1 C/A Gold codes (real IS-GPS-200 taps), the GLONASS L1OF m-sequence
-//! (GLONASS ICD) and the Galileo E1-B codes.
+//! (GLONASS ICD), the BeiDou B1I Gold codes (BDS-SIS-ICD-B1I) and the Galileo E1-B codes.
 //!
 //! The C/A generator is the standard two-LFSR Gold-code construction from the signal standard; its
 //! first ten chips are checked against the published value in the tests. The Galileo E1-B primary
@@ -14,6 +14,7 @@ pub enum Sys {
     Gps,
     Galileo,
     Glonass,
+    Beidou,
 }
 
 impl Sys {
@@ -22,6 +23,7 @@ impl Sys {
             Sys::Gps => "GPS",
             Sys::Galileo => "GAL",
             Sys::Glonass => "GLO",
+            Sys::Beidou => "BDS",
         }
     }
 }
@@ -119,6 +121,42 @@ pub fn glo_code() -> Code {
         })
         .collect();
     Code { sys: Sys::Glonass, prn: 0, chips, chip_rate: 511_000.0, boc: false }
+}
+
+// Ported from PocketSDR python/sdr_code.py `B1I_ph_sel` (BSD-2-Clause), © 2021-2026 T. Takasu.
+/// Per-PRN G2 stages XORed for the BeiDou B1I code (BDS-SIS-ICD-B1I v3.0 Table 4-1), PRN 1 first;
+/// PRN 38 on use three stages (a trailing 0 marks the two-stage ones).
+const B1I_TAPS: [[usize; 3]; 63] = [
+    [1, 3, 0], [1, 4, 0], [1, 5, 0], [1, 6, 0], [1, 8, 0], [1, 9, 0], [1, 10, 0], [1, 11, 0], [2, 7, 0],
+    [3, 4, 0], [3, 5, 0], [3, 6, 0], [3, 8, 0], [3, 9, 0], [3, 10, 0], [3, 11, 0], [4, 5, 0], [4, 6, 0],
+    [4, 8, 0], [4, 9, 0], [4, 10, 0], [4, 11, 0], [5, 6, 0], [5, 8, 0], [5, 9, 0], [5, 10, 0], [5, 11, 0],
+    [6, 8, 0], [6, 9, 0], [6, 10, 0], [6, 11, 0], [8, 9, 0], [8, 10, 0], [8, 11, 0], [9, 10, 0], [9, 11, 0],
+    [10, 11, 0], [1, 2, 7], [1, 3, 4], [1, 3, 6], [1, 3, 8], [1, 3, 10], [1, 3, 11], [1, 4, 5], [1, 4, 9],
+    [1, 5, 6], [1, 5, 8], [1, 5, 10], [1, 5, 11], [1, 6, 9], [1, 8, 9], [1, 9, 10], [1, 9, 11], [2, 3, 7],
+    [2, 5, 7], [2, 7, 9], [3, 4, 5], [3, 4, 9], [3, 5, 6], [3, 5, 8], [3, 5, 10], [3, 5, 11], [3, 6, 9],
+];
+
+/// The 2046-chip BeiDou B1I code for `prn` (1..=63), as `±1`: two 11-stage LFSRs, G1
+/// `1+x+x⁷+x⁸+x⁹+x¹⁰+x¹¹` and G2 `1+x+x²+x³+x⁴+x⁵+x⁸+x⁹+x¹¹`, both preloaded `01010101010`, the
+/// 2047-chip sequence cut one chip short; 2.046 Mchip/s, so one period is 1 ms.
+pub fn b1i_code(prn: u8) -> Code {
+    let taps = B1I_TAPS[prn as usize - 1];
+    // Stages 1..=11 in indices 1..=11; stage k starts at 1 when k is even.
+    let init: [u8; 12] = std::array::from_fn(|k| (k > 0 && k % 2 == 0) as u8);
+    let (mut g1, mut g2) = (init, init);
+    let chips = (0..2046)
+        .map(|_| {
+            let sel = taps.iter().filter(|&&t| t > 0).fold(0, |a, &t| a ^ g2[t]);
+            let bit = g1[11] ^ sel;
+            let fb1 = g1[1] ^ g1[7] ^ g1[8] ^ g1[9] ^ g1[10] ^ g1[11];
+            let fb2 = g2[1] ^ g2[2] ^ g2[3] ^ g2[4] ^ g2[5] ^ g2[8] ^ g2[9] ^ g2[11];
+            g1.copy_within(1..11, 2);
+            g2.copy_within(1..11, 2);
+            (g1[1], g2[1]) = (fb1, fb2);
+            if bit == 0 { 1.0 } else { -1.0 }
+        })
+        .collect();
+    Code { sys: Sys::Beidou, prn, chips, chip_rate: 2_046_000.0, boc: false }
 }
 
 /// A Galileo E1-B primary code from its ICD hex form (Annex C.2: four chips per digit, first chip
@@ -223,6 +261,21 @@ mod tests {
         let same = a.chips.iter().zip(&b.chips).filter(|(x, y)| x == y).count();
         // Two independent codes agree on about half the chips, never all of them.
         assert!((1500..2600).contains(&same), "codes too similar: {same}");
+    }
+
+    /// The first chips of B1I PRN 1, 6, 38, 55 and 58, cross-checked against PocketSDR's generator
+    /// (`sdr_code.py`), so the stage numbering and the three-stage PRNs are right.
+    #[test]
+    fn b1i_first_chips() {
+        for (prn, want) in [(1u8, "011001011011011011001101"), (6, "011010100100010000001001"), (38, "110111111011011010101100"), (55, "111000110111001000011111"), (58, "111101111111001001100110")] {
+            let c = b1i_code(prn);
+            let bits: String = c.chips[..24].iter().map(|&x| if x < 0.0 { '1' } else { '0' }).collect();
+            assert_eq!(bits, want, "prn {prn}");
+            assert_eq!(c.len(), 2046);
+            assert!((c.period_s() - 1e-3).abs() < 1e-12);
+            // The cut 2047-chip Gold code: 1023 ones.
+            assert_eq!(c.chips.iter().filter(|&&x| x < 0.0).count(), 1023);
+        }
     }
 
     #[test]

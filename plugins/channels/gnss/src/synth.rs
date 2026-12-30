@@ -2,7 +2,7 @@
 //! a carrier with a chosen code phase and Doppler, optionally data-modulated, with added noise.
 
 use crate::code::{Code, Sys};
-use num_complex::Complex32;
+use num_complex::{Complex32, Complex64};
 
 /// Simple xorshift noise, reproducible from `seed`.
 struct Noise(u64);
@@ -75,6 +75,30 @@ pub fn glonass(k: i8, fs: f64, code_phase_samples: usize, doppler: f64, symbols:
             c * (code.at(chips) * sym) + Complex32::new(rng.next() * noise, rng.next() * noise)
         })
         .collect()
+}
+
+/// BeiDou B1I PRN `prn` at baseband (capture centred on 1561.098 MHz), at `fs`: its code delayed by
+/// `code_phase_samples`, carrier Doppler `doppler` Hz, one D1 bit per 20 ms from `bits` (0/1, e.g.
+/// from [`crate::beidou::synth::frame`]; looped) under the Neumann-Hoffman code, unit amplitude,
+/// complex noise of standard deviation `noise`. Lasts `bits.len()` × 20 ms; yields samples one by
+/// one, so tests of many seconds need not hold them all.
+pub fn beidou(prn: u8, fs: f64, code_phase_samples: usize, doppler: f64, bits: &[u8], noise: f32, seed: u64) -> impl Iterator<Item = Complex32> + '_ {
+    let code = crate::code::b1i_code(prn);
+    let code_rate = code.chip_rate * (1.0 + doppler / crate::beidou::B1I_HZ);
+    let delay_chips = code_phase_samples as f64 * code.chip_rate / fs;
+    let mut rng = Noise(seed | 1);
+    let n = (bits.len() as f64 * 0.020 * fs).round() as usize;
+    let step = Complex64::from_polar(1.0, std::f64::consts::TAU * doppler / fs);
+    let mut carrier = Complex64::new(1.0, 0.0);
+    (0..n).map(move |i| {
+        let chips = i as f64 * code_rate / fs - delay_chips;
+        let ms = (chips / 2046.0).floor() as i64;
+        let bit = bits[ms.div_euclid(20).rem_euclid(bits.len() as i64) as usize];
+        let sym = crate::beidou::NH[ms.rem_euclid(20) as usize] as f32 * if bit == 0 { 1.0 } else { -1.0 };
+        let c = Complex32::new(carrier.re as f32, carrier.im as f32);
+        carrier *= step;
+        c * (code.at(chips) * sym) + Complex32::new(rng.next() * noise, rng.next() * noise)
+    })
 }
 
 /// A 20 ms looping GPS + Galileo baseband scene for the demo radio, at `fs`. A handful of GPS and

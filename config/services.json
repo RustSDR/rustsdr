@@ -929,6 +929,19 @@
   "decode": [{"id": "gnss"}]
  },
  {
+  "id": "beidou_b1i",
+  "name": "BeiDou B1I",
+  "group": "Satellites",
+  "about": "Spread spectrum below the noise: 2.046 Mchip/s, a 1 ms code, a 20 ms Neumann-Hoffman code over each bit.",
+  "ranges_hz": [[1559052000, 1563144000]],
+  "width_hz": [2000000.0, 4100000.0],
+  "modulation": "DSSS",
+  "symbol_rate": [2046000],
+  "code_ms": 1.0,
+  "listen": {"mode": "Nfm", "bandwidth_hz": 2000000.0},
+  "decode": [{"id": "gnss", "preset": "beidou"}]
+ },
+ {
   "id": "glonass_l1",
   "name": "GLONASS L1",
   "group": "Satellites",
