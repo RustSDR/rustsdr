@@ -87,6 +87,16 @@ coherence < 0.5 on a KrakenSDR points at the wrong choice.
   DAB/DVB-T reference regeneration is not implemented yet (raw reference used, pilot ghosts remain).
   One-receiver FM: the reference can be regenerated from the surveillance channel itself by scaling each
   sample to unit magnitude (FM is constant-envelope); this keeps about half of each echo's power.
+  GSM with two receivers (`gmsk`): when the reference channel's frequency is in a GSM downlink band
+  (850, 900, 1800, 1900), its carrier is low-passed (120 kHz), its bits demodulated (frequency
+  discriminator, carrier offset from the mean phase step, symbol timing from the largest one-symbol
+  phase steps at 1/16-symbol resolution) and modulated again as GMSK (BT 0.3, h 0.5, Gaussian
+  frequency pulse with erfc by Abramowitz and Stegun 7.1.26), following the received carrier's phase
+  every 256 samples. On a synthetic reference with an echo 20 dB down, a neighbour carrier and noise,
+  under 2 % of the rebuilt reference is not the transmitted carrier (12 % when scaled to unit
+  magnitude); a close echo only 10 dB down costs bits (8 %). Needs two samples a symbol (≥ 550 kHz),
+  so the one-radio path (200 kHz) keeps unit scaling. The app, `rustsdr radar` and the MCP radar tool
+  all do it.
 - **Background:** rtl-sdr.com, *Passive radar with two RTL-SDRs* (2013): FM 105.1 MHz, two Yagis,
   aircraft visible.
 

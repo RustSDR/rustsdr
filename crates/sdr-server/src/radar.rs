@@ -275,10 +275,11 @@ fn run(a: &RadarArgs, stop: &AtomicBool, emit: &mut dyn FnMut(serde_json::Value)
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        let block = recording::read_block(&mut file, meta.channels, cpi_n).map_err(|e| e.to_string())?;
+        let mut block = recording::read_block(&mut file, meta.channels, cpi_n).map_err(|e| e.to_string())?;
         if block[0].len() < cpi_n {
             break;
         }
+        sdr_radar::gmsk::clean_reference(&mut block, meta.sample_rate, meta.frequencies[0]);
         let t = meta.start_unix_s + (cpi as f64 + 0.5) * cpi_s;
         let out = pipe.process(&block[a.reference], &block[a.surveillance]);
         if a.doppler_only {

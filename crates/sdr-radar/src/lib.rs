@@ -8,6 +8,7 @@ pub mod caf;
 pub mod cfar;
 pub mod eca;
 pub mod geometry;
+pub mod gmsk;
 pub mod iq;
 pub mod pipeline;
 pub mod recording;

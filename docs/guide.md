@@ -791,7 +791,10 @@ fm.cf32` records two or more clock-shared RTL-SDRs (or a KrakenSDR), `rustsdr ra
 prints detections and tracks (`--adsb log --tx lat,lon --rx lat,lon` compares with aircraft,
 `--doppler-only` gives a Doppler-versus-time waterfall for close movers). In the app, the Decode
 tab's *Passive radar* card (or opening such a recording) shows the delay-Doppler map live, with
-detections, tracks and the ADS-B aircraft this tab decodes. Notes: [docs/specs/radar.md](specs/radar.md).
+detections, tracks and the ADS-B aircraft this tab decodes. With two receivers on a GSM base
+station's carrier (850, 900, 1800 or 1900 MHz downlink), the reference channel is rebuilt as the
+clean transmitted carrier from its demodulated bits, so echoes and neighbouring carriers the
+reference antenna also hears stay out of the map. Notes: [docs/specs/radar.md](specs/radar.md).
 
 ### Bluetooth and Wi-Fi
 

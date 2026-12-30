@@ -1052,10 +1052,11 @@ fn radar_in(dir: &std::path::Path, a: &Value) -> Result<Value, String> {
     let mut file = std::io::BufReader::new(std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?);
     let (mut found, mut intervals) = (Vec::new(), 0);
     for cpi in 0..max {
-        let block = read_block(&mut file, meta.channels, pipe.cpi_n).map_err(|e| e.to_string())?;
+        let mut block = read_block(&mut file, meta.channels, pipe.cpi_n).map_err(|e| e.to_string())?;
         if block[0].len() < pipe.cpi_n {
             break;
         }
+        sdr_radar::gmsk::clean_reference(&mut block, meta.sample_rate, meta.frequencies[0]);
         intervals += 1;
         let t = meta.start_unix_s + (cpi as f64 + 0.5) * pipe.cpi_s();
         let out = pipe.process(&block[r], &block[s]);

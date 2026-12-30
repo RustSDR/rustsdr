@@ -265,9 +265,12 @@ fn open(src: Source) -> Result<(Reader, f64, f64, bool), String> {
             let mut f = BufReader::new(
                 std::fs::File::open(&p).map_err(|e| format!("{}: {e}", p.display()))?,
             );
-            let ch = meta.channels;
-            let read: Reader =
-                Box::new(move |n| recording::read_block(&mut f, ch, n).map_err(|e| e.to_string()));
+            let (ch, fs, ref_hz) = (meta.channels, meta.sample_rate, meta.frequencies[0]);
+            let read: Reader = Box::new(move |n| {
+                let mut bufs = recording::read_block(&mut f, ch, n).map_err(|e| e.to_string())?;
+                sdr_radar::gmsk::clean_reference(&mut bufs, fs, ref_hz);
+                Ok(bufs)
+            });
             Ok((read, meta.sample_rate, meta.frequencies[1], true))
         }
         Source::Single { history, centre_hz, rate, freq_hz } => {
@@ -323,6 +326,7 @@ fn open(src: Source) -> Result<(Reader, f64, f64, bool), String> {
                         k => got += k,
                     }
                 }
+                sdr_radar::gmsk::clean_reference(&mut bufs, fs, freq);
                 Ok(bufs)
             });
             Ok((read, fs, freq, false))
