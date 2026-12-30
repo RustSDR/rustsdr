@@ -1533,6 +1533,19 @@ fn ft4_on_20m() {
 }
 
 #[test]
+#[ignore = "slow in debug builds: whole FST4-60 and FST4W-120 cycles"]
+fn fst4_and_fst4w_on_136_khz() {
+    for (mode, want) in [(ft8::Mode::Fst4(60), "CQ OZ1RST JO65"), (ft8::Mode::Fst4w(120), "OZ1RST JO65 30")] {
+        let start = (MINUTE / 240.0).ceil() * 240.0 - 1.0;
+        let ev = one_period(136e3, start, mode.period_s() + 2.0, 1, |clock| {
+            Box::new(sdr_ch_ft8::Ft8::new(sdr_ch_ft8::Settings { mode, ..Default::default() }, 250e3, clock).unwrap())
+        });
+        let texts: Vec<&str> = ev.iter().filter_map(|e| e.payload["text"].as_str()).collect();
+        assert!(texts.contains(&want), "{mode:?}: {ev:?}");
+    }
+}
+
+#[test]
 #[ignore = "slow in debug builds: GLONASS acquisition"]
 fn glonass_satellites() {
     let ev = decode(sdr_ch_gnss::register, "gnss", serde_json::json!({ "preset": "glonass" }), 4e6, &tuned(1602e6, 4e6, 0.0, 1.0));

@@ -34,6 +34,15 @@ Weak signals get two more tries after the usual decoding, as in WSJT-X: a deeper
 
 Settings › Network › *Report what you hear* (off by default) uploads the stations you decode to PSK Reporter under your callsign and locator, as WSJT-X does. Settings › Network › *WSJT-X UDP messages* (off by default) sends every decode, with the dial frequency and mode, to programs on this computer that listen to WSJT-X, such as GridTracker and JTAlert. Nothing is sent by radio.
 
+## FST4 and FST4W (slow modes for LF and MF)
+
+The same card also decodes FST4 and FST4W, two newer WSJT-X modes for the long-wave and medium-wave amateur bands, where signals are very weak and stations patient. FST4 carries the same messages as FT8, but each transmission takes most of a slot of 15 s, 30 s, 1, 2, 5, 15 or 30 minutes; the longer the slot, the weaker the signal it decodes (a 2-minute FST4 signal is still found around −26 dB, against FT8's −21 dB). FST4W is a beacon like WSPR: call sign, grid square and power, every 2, 5, 15 or 30 minutes.
+
+- **FST4:** 136 kHz and 474.2 kHz, mostly with 1-minute slots (the band buttons pick FST4-60).
+- **FST4W:** 136 kHz, 474.2 kHz and 1.8368 MHz, mostly 2-minute slots (FST4W-120), between 1400 and 1600 Hz above the dial.
+
+Pick the slot length the stations use: a decoder set to FST4-60 does not hear FST4-120. An RTL-SDR needs direct sampling for these low frequencies, and a long wire or a loop antenna. WSJT-X digs a few dB deeper than RustSDR on the weakest FST4 signals; a 30-minute slot needs a few hundred MB of memory while it is decoded.
+
 ## Scan
 
 *🔍 Scan bands* on the card hops round the bands in its list, 32 s on each, until you stop it, and lists what was decoded on each band in the latest round; click one to start the decoder there. Only the dial changes: nothing is sent. The radio is busy meanwhile.
@@ -54,7 +63,7 @@ Amateur radio is public and unencrypted, so listening is fine. Transmitting need
 ## Links
 
 - [The FT4 and FT8 Communication Protocols (QEX article)](https://wsjt.sourceforge.io/FT4_FT8_QEX.pdf): the published description of both modes.
-- [WSJT project](https://wsjt.sourceforge.io/): the home of FT8 and FT4.
+- [WSJT project](https://wsjt.sourceforge.io/): the home of FT8, FT4, FST4 and FST4W.
 - [Wikipedia: FT8](https://en.wikipedia.org/wiki/FT8)
 - [Signal Identification Wiki: FT8](https://www.sigidwiki.com/wiki/FT8)
 - [IARU Region 1 band plans](https://www.iaru-r1.org/on-the-air/band-plans/)

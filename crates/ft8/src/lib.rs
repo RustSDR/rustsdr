@@ -7,6 +7,7 @@
 //! - [`decode`]: finds and decodes signals in one period of 12 kHz audio.
 
 pub mod decode;
+pub mod fst4;
 pub mod ldpc;
 pub mod message;
 pub mod modem;

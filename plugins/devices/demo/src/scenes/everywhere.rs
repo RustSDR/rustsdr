@@ -1,6 +1,6 @@
 //! A signal for every band of every decoder card: the scene transmitters again on the other
 //! channels the cards offer (moved copies, built only once inside the span like the rest), and the
-//! kinds the scenes lack: AM amateur TV on 70 cm, BLE on channels 38/39, Zigbee (and its 868.3 MHz BPSK), FT4, MF DSC, DWD
+//! kinds the scenes lack: AM amateur TV on 70 cm, BLE on channels 38/39, Zigbee (and its 868.3 MHz BPSK), FT4, FST4 and FST4W, MF DSC, DWD
 //! RTTY, a wM-Bus S1 meter, nRF24 links, an ANT+ heart-rate strap, MeshCore, FM SSTV (with tone calls on 145.500 MHz) and GLONASS.
 
 use super::*;
@@ -71,8 +71,11 @@ pub fn extra() -> Vec<Emitter> {
         atv_70cm(),
         drone_on(38),
         drone_on(39),
-        ft4(7.0475e6),
-        ft4(14.08e6),
+        wsjt(7.0475e6, 1_000.0, ft8::Mode::Ft4),
+        wsjt(14.08e6, 1_000.0, ft8::Mode::Ft4),
+        wsjt(136e3, 1_000.0, ft8::Mode::Fst4(60)),
+        wsjt(474.2e3, 1_000.0, ft8::Mode::Fst4(60)),
+        wsjt(136e3, 1_500.0, ft8::Mode::Fst4w(120)),
         dwd_rtty(),
         dsc_mf(),
         wmbus_s1(),
@@ -121,20 +124,24 @@ fn atv_70cm() -> Emitter {
     })
 }
 
-/// FT4 on the `dial` (USB): a CQ and its answer in 7.5 s slots, every 15 s.
-fn ft4(dial: f64) -> Emitter {
-    emitter(dial + 1_000.0, 60.0, 0.004, || {
-        let mode = ft8::Mode::Ft4;
-        let bursts = [(0, "CQ OZ1RST JO65"), (1, "OZ1RST DL2ABC JO62")]
+/// FT4 or FST4 `audio` Hz above the `dial` (USB): a CQ and its answer in consecutive slots, the
+/// pair repeating; FST4W a beacon in every other slot.
+fn wsjt(dial: f64, audio: f64, mode: ft8::Mode) -> Emitter {
+    emitter(dial + audio, 60.0, 0.004, move || {
+        let beacon = matches!(mode, ft8::Mode::Fst4w(_));
+        let texts: &[&str] = if beacon { &["OZ1RST JO65 30"] } else { &["CQ OZ1RST JO65", "OZ1RST DL2ABC JO62"] };
+        let bursts = texts
             .iter()
-            .map(|&(k, text)| {
-                let tones = mode.encode(&ft8::pack(text).expect("valid FT4 message"));
+            .enumerate()
+            .map(|(k, text)| {
+                let bits = if beacon { ft8::message::pack_wspr(text) } else { ft8::pack(text) };
+                let tones = mode.encode(&bits.expect("valid message"));
                 let iq = ft8::modem::waveform(&tones, mode, 0.0, 1000.0);
                 let amp = iq.iter().map(|x| x.norm()).collect();
-                (7.5 * k as f64 + mode.start_s(), Track { rate: 1000.0, freq: iq_to_freq(&iq, 1000.0), amp })
+                (mode.period_s() * k as f64 + mode.start_s(), Track { rate: 1000.0, freq: iq_to_freq(&iq, 1000.0), amp })
             })
             .collect();
-        (15.0, bursts)
+        (2.0 * mode.period_s(), bursts)
     })
 }
 

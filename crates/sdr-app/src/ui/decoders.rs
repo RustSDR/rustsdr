@@ -158,7 +158,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "ft8",
         title: "FT8 / FT4 (weak-signal contacts)",
-        what: "The most used digital mode on shortwave: short, automatic contacts between radio amateurs worldwide, decodable far below the noise. Every 15 s (FT8) or 7.5 s (FT4) you see who called whom, their grid square and signal report. Needs the computer clock right to within about a second.",
+        what: "The most used digital mode on shortwave: short, automatic contacts between radio amateurs worldwide, decodable far below the noise. Every 15 s (FT8) or 7.5 s (FT4) you see who called whom, their grid square and signal report. The LF and MF bands carry FST4 (slots of 15 s to 5 min) and FST4W beacons (2 or 5 min), slower and weaker still. Needs the computer clock right to within about a second.",
         mode: Mode::Usb,
         bandwidth_hz: 3_200.0,
     },

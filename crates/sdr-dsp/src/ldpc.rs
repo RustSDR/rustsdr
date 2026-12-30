@@ -1,5 +1,5 @@
 //! Sum-product (belief propagation) LDPC decoder for codes where every bit is in three checks
-//! (FT8/FT4 and JS8 LDPC(174,·)). The code is given by its check table.
+//! (FT8/FT4 and JS8 LDPC(174,·), FST4 LDPC(240,·)). The code is given by its check table.
 
 /// Number of unsatisfied parity checks. `checks[r]` lists check r's bits as (bit, slot).
 pub fn failed_checks(checks: &[Vec<(usize, usize)>], cw: &[u8]) -> usize {
@@ -49,8 +49,8 @@ pub fn decode<const N: usize>(checks: &[Vec<(usize, usize)>], llr: &[f32; N], ma
     None
 }
 
-/// A codeword of up to 192 bits, bit i at `[i / 64] >> (i % 64)`.
-pub type Row = [u64; 3];
+/// A codeword of up to 256 bits, bit i at `[i / 64] >> (i % 64)`.
+pub type Row = [u64; 4];
 
 /// Ordered-statistics decoding (Fossorier and Lin's OSD, textbook) for a code given by its
 /// generator `rows` (one codeword per message bit): the codeword re-encoded from the hard decisions
@@ -59,10 +59,10 @@ pub type Row = [u64; 3];
 /// `llr` (smallest sum of |LLR| where it disagrees) and its hard errors. It always returns a
 /// codeword: the caller must check the CRC and how far it is.
 pub fn osd<const N: usize>(rows: &[Row], llr: &[f32; N], pairs: usize) -> ([u8; N], usize) {
-    assert!(N <= 192);
+    assert!(N <= 256);
     let get = |r: &Row, i: usize| (r[i / 64] >> (i % 64)) & 1 == 1;
     let flip = |r: &mut Row, i: usize| r[i / 64] ^= 1 << (i % 64);
-    let xor = |a: &mut Row, b: &Row| (0..3).for_each(|k| a[k] ^= b[k]);
+    let xor = |a: &mut Row, b: &Row| (0..4).for_each(|k| a[k] ^= b[k]);
     let mut rows = rows.to_vec();
     let k_max = rows.len();
     let mut order: Vec<usize> = (0..N).collect();
@@ -84,10 +84,10 @@ pub fn osd<const N: usize>(rows: &[Row], llr: &[f32; N], pairs: usize) -> ([u8; 
         }
         pivots.push(col);
     }
-    let mut hard = [0u64; 3];
+    let mut hard = Row::default();
     (0..N).filter(|i| llr[*i] > 0.0).for_each(|i| flip(&mut hard, i));
     let cost = |c: &Row| (0..N).filter(|i| get(c, *i) != get(&hard, *i)).map(|i| llr[i].abs()).sum::<f32>();
-    let mut base = [0u64; 3];
+    let mut base = Row::default();
     for (k, &col) in pivots.iter().enumerate() {
         if get(&hard, col) {
             xor(&mut base, &rows[k]);

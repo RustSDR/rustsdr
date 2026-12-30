@@ -579,6 +579,24 @@
     "hz": 14080000,
     "about": "FT4: faster contacts, used in contests",
     "preset": "FT4"
+   },
+   {
+    "label": "FST4 2200 m · 136 kHz",
+    "hz": 136000,
+    "about": "FST4: slow contacts in one-minute slots, far below the noise",
+    "preset": "FST4-60"
+   },
+   {
+    "label": "FST4 630 m · 474.2 kHz",
+    "hz": 474200,
+    "about": "FST4: slow contacts in one-minute slots, far below the noise",
+    "preset": "FST4-60"
+   },
+   {
+    "label": "FST4W 2200 m · 136 kHz",
+    "hz": 136000,
+    "about": "FST4W: two-minute beacons, like WSPR but weaker",
+    "preset": "FST4W-120"
    }
   ]
  },

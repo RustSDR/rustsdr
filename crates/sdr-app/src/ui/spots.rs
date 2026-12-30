@@ -169,7 +169,8 @@ fn batches(mut spots: Vec<Spot>, fits: impl Fn(&[Spot]) -> bool) -> Vec<Vec<Spot
 /// A PSK Reporter spot from an `ft8` or `js8` event heard with the dial at `dial_hz`.
 pub(crate) fn psk_spot(kind: &str, dial_hz: f64, p: &Value) -> Option<Spot> {
     let (call, snr, time, mode) = match kind {
-        "ft8" => (p["call_de"].as_str()?, p["snr_db"].as_f64()?, p["utc"].as_f64()?, p["mode"].as_str().unwrap_or("FT8").to_string()),
+        // PSK Reporter knows FST4 and FST4W without the period ("FST4-60").
+        "ft8" => (p["call_de"].as_str()?, p["snr_db"].as_f64()?, p["utc"].as_f64()?, p["mode"].as_str().unwrap_or("FT8").split('-').next()?.to_string()),
         "js8" => (p["from"].as_str()?, p["snr"].as_f64()?, p["utc"].as_f64()?, "JS8".to_string()),
         _ => return None,
     };
@@ -742,6 +743,8 @@ mod tests {
         assert!(psk_spot("wspr", 0.0, &ft8).is_none());
         let js8 = psk_spot("js8", 7_078_000.0, &json!({ "from": "OZ9XYZ", "grid": "JO55", "snr": 3.0, "freq_hz": 1500.0, "utc": 2.0 })).unwrap();
         assert_eq!((js8.mode.as_str(), js8.hz), ("JS8", 7_079_500));
+        let fst4w = psk_spot("ft8", 136_000.0, &json!({ "mode": "FST4W-120", "call_de": "OZ1RST", "snr_db": -30.0, "freq_hz": 1500.0, "utc": 2.0 })).unwrap();
+        assert_eq!(fst4w.mode, "FST4W");
     }
 
     #[test]

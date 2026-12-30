@@ -60,7 +60,7 @@ pub fn osd(llr: &[f32; N], pairs: usize) -> ([u8; N], usize) {
     let g = &tables().generator;
     let rows: Vec<sdr_dsp::ldpc::Row> = (0..K)
         .map(|j| {
-            let mut r = [0u64; 3];
+            let mut r = sdr_dsp::ldpc::Row::default();
             for i in (0..M).filter(|i| g[*i][j] == 1).map(|i| K + i).chain([j]) {
                 r[i / 64] |= 1 << (i % 64);
             }

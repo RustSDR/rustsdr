@@ -1,4 +1,4 @@
-//! FT8/FT4 receiver channel. USB-demodulates its slice (tones 0 … 3.2 kHz above the channel
+//! FT8/FT4 and FST4/FST4W receiver channel. USB-demodulates its slice (tones 0 … 3.2 kHz above the channel
 //! centre = dial frequency), resamples to 12 kHz, cuts the audio into UTC-aligned periods and
 //! decodes each period when it ends. Emits one `ft8` event per decoded message:
 //! `{mode, text, call_to, call_de, grid, report_db, snr_db, dt_s, freq_hz, utc, ap}` (see [`event`]).
@@ -56,7 +56,7 @@ impl RxChannelPlugin for Ft8Plugin {
     fn descriptor(&self) -> ChannelDescriptor {
         ChannelDescriptor {
             id: "ft8",
-            name: "FT8/FT4",
+            name: "FT8/FT4/FST4",
             min_sample_rate: RATE,
         }
     }
@@ -307,6 +307,7 @@ mod tests {
             Mode::Ft4
         );
         assert!(parse(serde_json::json!({"mode": "FT9"})).is_err());
+        assert_eq!(parse(serde_json::json!({"mode": "FST4W-120"})).unwrap().mode, Mode::Fst4w(120));
         // The station being worked arrives alone and keeps the mode.
         let mut ch = Ft8::new(Settings { mode: Mode::Ft4, ..Default::default() }, RATE, Box::new(|| 0.0)).unwrap();
         ch.set_settings(serde_json::json!({"dx_call": "K1ABC"})).unwrap();
@@ -393,6 +394,7 @@ mod tests {
         for (mode, texts) in [
             (Mode::Ft8, ["CQ PJ4/K1ABC", "<PJ4/K1ABC> W9XYZ -11"]),
             (Mode::Ft4, ["CQ TEST K1ABC FN42", "K1ABC W9XYZ R 17B EMA"]),
+            (Mode::Fst4(15), ["CQ K1ABC FN42", "K1ABC W9XYZ -11"]),
         ] {
             let ev = run(mode, &texts, 0.0);
             assert_eq!(ev.len(), 2, "{mode:?}: {ev:?}");

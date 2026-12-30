@@ -629,6 +629,30 @@
   "decode": [{"id": "ft8", "preset": "FT4"}]
  },
  {
+  "id": "fst4",
+  "name": "FST4",
+  "group": "Amateur",
+  "about": "Slow weak-signal contacts, mostly on LF and MF: 15 s to 5 min slots, 4 tones as little as 0.56 Hz apart.",
+  "ranges_hz": [[136000, 139000], [474200, 477200], [1839000, 1842000]],
+  "width_hz": [2.0, 3200.0],
+  "modulation": "4-GFSK",
+  "symbol_rate": [16.667, 7.143, 3.086, 1.463, 0.558],
+  "listen": {"mode": "Usb", "bandwidth_hz": 3200.0},
+  "decode": [{"id": "ft8", "preset": "FST4-60"}]
+ },
+ {
+  "id": "fst4w",
+  "name": "FST4W beacons",
+  "group": "Amateur",
+  "about": "Propagation beacons like WSPR, decodable a few dB weaker: 2 or 5 min slots, 4 tones.",
+  "ranges_hz": [[136000, 139000], [474200, 477200], [1836800, 1839800]],
+  "width_hz": [2.0, 3200.0],
+  "modulation": "4-GFSK",
+  "symbol_rate": [1.463, 0.558],
+  "listen": {"mode": "Usb", "bandwidth_hz": 3200.0},
+  "decode": [{"id": "ft8", "preset": "FST4W-120"}]
+ },
+ {
   "id": "freedv",
   "name": "FreeDV digital voice",
   "group": "Amateur",

@@ -1,6 +1,6 @@
 [package]
 name = "ft8"
-description = "FT8 and FT4 modem, LDPC(174,91) decoder and 77-bit message packing, written from the QEX paper and its public-domain reference files."
+description = "FT8, FT4, FST4 and FST4W modem, LDPC(174,91) and (240,·) decoders and 77-bit message packing, from the QEX paper, its public-domain reference files and WSJT-X (GPL-3.0)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,3 +12,6 @@ num-complex.workspace = true
 rustfft = "6"
 sdr-dsp.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -3,7 +3,8 @@
 //! `grid6_to_g25`, `nonstd_to_c58`, `free_text_to_f71`).
 //!
 //! Implemented types: 0.0 free text, 0.1 DXpedition, 0.3/0.4 Field Day, 0.5 telemetry,
-//! 1 standard (/R), 2 EU VHF (/P), 3 RTTY Roundup, 4 nonstandard call, 5 EU VHF with hashes.
+//! 1 standard (/R), 2 EU VHF (/P), 3 RTTY Roundup, 4 nonstandard call, 5 EU VHF with hashes,
+//! and 0.6, the 50-bit WSPR-style message FST4W sends (WSJT-X `packjt77.f90`, GPL-3.0).
 
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -399,6 +400,105 @@ pub fn pack(text: &str) -> Option<[u8; 77]> {
     Some(to_bits(v))
 }
 
+/// `CALL GRID4 DBM` → a type 0.6 payload (WSPR Type 1, as FST4W sends it): c28, g15 and the
+/// power in 5 bits as round(0.3 dBm). Packed only on request: the same words are free text to [`pack`].
+pub fn pack_wspr(text: &str) -> Option<[u8; 77]> {
+    let text = text.trim().to_ascii_uppercase();
+    let [call, grid, dbm] = text.split_whitespace().collect::<Vec<_>>()[..] else { return None };
+    let dbm: u32 = dbm.parse().ok().filter(|d| *d <= 60)?;
+    if !is_grid4(grid) {
+        return None;
+    }
+    let v = W::default()
+        .put(std_call(call)?, 28)
+        .put(g15(grid)?, 15)
+        .put((dbm as f64 * 0.3).round() as u32, 5)
+        .put(0u8, 2)
+        .put(0u32, 21)
+        .put(6u8, 3)
+        .put(0u8, 3);
+    Some(to_bits(v.0))
+}
+
+/// Type 0.6 (WSPR Types 1–3) → message.
+fn unpack_wspr(v: u128, hashes: &mut CallHashes, m: &mut Message) -> Option<()> {
+    let mut r = R(v, 77);
+    let dbm = |p: u32| Some((p as f64 * 10.0 / 3.0).round() as u32).filter(|d| *d <= 60);
+    match (v >> 27) & 7 {
+        // Type 2: a call with a prefix or suffix, and power.
+        b if b & 1 == 1 => {
+            let call = show_c28(r.take(28), hashes)?;
+            let mut x = r.take(16);
+            let p = dbm(r.take(5))?;
+            let full = if x < 46_656 {
+                let mut pfx = String::new();
+                loop {
+                    pfx.insert(0, A2[(x % 36) as usize] as char);
+                    x /= 36;
+                    if x == 0 {
+                        break;
+                    }
+                }
+                format!("{pfx}/{call}")
+            } else {
+                let x = x - 46_656;
+                let sfx = match x {
+                    0..=35 => (A2[x as usize] as char).to_string(),
+                    36..=1295 => format!("{}{}", A2[(x / 36) as usize] as char, A2[(x % 36) as usize] as char),
+                    1296..=12_959 => format!(
+                        "{}{}{}",
+                        A2[(x / 360) as usize] as char,
+                        A2[(x / 10 % 36) as usize] as char,
+                        A2[(x % 10) as usize] as char
+                    ),
+                    _ => return None,
+                };
+                format!("{call}/{sfx}")
+            };
+            hashes.insert(&full);
+            m.text = format!("{full} {p}");
+            m.call_de = Some(full);
+        }
+        // Type 1: call, 4-character grid, power.
+        0b000 | 0b100 => {
+            let call = show_c28(r.take(28), hashes)?;
+            let g = r.take(15);
+            let p = dbm(r.take(5))?;
+            if g >= MAXGRID4 {
+                return None;
+            }
+            let grid = show_g15(g)?.0;
+            m.text = format!("{call} {grid} {p}");
+            (m.call_de, m.grid) = (Some(call), Some(grid));
+        }
+        // Type 3: a hashed call and a 6-character grid.
+        0b010 => {
+            let call = show_c28(r.take(22) + NTOKENS, hashes)?;
+            let mut g = r.take(25);
+            let mut d = [0u32; 6];
+            for (i, base) in [25, 25, 10, 10, 18, 18].into_iter().enumerate() {
+                d[5 - i] = g % base;
+                g /= base;
+            }
+            if g != 0 {
+                return None;
+            }
+            let mut grid: String = [b'A' + d[0] as u8, b'A' + d[1] as u8, b'0' + d[2] as u8, b'0' + d[3] as u8]
+                .iter()
+                .map(|c| *c as char)
+                .collect();
+            if (d[4], d[5]) != (24, 24) {
+                grid.push((b'A' + d[4] as u8) as char);
+                grid.push((b'A' + d[5] as u8) as char);
+            }
+            m.text = format!("{call} {grid}");
+            (m.call_de, m.grid) = (as_call(&call), Some(grid));
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
 /// Splits a trailing /R or /P from a call: (call, suffix).
 fn suffix(w: &str) -> (&str, Option<char>) {
     match w
@@ -684,6 +784,7 @@ pub fn unpack(bits: &[u8; 77], hashes: &mut CallHashes) -> Option<Message> {
         (0, 5) => {
             m.text = format!("{:X}", (v >> 6) & ((1 << 71) - 1));
         }
+        (0, 6) => unpack_wspr(v, hashes, &mut m)?,
         (1 | 2, _) => {
             let mut call = |r: &mut R| -> Option<String> {
                 let n = r.take(28);
@@ -781,6 +882,22 @@ mod tests {
         let m = unpack(&bits, &mut h).unwrap_or_else(|| panic!("unpack {text}"));
         assert_eq!(m.text, text);
         m
+    }
+
+    #[test]
+    fn wspr_messages_of_type_0_6() {
+        let mut h = CallHashes::default();
+        let bits = pack_wspr("K1ABC FN42 37").unwrap();
+        let m = unpack(&bits, &mut h).unwrap();
+        assert_eq!((m.text.as_str(), m.call_de.as_deref(), m.grid.as_deref()), ("K1ABC FN42 37", Some("K1ABC"), Some("FN42")));
+        assert!(pack_wspr("K1ABC FN42 61").is_none() && pack_wspr("K1ABC 37").is_none());
+        // Type 2 (a prefix) and type 3 (the hash of a call heard before, 6-character grid).
+        let t2 = W::default().put(std_call("K1ABC").unwrap(), 28).put(25u32 * 1296 + 19 * 36 + 4, 16).put(11u8, 5).put(1u8, 1).put(0u32, 21).put(6u8, 3).put(0u8, 3);
+        assert_eq!(unpack(&to_bits(t2.0), &mut h).unwrap().text, "PJ4/K1ABC 37");
+        let g6: u32 = ((((5 * 18 + 13) * 10 + 4) * 10 + 2) * 25) * 25 + 23;
+        let t3 = W::default().put(hash22("PJ4/K1ABC").unwrap(), 22).put(g6, 25).put(2u8, 3).put(0u32, 21).put(6u8, 3).put(0u8, 3);
+        let m = unpack(&to_bits(t3.0), &mut h).unwrap();
+        assert_eq!((m.text.as_str(), m.call_de.as_deref()), ("<PJ4/K1ABC> FN42AX", Some("PJ4/K1ABC")));
     }
 
     #[test]

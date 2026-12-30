@@ -1,6 +1,6 @@
 [package]
 name = "sdr-ch-ft8"
-description = "FT8/FT4 receiver channel: USB audio, UTC-aligned periods, decoded messages as events."
+description = "FT8/FT4 and FST4/FST4W receiver channel: USB audio, UTC-aligned periods, decoded messages as events."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

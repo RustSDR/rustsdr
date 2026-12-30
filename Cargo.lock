@@ -2215,6 +2215,7 @@ dependencies = [
  "rustfft",
  "sdr-dsp",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

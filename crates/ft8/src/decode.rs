@@ -1,13 +1,14 @@
-//! Receive side: finds and decodes FT8/FT4 signals in one period of 12 kHz audio.
+//! Receive side: finds and decodes FT8/FT4 and FST4/FST4W signals in one period of 12 kHz audio.
 //!
 //! Same structure as our JS8 decoder (`crates/js8/src/decode.rs`): coarse Costas search on a
 //! spectrogram, then per candidate a narrow complex baseband, fine time/frequency on the sync
 //! symbols, per-symbol tone powers → bit LLRs (three metrics), LDPC belief propagation, then
-//! ordered-statistics and a-priori decoding (WSJT-X's AP types 1–3), CRC-14.
+//! ordered-statistics and a-priori decoding (WSJT-X's AP types 1–3), CRC-14 (FST4: LDPC(240,·)
+//! and CRC-24; WSJT-X's FST4 decoder also uses metrics over 2–8 coherent symbols, ours one).
 //! Decoded signals are subtracted and the search repeated so weaker ones underneath show up.
 
-use crate::ldpc;
-use crate::modem::{Mode, crc14, waveform};
+use crate::modem::{Mode, waveform};
+use crate::{fst4, ldpc};
 use num_complex::Complex32;
 use sdr_dsp::{cis, ln_i0};
 use rustfft::{Fft, FftPlanner};
@@ -87,9 +88,17 @@ struct Params {
 impl Params {
     fn new(mode: Mode) -> Self {
         let nsps = mode.nsps();
+        let sym = nsps as f64 / RATE;
         let (jz, nds, ndd, az) = match mode {
             Mode::Ft8 => (62, 32, 100, 4.0),
             Mode::Ft4 => (100, 16, 160, 12.0),
+            // FST4: DT within ±2.5 s, nds dividing nsps, ndfft1 ≥ the period (a one-tone taper).
+            _ => (
+                (10.0 / sym).ceil() as isize,
+                if nsps.is_multiple_of(16) { 16 } else { 20 },
+                (mode.period_s() / sym).ceil() as usize,
+                0.6 / sym,
+            ),
         };
         Self {
             nsps,
@@ -166,9 +175,41 @@ pub fn decode(audio: &[f32], mode: Mode, opts: &Options) -> Vec<Decoded> {
     found
 }
 
+/// The FST4 code, if `mode` is one.
+fn fst4_code(mode: Mode) -> Option<&'static fst4::Code> {
+    match mode {
+        Mode::Fst4(_) => Some(fst4::code101()),
+        Mode::Fst4w(_) => Some(fst4::code74()),
+        _ => None,
+    }
+}
+
+/// Belief propagation on the mode's code: the codeword and its hard errors.
+fn bp(mode: Mode, llr: &[f32]) -> Option<(Vec<u8>, usize)> {
+    match fst4_code(mode) {
+        Some(c) => c.decode(llr.try_into().ok()?, 30).map(|(cw, nh)| (cw.to_vec(), nh)),
+        None => ldpc::decode(llr.try_into().ok()?, 30).map(|(cw, nh)| (cw.to_vec(), nh)),
+    }
+}
+
+fn osd(mode: Mode, llr: &[f32]) -> (Vec<u8>, usize) {
+    let (cw, nh) = match fst4_code(mode) {
+        Some(c) => c.osd(llr.try_into().expect("240 LLRs"), 16),
+        None => {
+            let (cw, nh) = ldpc::osd(llr.try_into().expect("174 LLRs"), 16);
+            return (cw.to_vec(), nh);
+        }
+    };
+    (cw.to_vec(), nh)
+}
+
 /// WSJT-X's a-priori types 1 (CQ ??? ???), 2 (MyCall ??? ???) and 3 (MyCall DxCall ???): the
-/// first 29 or 58 message bits and the message type (i3 = 1), as sent (FT4 scrambled).
+/// first 29 or 58 message bits and the message type (i3 = 1), as sent (FT4 and FST4 scrambled).
+/// None for FST4W, as in WSJT-X.
 fn ap_bits(mode: Mode, opts: &Options) -> Vec<(u8, Vec<(usize, u8)>)> {
+    if matches!(mode, Mode::Fst4w(_)) {
+        return Vec::new();
+    }
     let me = opts.my_call.as_deref().map(str::trim).filter(|c| !c.is_empty());
     let dx = opts.dx_call.as_deref().map(str::trim).filter(|c| !c.is_empty());
     let mut out = Vec::new();
@@ -230,7 +271,14 @@ impl<'a> Decoder<'a> {
             })
             .collect();
         let fft = self.fft(nfft1, false);
+        let df = RATE / nfft1 as f64;
+        let ia = ((self.opts.min_hz / df).round() as usize).max(1);
+        let ib = ((self.opts.max_hz / df).round() as usize).min(nsps - 2 * ntones);
+        if ia >= ib {
+            return Vec::new();
+        }
         let mut buf = vec![Complex32::default(); nfft1];
+        // Only the bins searched are kept (from `ia`): a 1800 s period has 643 frames of 134400 bins.
         let s: Vec<Vec<f32>> = (0..nhsym)
             .map(|j| {
                 for (i, b) in buf.iter_mut().enumerate() {
@@ -238,16 +286,10 @@ impl<'a> Decoder<'a> {
                         Complex32::new(dd.get(j * nstep + i).copied().unwrap_or(0.0) * win[i], 0.0);
                 }
                 fft.process(&mut buf);
-                buf[..nsps].iter().map(|c| c.norm_sqr()).collect()
+                buf[ia..ib + 2 * ntones].iter().map(|c| c.norm_sqr()).collect()
             })
             .collect();
 
-        let df = RATE / nfft1 as f64;
-        let ia = ((self.opts.min_hz / df).round() as usize).max(1);
-        let ib = ((self.opts.max_hz / df).round() as usize).min(nsps - 2 * ntones);
-        if ia >= ib {
-            return Vec::new();
-        }
         // Spectrogram frame index centred on symbol 0 when DT = 0 (each frame spans 2 symbols).
         let jc = (self.mode.start_s() * RATE / nstep as f64).round() as isize - 2;
         let sync = self.mode.sync();
@@ -255,7 +297,7 @@ impl<'a> Decoder<'a> {
         let mut best = vec![(0f32, 0isize); ib - ia + 1];
         for (bi, i) in (ia..=ib).enumerate() {
             for j in jc - self.p.jz..=jc + self.p.jz {
-                let (mut t, mut t0) = ([0f32; 4], [0f32; 4]);
+                let (mut t, mut t0) = ([0f32; 5], [0f32; 5]);
                 for (b, (start, pattern)) in sync.iter().enumerate() {
                     for (k, tone) in pattern.iter().enumerate() {
                         let m = j + 4 * (start + k) as isize;
@@ -263,8 +305,8 @@ impl<'a> Decoder<'a> {
                             continue;
                         }
                         let row = &s[m as usize];
-                        t[b] += row[i + 2 * *tone as usize];
-                        t0[b] += (0..ntones).map(|f| row[i + 2 * f]).sum::<f32>();
+                        t[b] += row[i - ia + 2 * *tone as usize];
+                        t0[b] += (0..ntones).map(|f| row[i - ia + 2 * f]).sum::<f32>();
                     }
                 }
                 let metric = |r: std::ops::Range<usize>| {
@@ -438,9 +480,10 @@ impl<'a> Decoder<'a> {
         let bps = mode.bits_per_symbol();
         let gray = mode.gray();
         let ones = |b: usize, t: usize| gray[t] >> (bps - 1 - b) & 1 == 1;
-        let mut llr_a = [0f32; ldpc::N];
-        let mut llr_b = [0f32; ldpc::N];
-        let mut llr_c = [0f32; ldpc::N];
+        let n = mode.codeword_bits();
+        let mut llr_a = vec![0f32; n];
+        let mut llr_b = vec![0f32; n];
+        let mut llr_c = vec![0f32; n];
         let sum = |ps: &[f32]| ps.iter().sum::<f32>();
         let peak = |ps: &[f32]| ps.iter().fold(0f32, |a, b| a.max(*b));
         let n0 = s2
@@ -487,13 +530,12 @@ impl<'a> Decoder<'a> {
         }
 
         let ndown = self.p.ndown as isize;
-        let accept = |cw: &[u8; ldpc::N], nh: usize, ap: u8| {
-            let crc = cw[77..91].iter().fold(0u16, |a, b| a * 2 + *b as u16);
-            if cw.iter().all(|b| *b == 0) || crc14(&cw[..77]) != crc {
+        let max_errors = MAX_ERRORS * n / ldpc::N;
+        let accept = |cw: &[u8], nh: usize, ap: u8| {
+            if cw.iter().all(|b| *b == 0) {
                 return None;
             }
-            let sent: [u8; 77] = cw[..77].try_into().unwrap();
-            let bits = mode.scramble(&sent);
+            let bits = mode.payload(cw)?;
             // Message types no sender makes (WSJT-X's checks): i3 above 5, or i3 0 with n3 2 or above 6.
             let field = |r: std::ops::Range<usize>| bits[r].iter().fold(0, |a, b| a * 2 + *b);
             let (n3, i3) = (field(71..74), field(74..77));
@@ -510,8 +552,9 @@ impl<'a> Decoder<'a> {
             }
             let ratio = ((sp - np) / np.max(1e-30)).max(1e-6) * mode.baud() / 2500.0;
             let snr_db = (10.0 * ratio.log10()).round().max(-60.0) as i32;
-            // Weak sync and below -24 dB: most likely a false decode (WSJT-X bails out the same way).
-            if hard_sync * 21 <= 10 * nsync && snr_db < -24 {
+            // Weak sync and below -24 dB: most likely a false decode (WSJT-X bails out the same way);
+            // FST4 goes far lower, and its CRC-24 lets few false decodes through.
+            if !mode.is_fst4() && hard_sync * 21 <= 10 * nsync && snr_db < -24 {
                 return None;
             }
             let s0 = i0 * ndown;
@@ -527,7 +570,7 @@ impl<'a> Decoder<'a> {
             Some(Found { d, tones, s0 })
         };
         for llr in [&llr_c, &llr_a, &llr_b] {
-            if let Some((cw, nh)) = ldpc::decode(llr, 30)
+            if let Some((cw, nh)) = bp(mode, llr)
                 && nh < 60
                 && let Some(f) = accept(&cw, nh, 0)
             {
@@ -542,8 +585,8 @@ impl<'a> Decoder<'a> {
         }
         if clear {
             for llr in [&llr_c, &llr_a, &llr_b] {
-                let (cw, nh) = ldpc::osd(llr, 16);
-                if nh <= MAX_ERRORS
+                let (cw, nh) = osd(mode, llr);
+                if nh <= max_errors
                     && let Some(f) = accept(&cw, nh, 0)
                 {
                     return Some(f);
@@ -551,28 +594,28 @@ impl<'a> Decoder<'a> {
             }
         }
         // A-priori decoding: the bits a CQ, or a call to the user, would have are forced, then BP and OSD again.
-        let mean = llr_c.iter().map(|x| x.abs()).sum::<f32>() / ldpc::N as f32;
+        let mean = llr_c.iter().map(|x| x.abs()).sum::<f32>() / n as f32;
         let apmag = llr_c.iter().fold(0f32, |a, x| a.max(x.abs())) * 1.01;
         for (ap, known) in &self.ap {
             if *ap == 3 && self.opts.tx_hz.is_none_or(|t| (t - f1).abs() > AP3_HZ) {
                 continue;
             }
-            let mut llr = llr_c;
+            let mut llr = llr_c.clone();
             for &(i, b) in known {
                 llr[i] = if b == 1 { apmag } else { -apmag };
             }
-            let bp = ldpc::decode(&llr, 30).filter(|(_, nh)| *nh < 60);
-            for (cw, _) in bp.into_iter().chain(clear.then(|| ldpc::osd(&llr, 16))) {
+            let bp = bp(mode, &llr).filter(|(_, nh)| *nh < 60);
+            for (cw, _) in bp.into_iter().chain(clear.then(|| osd(mode, &llr))) {
                 // Errors and distance on the unforced bits only, the distance in units of the mean
                 // |LLR|: WSJT-X marks AP decodes with 1 − (errors + distance)/60 below 0.17, we drop them.
                 let (mut nh, mut dist) = (0, 0.0);
-                for i in (0..ldpc::N).filter(|i| known.iter().all(|k| k.0 != *i)) {
+                for i in (0..n).filter(|i| known.iter().all(|k| k.0 != *i)) {
                     if (cw[i] == 1) != (llr_c[i] > 0.0) {
                         nh += 1;
                         dist += llr_c[i].abs() / mean.max(1e-30);
                     }
                 }
-                if nh <= MAX_ERRORS
+                if nh <= max_errors
                     && (nh as f32 + dist) / 60.0 <= 0.83
                     && let Some(f) = accept(&cw, nh, *ap)
                 {
@@ -709,6 +752,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn decodes_fst4_and_fst4w() {
+        // Weaker than FT8 could go, in 2500 Hz: the long symbols carry the extra.
+        for (k, (mode, text, snr)) in [
+            (Mode::Fst4(60), "CQ K1ABC FN42", -24.0),
+            (Mode::Fst4(120), "K1ABC W9XYZ R-21", -26.0),
+            (Mode::Fst4w(120), "K1ABC FN42 37", -26.0),
+            (Mode::Fst4(15), "W9XYZ K1ABC RR73", -14.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let bits = if matches!(mode, Mode::Fst4w(_)) { crate::message::pack_wspr(text) } else { pack(text) };
+            let sig = waveform(&mode.encode(&bits.unwrap()), mode, 1404.3, RATE);
+            let mut win = window(mode, snr, 31 + k as u64);
+            let start = ((mode.start_s() + 0.6) * RATE) as usize;
+            for (w, s) in win[start..].iter_mut().zip(&sig) {
+                *w += s.im;
+            }
+            let o = Options { min_hz: 1200.0, max_hz: 1600.0, ..Default::default() };
+            let out = decode(&win, mode, &o);
+            assert_eq!(texts(&out), [text], "{mode:?}");
+            let d = &out[0];
+            assert_eq!(d.mode, mode);
+            assert!((d.freq_hz - 1404.3).abs() < mode.baud() / 5.0, "{d:?}");
+            assert!((d.dt_s - 0.6).abs() < mode.nsps() as f64 / RATE / 8.0, "{d:?}");
+            assert!((d.snr_db as f64 - snr).abs() <= 3.0, "{d:?}");
+        }
+    }
+
+    #[test]
     fn decodes_several_and_one_under_another_by_subtraction() {
         let mode = Mode::Ft8;
         let mut win = window(mode, -10.0, 5);
@@ -805,6 +878,7 @@ pub(crate) mod tests {
     /// Real recordings (`FT8_WAV_DIR=… cargo test --release -p ft8 wav -- --ignored --nocapture`):
     /// every `<name>.wav` (12 kHz 16-bit mono, one period) is decoded and printed. Beside a
     /// `<name>.txt` of WSJT-X decodes (ft8_lib's format), at least 85% of those must be found.
+    /// `FT8_WAV_MODE=FST4-60` (any mode name) decodes another mode, such as WSJT-X's samples.
     #[test]
     #[ignore]
     fn wav() {
@@ -827,7 +901,8 @@ pub(crate) mod tests {
                 .iter()
                 .map(|b| i16::from_le_bytes(*b) as f32)
                 .collect();
-            let out = decode(&audio, Mode::Ft8, &opts());
+            let mode = std::env::var("FT8_WAV_MODE").ok().and_then(|m| Mode::from_name(&m)).unwrap_or_default();
+            let out = decode(&audio, mode, &opts());
             println!("== {} ({} decodes)", p.display(), out.len());
             let mut h = CallHashes::default();
             let mut texts = Vec::new();
