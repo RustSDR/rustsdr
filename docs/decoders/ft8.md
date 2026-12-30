@@ -51,9 +51,13 @@ JT65 is the one-minute mode FT8 replaced on most bands: 64 tones plus a sync ton
 
 JT9 carries the same messages as JT65 in only 16 Hz: 8 data tones and a sync tone, one minute per transmission. It is heard on 14.078 MHz and on the LF and MF bands. Pick the JT9 band button or JT9 as the mode. RustSDR decodes down to about −25 dB. The slow JT9 variants (2 to 30 minutes) are not decoded.
 
+## MSK144
+
+MSK144 is for meteor scatter on 6 and 2 m: the station sends its message over and over for 15 s, and you hear it only when a meteor trail reflects it for a moment, from a tenth of a second to a few seconds. RustSDR looks through each period for such pings around 1500 Hz (±100 Hz), and a one-second ping decodes down to about −6 dB. The DT column shows when in the period the ping came, as WSJT-X does. Pick an MSK144 band button (50.380 MHz in Region 1, 50.260 MHz in Regions 2 and 3, 144.360 MHz). The short messages WSJT-X sends between two stations in a contact (MSK40, `<call call> report`) are not decoded.
+
 ## Scan
 
-*🔍 Scan bands* on the card hops round the FT8 and FT4 bands in its list, 32 s on each (the FST4, JT65 and JT9 slots are longer than that), until you stop it, and lists what was decoded on each band in the latest round; click one to start the decoder there. Only the dial changes: nothing is sent. The radio is busy meanwhile.
+*🔍 Scan bands* on the card hops round the FT8 and FT4 bands in its list, 32 s on each (the FST4, JT65 and JT9 slots are longer than that, and MSK144 waits for meteors), until you stop it, and lists what was decoded on each band in the latest round; click one to start the decoder there. Only the dial changes: nothing is sent. The radio is busy meanwhile.
 
 ## Nothing decodes?
 
@@ -71,7 +75,7 @@ Amateur radio is public and unencrypted, so listening is fine. Transmitting need
 ## Links
 
 - [The FT4 and FT8 Communication Protocols (QEX article)](https://wsjt.sourceforge.io/FT4_FT8_QEX.pdf): the published description of both modes.
-- [WSJT project](https://wsjt.sourceforge.io/): the home of FT8, FT4, FST4, FST4W, JT65 and JT9.
+- [WSJT project](https://wsjt.sourceforge.io/): the home of FT8, FT4, FST4, FST4W, JT65, JT9 and MSK144.
 - [Wikipedia: FT8](https://en.wikipedia.org/wiki/FT8)
 - [Signal Identification Wiki: FT8](https://www.sigidwiki.com/wiki/FT8)
 - [IARU Region 1 band plans](https://www.iaru-r1.org/on-the-air/band-plans/)

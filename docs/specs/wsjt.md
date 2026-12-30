@@ -1,4 +1,4 @@
-# Spec: WSJT-X slow and weak-signal modes (FST4, FST4W, JT65, JT9)
+# Spec: WSJT-X slow, weak-signal and meteor-scatter modes (FST4, FST4W, JT65, JT9, MSK144)
 
 - **Spec author:** read from the WSJT-X source (GPL-3.0) by the implementer.
 - **Sources:** WSJT-X `lib/fst4/genfst4.f90`, `gen_fst4wave.f90`, `get_crc24.f90`, `encode240_101.f90`,
@@ -7,7 +7,8 @@
   `models/FrequencyList.cpp` (default dials); JT65: `lib/gen65.f90`, `setup65.f90`, `wrapkarn.c`,
   `init_rs.c`, `interleave63.f90`, `graycode65.f90`, `igray.c`, `packjt.f90`, `jt65sim.f90`; JT9:
   `lib/gen9.f90`, `entail.f90`, `encode232.f90`, `conv232.f90`, `interleave9.f90`, `jt9sync.f90`,
-  `jt9sim.f90`. See
+  `jt9sim.f90`; MSK144: `lib/genmsk_128_90.f90`, `encode_128_90.f90`, `ldpc_128_90_generator.f90`,
+  `ldpc_128_90_reordered_parity.f90`, `crc13.cpp`, `msk144sim.f90`. See
   KNOWLEDGE.md § Provenance.
 
 ## Implementation status
@@ -15,7 +16,7 @@
   CRC-24; `decode.rs` the shared FT8 decoder; `message.rs` type 0.6); `crates/jt` (JT65 and JT9:
   `message.rs` 72-bit messages, `jt65.rs` and `jt9.rs` framing, `decode.rs`); `crates/sdr-dsp/src/rs.rs`
   (GF(64) RS); `crates/wspr/src/message.rs` (shared call and grid packing), `crates/wspr/src/fec.rs`
-  (the shared K=32 code and Fano decoder); `plugins/channels/ft8` (mode setting).
+  (the shared K=32 code and Fano decoder); `crates/ft8/src/msk144.rs` (MSK144); `plugins/channels/ft8` (mode setting).
 - **Done:** FST4 at 15, 30, 60, 120, 300, 900 and 1800 s; FST4W at 120, 300, 900 and 1800 s; WSPR
   Types 1–3 inside type 0.6 (Type 1 packed, all three unpacked). A 1800 s period takes several hundred
   MB while it decodes (the whole-period spectrum).
@@ -27,6 +28,11 @@
 - **JT9 done:** one-minute JT9 (the same messages as JT65), soft bits into WSPR's Fano decoder, down to
   about −25 dB. **Not implemented:** the slow JT9 variants (2 to 30 min) and the wide fast JT9 E–H
   submodes; subtraction.
+- **MSK144 done:** 15 s periods, 77-bit messages; one 72 ms frame decodes when strong (a 0.2 s ping at +2 dB in the
+  tests), and a 1 s ping decodes down to
+  about −6 dB (2500 Hz) by averaging up to three frames. The event's `dt_s` is the time of the ping into
+  the period (as WSJT-X's T column). **Not implemented:** the short MSK40 messages (`<call call> report`),
+  30 s periods, a search wider than 1500 ± 100 Hz, OSD and a-priori decoding, transmitting.
 - **Not implemented:** WSJT-X's coherent bit metrics over 2, 4 and 8 symbols (ours use one symbol, so weak
   signals decode a few dB later than in WSJT-X); FST4W decoding without the CRC (Keff 50 against a list of
   calls heard before); the noise blanker; transmitting.
@@ -36,10 +42,12 @@
   demo `fst4_and_fst4w_on_136_khz` (ignored, slow); JT65: `jt::decode::tests::*`,
   `jt::jt65::tests::frame_and_code`, `jt::message::tests::*`, `sdr_dsp::rs::tests::jt65_code_corrects_25_symbol_errors`,
   `sdr_ch_ft8` `decodes_ft8_and_ft4_from_iq` (JT65A and JT9 from IQ), demo `jt65_and_jt9_on_20m` (ignored);
-  JT9: `jt::jt9::tests::frame_and_code`, `jt::decode::tests::decodes_each_submode_with_offsets` (JT9 at −25 dB).
+  JT9: `jt::jt9::tests::frame_and_code`, `jt::decode::tests::decodes_each_submode_with_offsets` (JT9 at −25 dB);
+  MSK144: `ft8::msk144::tests::*`, `sdr_ch_ft8` `decodes_msk144_pings_from_iq`, demo `msk144_ping_on_6m` (ignored).
 - **Deviations from this spec:** none known.
 - **`shortcut:` limits in the code:** `crates/jt/src/message.rs` (compound calls), `crates/jt/src/decode.rs`
-  (hard decisions, no subtraction, no shorthand messages).
+  (hard decisions, no subtraction, no shorthand messages), `crates/ft8/src/msk144.rs` (fixed centre, no
+  MSK40, OSD or a priori).
 
 ## Behaviour
 
@@ -103,6 +111,17 @@ and 31 zero bits → K=32 r=1/2 convolutional code with WSPR's polynomials 0xF2D
 (206 bits) → bit-reversal interleaver (encoder bit i to the i-th 8-bit reversal below 206) → one zero
 bit appended (207) → 3 bits per symbol, first bit most significant → Gray code (n XOR n>>1).
 
+### MSK144
+77 message bits + CRC-13 (polynomial 0x15D7, computed over the 77 bits zero-padded to 96, sent most
+significant bit first) → LDPC(128,90) (codeword: the 90 bits, then 38 parity bits; every bit in three
+checks) → frame of 144 bits: sync `01110010`, codeword bits 1–48, the sync again, bits 49–128. Sent as
+MSK at 2000 bit/s, 6 samples per bit at 12 kHz, tones at the centre (1500 Hz by default) ∓ 500 Hz, the
+72 ms frame repeated for the whole 15 s period. Tone sequence from the bits b (±1, b₁ first) as in
+`genmsk_128_90.f90`: for i = 1…72, tone(2i−1) = 1 − (b₂ᵢ·b₂ᵢ₋₁ + 1)/2 and
+tone(2i) = 1 + (b₂ᵢ·b₂ᵢ₊₁ − 1)/2 (b₁₄₅ = b₁), tone 1 the upper. Seen as offset QPSK with half-sine
+pulses over two bits: bit n's pulse starts 6·(n − 2) samples into the frame (bit 1 straddles the frame
+boundary), even n on the imaginary axis, odd n on the negative real axis, times the bit.
+
 ## Test vectors
 The tests encode with our own port of the WSJT-X encoder and decode in noise (FST4W-1800 was also
 checked once at −38 dB). WSJT-X publishes sample recordings (GPL-3.0) on its download site under
@@ -121,6 +140,10 @@ JT9: `130418_1742.wav` from `samples/JT9/` decodes to `JA1KAU PD0JAC -23`, `G7CN
 `CQ M0WAY IO82`, `K1JT KF4RWA 73` and `CQ GM7GAX IO75` (−24 dB); `130610_2343.wav` (JT9+JT65) as JT9 to
 `EI3HGB DD2EE JO31`, `WB8QPG IZ0MIT -11` and `CQ M0ABA JO01` (at 3.2–3.8 kHz, above the channel's
 2.8 kHz search limit, so seen only by the test with its 4 kHz limit). `JT_MODE=JT9`.
+
+MSK144: `181211_120500.wav` and `181211_120800.wav` from WSJT-X's `samples/MSK144/` decode to
+`K1JT WA4CQG EM72` (+4 dB, 8.72 s, 1487 Hz) and `CQ KD9VV EN71` (+5 dB, 12.13 s, 1496 Hz), one frame each
+(ignored test `ft8::msk144::tests::msk144_wav`, `MSK144_WAV_DIR`).
 
 ## Open questions
 - Coherent block metrics would bring FST4's threshold close to WSJT-X's.

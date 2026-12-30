@@ -850,9 +850,10 @@ fn scan_bands(id: &str) -> Vec<&'static sdr_catalog::DecoderBand> {
     (0..d.bands().len()).map(|i| d.band(i)).filter(|b| !slow_slots(&b.preset)).chain(extra_bands(id)).collect()
 }
 
-/// FST4's and JT65's slots outlast the FT8 card's dwell: their bands (last on the card) are not scanned.
+/// FST4's, JT65's and JT9's slots outlast the FT8 card's dwell, and MSK144 waits for meteors: their
+/// bands (last on the card) are not scanned.
 fn slow_slots(preset: &str) -> bool {
-    preset.starts_with("FST4") || preset.starts_with("JT")
+    preset.starts_with("FST4") || preset.starts_with("JT") || preset == "MSK144"
 }
 
 impl App {

@@ -677,6 +677,18 @@
   "decode": [{"id": "ft8", "preset": "JT9"}]
  },
  {
+  "id": "msk144",
+  "name": "MSK144",
+  "group": "Amateur",
+  "about": "Meteor scatter: short bursts of 2000 bit/s MSK, repeated through 15 s periods, decoded from pings of a fraction of a second when a meteor trail reflects them.",
+  "ranges_hz": [[50260000, 50263000], [50380000, 50383000], [70230000, 70233000], [144150000, 144153000], [144360000, 144363000], [432360000, 432363000]],
+  "width_hz": [2000.0, 3200.0],
+  "modulation": "MSK",
+  "symbol_rate": [2000.0],
+  "listen": {"mode": "Usb", "bandwidth_hz": 3200.0},
+  "decode": [{"id": "ft8", "preset": "MSK144"}]
+ },
+ {
   "id": "freedv",
   "name": "FreeDV digital voice",
   "group": "Amateur",

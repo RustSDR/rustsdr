@@ -1546,6 +1546,17 @@ fn fst4_and_fst4w_on_136_khz() {
 }
 
 #[test]
+#[ignore = "slow in debug builds: a whole MSK144 period"]
+fn msk144_ping_on_6m() {
+    let start = (MINUTE / 30.0).ceil() * 30.0 - 1.0;
+    let ev = one_period(50.38e6, start, 17.0, 1, |clock| {
+        Box::new(sdr_ch_ft8::Ft8::new(sdr_ch_ft8::Settings { mode: sdr_ch_ft8::Mode::Msk144, ..Default::default() }, 250e3, clock).unwrap())
+    });
+    let texts: Vec<&str> = ev.iter().filter_map(|e| e.payload["text"].as_str()).collect();
+    assert!(texts.contains(&"CQ OZ1RST JO65"), "{ev:?}");
+}
+
+#[test]
 #[ignore = "slow in debug builds: a whole JT65 and JT9 minute"]
 fn jt65_and_jt9_on_20m() {
     let start = (MINUTE / 120.0).ceil() * 120.0 - 1.0;

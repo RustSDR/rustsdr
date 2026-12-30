@@ -15,7 +15,13 @@ pub struct Code {
     checks: Vec<Vec<(usize, usize)>>,
 }
 
-fn load(k: usize, generator: &str, parity: &str) -> Code {
+/// Check → its bits and, for each, which of the bit's three checks it is.
+pub(crate) type Checks = Vec<Vec<(usize, usize)>>;
+
+/// A code's generator rows (row i: the message bits parity bit i sums) and its checks (check →
+/// its bits and, for each, which of the bit's three checks it is), from the data files: generator
+/// rows in hex, and per codeword bit (of `n`) its three checks counted from 1. Shared with MSK144.
+pub(crate) fn load_matrices(n: usize, k: usize, generator: &str, parity: &str) -> (Vec<Vec<u8>>, Checks) {
     // Hex rows, the first bit the top bit of the first digit; trailing bits past k are padding.
     let generator = generator
         .lines()
@@ -30,12 +36,17 @@ fn load(k: usize, generator: &str, parity: &str) -> Code {
             bits[..k].to_vec()
         })
         .collect();
-    let mut checks = vec![Vec::new(); N - k];
-    for (n, l) in parity.lines().enumerate() {
+    let mut checks = vec![Vec::new(); n - k];
+    for (bit, l) in parity.lines().enumerate() {
         for (slot, r) in l.split(' ').enumerate() {
-            checks[r.parse::<usize>().unwrap() - 1].push((n, slot));
+            checks[r.parse::<usize>().unwrap() - 1].push((bit, slot));
         }
     }
+    (generator, checks)
+}
+
+fn load(k: usize, generator: &str, parity: &str) -> Code {
+    let (generator, checks) = load_matrices(N, k, generator, parity);
     Code { k, generator, checks }
 }
 

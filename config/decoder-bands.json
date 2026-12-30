@@ -615,6 +615,24 @@
     "hz": 14078000,
     "about": "JT9: one-minute contacts in 16 Hz, JT65's narrow companion",
     "preset": "JT9"
+   },
+   {
+    "label": "MSK144 6 m · 50.380 MHz",
+    "hz": 50380000,
+    "about": "MSK144: meteor scatter pings (Region 1 calling frequency)",
+    "preset": "MSK144"
+   },
+   {
+    "label": "MSK144 6 m · 50.260 MHz",
+    "hz": 50260000,
+    "about": "MSK144: meteor scatter pings (Regions 2 and 3)",
+    "preset": "MSK144"
+   },
+   {
+    "label": "MSK144 2 m · 144.360 MHz",
+    "hz": 144360000,
+    "about": "MSK144: meteor scatter pings on 2 m",
+    "preset": "MSK144"
    }
   ]
  },

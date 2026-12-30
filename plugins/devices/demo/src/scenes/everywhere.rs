@@ -1,6 +1,6 @@
 //! A signal for every band of every decoder card: the scene transmitters again on the other
 //! channels the cards offer (moved copies, built only once inside the span like the rest), and the
-//! kinds the scenes lack: AM amateur TV on 70 cm, BLE on channels 38/39, Zigbee (and its 868.3 MHz BPSK), FT4, FST4, FST4W, JT65, JT9, MF DSC, DWD
+//! kinds the scenes lack: AM amateur TV on 70 cm, BLE on channels 38/39, Zigbee (and its 868.3 MHz BPSK), FT4, FST4, FST4W, JT65, JT9, MSK144, MF DSC, DWD
 //! RTTY, a wM-Bus S1 meter, nRF24 links, an ANT+ heart-rate strap, MeshCore, FM SSTV (with tone calls on 145.500 MHz) and GLONASS.
 
 use super::*;
@@ -79,6 +79,7 @@ pub fn extra() -> Vec<Emitter> {
         jt(14.076e6, jt::Mode::Jt65A),
         jt(7.076e6, jt::Mode::Jt65A),
         jt(14.078e6, jt::Mode::Jt9),
+        msk144(50.38e6),
         dwd_rtty(),
         dsc_mf(),
         wmbus_s1(),
@@ -145,6 +146,24 @@ fn wsjt(dial: f64, audio: f64, mode: ft8::Mode) -> Emitter {
             })
             .collect();
         (2.0 * mode.period_s(), bursts)
+    })
+}
+
+/// MSK144 meteor pings on the `dial` (USB, centre 1500 Hz): a CQ ping in one 15 s period, the
+/// answer in the next.
+fn msk144(dial: f64) -> Emitter {
+    use ft8::msk144::{CENTRE_HZ, tones};
+    emitter(dial + CENTRE_HZ, 1_300.0, 0.004, || {
+        let rate = 12_000.0;
+        let bursts = [("CQ OZ1RST JO65", 3.0, 0.5), ("OZ1RST DL2ABC JO62", 18.0, 0.7)]
+            .iter()
+            .map(|(text, at, secs)| {
+                let t = tones(&ft8::pack(text).expect("valid message"));
+                let freq = (0..(secs * rate) as usize).map(|i| if t[i / 6 % t.len()] == 1 { 500.0 } else { -500.0 }).collect();
+                (*at, Track::fm(rate, freq))
+            })
+            .collect();
+        (30.0, bursts)
     })
 }
 

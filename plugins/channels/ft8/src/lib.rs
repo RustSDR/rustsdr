@@ -1,4 +1,4 @@
-//! FT8/FT4, FST4/FST4W, JT65 and JT9 receiver channel. USB-demodulates its slice (tones 0 … 3.2 kHz
+//! FT8/FT4, FST4/FST4W, JT65, JT9 and MSK144 receiver channel. USB-demodulates its slice (tones 0 … 3.2 kHz
 //! above the channel centre = dial frequency), resamples to 12 kHz, cuts the audio into
 //! UTC-aligned periods and decodes each period when it ends. Emits one `ft8` event per decoded
 //! message: `{mode, text, call_to, call_de, grid, report_db, snr_db, dt_s, freq_hz, utc, ap}`
@@ -22,12 +22,13 @@ const AUDIO_TOP_HZ: f64 = 3_200.0;
 /// The local clock may disagree with the sample count by this much (s) before we re-anchor.
 const MAX_DRIFT_S: f64 = 2.0;
 
-/// The channel's modes: FT8, FT4, FST4 and FST4W (crate `ft8`), JT65 A–C and JT9 (crate `jt`), by
-/// name in settings and events ("FT8", "FST4-60", "JT65A", "JT9").
+/// The channel's modes: FT8, FT4, FST4 and FST4W (crate `ft8`), MSK144 (`ft8::msk144`), JT65 A–C
+/// and JT9 (crate `jt`), by name in settings and events ("FT8", "FST4-60", "MSK144", "JT65A", "JT9").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Ft(ft8::Mode),
     Jt(jt::Mode),
+    Msk144,
 }
 
 impl Default for Mode {
@@ -53,28 +54,35 @@ impl Mode {
         match self {
             Mode::Ft(m) => m.name(),
             Mode::Jt(m) => m.name(),
+            Mode::Msk144 => "MSK144",
         }
     }
     pub fn from_name(s: &str) -> Option<Mode> {
+        if s == "MSK144" {
+            return Some(Mode::Msk144);
+        }
         ft8::Mode::from_name(s).map(Mode::Ft).or_else(|| jt::Mode::from_name(s).map(Mode::Jt))
     }
     pub fn period_s(self) -> f64 {
         match self {
             Mode::Ft(m) => m.period_s(),
             Mode::Jt(m) => m.period_s(),
+            Mode::Msk144 => ft8::msk144::PERIOD_S,
         }
     }
-    /// Samples (at 12 kHz) of one whole transmission.
+    /// Samples (at 12 kHz) of one whole transmission (MSK144: two frames, enough for a ping).
     fn tx_samples(self) -> usize {
         match self {
             Mode::Ft(m) => m.nsym() * m.nsps(),
             Mode::Jt(m) => (m.nsym() as f64 * m.sps()) as usize,
+            Mode::Msk144 => 2 * 864,
         }
     }
     fn bandwidth(self) -> f64 {
         match self {
             Mode::Ft(m) => m.bandwidth(),
             Mode::Jt(m) => m.bandwidth(),
+            Mode::Msk144 => 2_400.0,
         }
     }
 }
@@ -121,7 +129,7 @@ impl RxChannelPlugin for Ft8Plugin {
     fn descriptor(&self) -> ChannelDescriptor {
         ChannelDescriptor {
             id: "ft8",
-            name: "FT8/FT4/FST4/JT65/JT9",
+            name: "FT8/FT4/FST4/JT65/JT9/MSK144",
             min_sample_rate: RATE,
         }
     }
@@ -149,12 +157,14 @@ type Batch = (f64, Found);
 enum Found {
     Ft(Vec<Decoded>),
     Jt(Vec<jt::Decoded>),
+    Msk(Vec<ft8::msk144::Decoded>),
 }
 
 fn run_decoder(audio: &[f32], mode: Mode, opts: &Options) -> Found {
     match mode {
         Mode::Ft(m) => Found::Ft(ft8::decode(audio, m, opts)),
         Mode::Jt(m) => Found::Jt(jt::decode(audio, m, &jt::decode::Options { min_hz: opts.min_hz, max_hz: opts.max_hz })),
+        Mode::Msk144 => Found::Msk(ft8::msk144::decode(audio)),
     }
 }
 
@@ -264,6 +274,19 @@ impl Ft8 {
                 out.events.extend(d.iter().map(|d| jt_event(d, utc)));
                 return;
             }
+            Found::Msk(mut d) => {
+                // In the order the pings came; `dt_s` is the ping's time into the period.
+                d.sort_by(|a, b| a.t_s.total_cmp(&b.t_s));
+                for d in &d {
+                    ft8::unpack(&d.bits, &mut self.hashes);
+                }
+                for d in &d {
+                    if let Some(m) = ft8::unpack(&d.bits, &mut self.hashes) {
+                        out.events.push(payload(&m, "MSK144", d.snr_db, d.t_s, d.freq_hz, utc, 0));
+                    }
+                }
+                return;
+            }
         };
         decoded.sort_by(|a, b| a.freq_hz.total_cmp(&b.freq_hz));
         // Two rounds, so a hash sent before its full call in the same period still resolves.
@@ -284,19 +307,23 @@ fn bits(d: &Decoded) -> [u8; 77] {
 
 /// The `ft8` event payload for a decoded message.
 pub fn event(m: &Message, d: &Decoded, utc: f64) -> PluginEvent {
+    payload(m, d.mode.name(), d.snr_db, d.dt_s, d.freq_hz, utc, d.ap)
+}
+
+fn payload(m: &Message, mode: &str, snr_db: i32, dt_s: f64, freq_hz: f64, utc: f64, ap: u8) -> PluginEvent {
     let payload = serde_json::json!({
-        "mode": d.mode.name(),
+        "mode": mode,
         "text": m.text,
         "call_to": m.call_to,
         "call_de": m.call_de,
         "grid": m.grid,
         "report_db": m.report_db,
-        "snr_db": d.snr_db,
-        "dt_s": d.dt_s,
-        "freq_hz": d.freq_hz,
+        "snr_db": snr_db,
+        "dt_s": dt_s,
+        "freq_hz": freq_hz,
         "utc": utc,
         // WSJT-X's "a1" … "a3": the a-priori type the decode needed (0: none).
-        "ap": d.ap,
+        "ap": ap,
     });
     PluginEvent {
         source: 0,
@@ -412,6 +439,7 @@ mod tests {
         assert!(parse(serde_json::json!({"mode": "FT9"})).is_err());
         assert_eq!(parse(serde_json::json!({"mode": "FST4W-120"})).unwrap().mode, ft8::Mode::Fst4w(120).into());
         assert_eq!(parse(serde_json::json!({"mode": "JT65B"})).unwrap().mode, jt::Mode::Jt65B.into());
+        assert_eq!(parse(serde_json::json!({"mode": "MSK144"})).unwrap().mode, Mode::Msk144);
         assert_eq!(serde_json::to_value(Mode::Jt(jt::Mode::Jt65C)).unwrap(), "JT65C");
         // The station being worked arrives alone and keeps the mode.
         let mut ch = Ft8::new(Settings { mode: ft4, ..Default::default() }, RATE, Box::new(|| 0.0)).unwrap();
@@ -438,6 +466,8 @@ mod tests {
             let (w, start_s) = match mode {
                 Mode::Ft(m) => (ft8::modem::waveform(&m.encode(&ft8::pack(text).unwrap()), m, f0, rate), m.start_s()),
                 Mode::Jt(m) => (jt::waveform(&m.encode(&jt::pack(text)), m, f0, rate), m.start_s()),
+                // A 2 s ping 3 s into the period.
+                Mode::Msk144 => (ft8::msk144::waveform(&ft8::msk144::tones(&ft8::pack(text).unwrap()), f0, rate, (2.0 * rate) as usize), 3.0),
             };
             let start = ((first + k as f64 * period + start_s - t_start) * rate) as usize;
             for (i, s) in w.iter().enumerate() {
@@ -531,6 +561,21 @@ mod tests {
                 assert_eq!(ev[1].payload["report_db"], -11);
             }
         }
+    }
+
+    #[test]
+    fn decodes_msk144_pings_from_iq() {
+        let texts = ["CQ K1ABC FN42", "K1ABC W9XYZ R-07"];
+        let ev = run(Mode::Msk144, &texts, 0.0);
+        assert_eq!(ev.len(), 2, "{ev:?}");
+        for (e, text) in ev.iter().zip(texts) {
+            let p = &e.payload;
+            assert_eq!((p["text"].as_str(), p["mode"].as_str()), (Some(text), Some("MSK144")), "{p}");
+            assert!((p["freq_hz"].as_f64().unwrap() - 1_500.0).abs() < 3.0, "{p}");
+            // Somewhere in the ping.
+            assert!((3.0..5.0).contains(&p["dt_s"].as_f64().unwrap()), "{p}");
+        }
+        assert_eq!(ev[1].payload["utc"].as_f64(), Some(1_700_000_100.0 + 15.0));
     }
 
     #[test]
