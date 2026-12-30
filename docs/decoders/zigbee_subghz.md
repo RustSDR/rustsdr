@@ -20,7 +20,7 @@ Both rates are decoded at once wherever the decoder is placed. Most Zigbee produ
 
 ## What you will see in RustSDR
 
-Each device appears in the device table with its network (PAN ID), short address and, when not encrypted, the Zigbee cluster (on/off, level, temperature…), and the rate it was heard at. Most Zigbee traffic is encrypted and shown as such. Long (64-bit) addresses are never shown: each device gets a number that lasts only this session. Frames whose check fails are not listed, as each rate's receiver now and then locks on to the other rate's frames.
+Each device appears in the device table with its network (PAN ID), short address and, when not encrypted, the Zigbee cluster (on/off, level, temperature…), and the rate it was heard at. Most Zigbee traffic is encrypted and shown as such. Long (64-bit) addresses are never shown: each device gets a number that lasts only this session. Frames whose check fails are not listed, as each rate's receiver now and then locks on to the other rate's frames. Under the device table, the **Network map** lists per network which devices exchange frames with each other over one radio hop and how many (broadcasts left out).
 
 ## Nothing decodes?
 

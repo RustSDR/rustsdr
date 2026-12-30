@@ -876,6 +876,8 @@ pub(crate) struct DecoderState {
     /// (app time, text) lines: JS8 messages, APRS packets.
     pub log: VecDeque<(f64, String, Value)>,
     pub devices: BTreeMap<String, Device>,
+    /// The 802.15.4 decoders' network map: who exchanges frames with whom.
+    pub netmap: super::netmap::NetMap,
     pub raw: VecDeque<(f64, Value)>,
     /// The decoder started last, so switching to another one clears the shared message list.
     pub last_started: Option<&'static str>,
@@ -2395,6 +2397,9 @@ impl App {
                 if sid.is_some() {
                     d.sid = sid;
                 }
+                if matches!(kind, "zigbee" | "zigbee_subghz" | "wisun") {
+                    st.netmap.add(kind, &p);
+                }
                 d.count += 1;
                 d.seen = now;
                 d.last = p;
@@ -3818,6 +3823,7 @@ impl App {
                         }
                     }
                 });
+                st.netmap.ui(ui, id);
                 // What your own devices give away: the hour-of-day pattern of each starred device.
                 let mine: Vec<&OwnDevice> = self
                     .prefs

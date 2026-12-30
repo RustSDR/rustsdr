@@ -59,6 +59,7 @@ pub mod jog;
 pub mod licences;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod network;
+pub mod netmap;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod nmea;
 #[cfg(not(target_arch = "wasm32"))]

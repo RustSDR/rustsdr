@@ -140,6 +140,8 @@ What changed for users, newest first. The git history has the detail.
   issued and the sending station, plus the end of message; the three copies of a burst show once.
 
 ### Decoders improved
+- Zigbee, Zigbee on 868 / 915 MHz and Wi-SUN: a network map under the device table lists, per
+  network, which devices exchange frames over one radio hop and how many.
 - Bluetooth LE adverts on the 2 Mbit/s and long-range (Coded, 500 and 125 kbit/s) modes, and
   extended adverts with the packets they point to on the 37 other channels; each advert says its mode.
 - JS8 messages as JS8Call-improved: replies to MSGS?, heartbeats and messages say how many more

@@ -23,7 +23,7 @@ A network stays on one channel. Devices send when used and report every so often
 
 ## What you will see in RustSDR
 
-Each frame shows the network (PAN ID), the short addresses of sender and receiver, and the frame type (beacon, data, acknowledgement, command). When the network layer is not encrypted, the cluster is shown too, for example on/off, level or temperature. Encrypted frames are marked as encrypted. Frames whose checksum fails are listed without content.
+Each frame shows the network (PAN ID), the short addresses of sender and receiver, and the frame type (beacon, data, acknowledgement, command). When the network layer is not encrypted, the cluster is shown too, for example on/off, level or temperature. Encrypted frames are marked as encrypted. Frames whose checksum fails are listed without content. Under the device table, the **Network map** lists per network which devices exchange frames with each other over one radio hop and how many (broadcasts left out).
 
 ## Thread
 
