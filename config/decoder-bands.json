@@ -609,6 +609,12 @@
     "hz": 7076000,
     "about": "JT65: one-minute contacts, the mode before FT8",
     "preset": "JT65A"
+   },
+   {
+    "label": "JT9 20 m · 14.078 MHz",
+    "hz": 14078000,
+    "about": "JT9: one-minute contacts in 16 Hz, JT65's narrow companion",
+    "preset": "JT9"
    }
   ]
  },

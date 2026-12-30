@@ -1,4 +1,4 @@
-//! FT8/FT4, FST4/FST4W and JT65 receiver channel. USB-demodulates its slice (tones 0 … 3.2 kHz
+//! FT8/FT4, FST4/FST4W, JT65 and JT9 receiver channel. USB-demodulates its slice (tones 0 … 3.2 kHz
 //! above the channel centre = dial frequency), resamples to 12 kHz, cuts the audio into
 //! UTC-aligned periods and decodes each period when it ends. Emits one `ft8` event per decoded
 //! message: `{mode, text, call_to, call_de, grid, report_db, snr_db, dt_s, freq_hz, utc, ap}`
@@ -22,8 +22,8 @@ const AUDIO_TOP_HZ: f64 = 3_200.0;
 /// The local clock may disagree with the sample count by this much (s) before we re-anchor.
 const MAX_DRIFT_S: f64 = 2.0;
 
-/// The channel's modes: FT8, FT4, FST4 and FST4W (crate `ft8`) and JT65 A–C (crate `jt`), by
-/// name in settings and events ("FT8", "FST4-60", "JT65A").
+/// The channel's modes: FT8, FT4, FST4 and FST4W (crate `ft8`), JT65 A–C and JT9 (crate `jt`), by
+/// name in settings and events ("FT8", "FST4-60", "JT65A", "JT9").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Ft(ft8::Mode),
@@ -121,7 +121,7 @@ impl RxChannelPlugin for Ft8Plugin {
     fn descriptor(&self) -> ChannelDescriptor {
         ChannelDescriptor {
             id: "ft8",
-            name: "FT8/FT4/FST4/JT65",
+            name: "FT8/FT4/FST4/JT65/JT9",
             min_sample_rate: RATE,
         }
     }
@@ -143,7 +143,7 @@ fn parse(v: Value) -> Result<Settings> {
     }
 }
 
-/// A period's decodes: the UTC of its start, and the FT-family or the JT65 ones.
+/// A period's decodes: the UTC of its start, and the FT-family or the JT65/JT9 ones.
 type Batch = (f64, Found);
 
 enum Found {
@@ -305,7 +305,7 @@ pub fn event(m: &Message, d: &Decoded, utc: f64) -> PluginEvent {
     }
 }
 
-/// The `ft8` event payload for a JT65 decode (no a-priori decoding: `ap` is 0).
+/// The `ft8` event payload for a JT65 or JT9 decode (no a-priori decoding: `ap` is 0).
 pub fn jt_event(d: &jt::Decoded, utc: f64) -> PluginEvent {
     let m = &d.message;
     let payload = serde_json::json!({
@@ -437,7 +437,7 @@ mod tests {
         for (k, text) in texts.iter().enumerate() {
             let (w, start_s) = match mode {
                 Mode::Ft(m) => (ft8::modem::waveform(&m.encode(&ft8::pack(text).unwrap()), m, f0, rate), m.start_s()),
-                Mode::Jt(m) => (jt::jt65::waveform(&m.encode(&jt::pack(text)), m, f0, rate), m.start_s()),
+                Mode::Jt(m) => (jt::waveform(&m.encode(&jt::pack(text)), m, f0, rate), m.start_s()),
             };
             let start = ((first + k as f64 * period + start_s - t_start) * rate) as usize;
             for (i, s) in w.iter().enumerate() {
@@ -503,6 +503,7 @@ mod tests {
             (ft8::Mode::Ft4.into(), ["CQ TEST K1ABC FN42", "K1ABC W9XYZ R 17B EMA"]),
             (ft8::Mode::Fst4(15).into(), ["CQ K1ABC FN42", "K1ABC W9XYZ -11"]),
             (Mode::Jt(jt::Mode::Jt65A), ["CQ K1ABC FN42", "K1ABC W9XYZ -11"]),
+            (Mode::Jt(jt::Mode::Jt9), ["CQ K1ABC FN42", "K1ABC W9XYZ -11"]),
         ] {
             let ev = run(mode, &texts, 0.0);
             assert_eq!(ev.len(), 2, "{mode:?}: {ev:?}");

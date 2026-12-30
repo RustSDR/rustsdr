@@ -1,6 +1,6 @@
 [package]
 name = "jt"
-description = "JT65 and JT9 modems and their 72-bit messages, ported from WSJT-X (GPL-3.0): Reed-Solomon RS(63,12) and the K=32 convolutional code with a Fano decoder."
+description = "JT65 and JT9 modems and their 72-bit messages, ported from WSJT-X (GPL-3.0): Reed-Solomon RS(63,12), and for JT9 WSPR's K=32 convolutional code and Fano decoder."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

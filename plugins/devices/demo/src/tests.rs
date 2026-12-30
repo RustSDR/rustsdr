@@ -1546,14 +1546,16 @@ fn fst4_and_fst4w_on_136_khz() {
 }
 
 #[test]
-#[ignore = "slow in debug builds: a whole JT65 minute"]
-fn jt65_on_20m() {
+#[ignore = "slow in debug builds: a whole JT65 and JT9 minute"]
+fn jt65_and_jt9_on_20m() {
     let start = (MINUTE / 120.0).ceil() * 120.0 - 1.0;
-    let ev = one_period(14.076e6, start, 62.0, 1, |clock| {
-        Box::new(sdr_ch_ft8::Ft8::new(sdr_ch_ft8::Settings { mode: jt::Mode::Jt65A.into(), ..Default::default() }, 250e3, clock).unwrap())
-    });
-    let texts: Vec<&str> = ev.iter().filter_map(|e| e.payload["text"].as_str()).collect();
-    assert!(texts.contains(&"CQ OZ1RST JO65"), "{ev:?}");
+    for (dial, mode) in [(14.076e6, jt::Mode::Jt65A), (14.078e6, jt::Mode::Jt9)] {
+        let ev = one_period(dial, start, 62.0, 1, |clock| {
+            Box::new(sdr_ch_ft8::Ft8::new(sdr_ch_ft8::Settings { mode: mode.into(), ..Default::default() }, 250e3, clock).unwrap())
+        });
+        let texts: Vec<&str> = ev.iter().filter_map(|e| e.payload["text"].as_str()).collect();
+        assert!(texts.contains(&"CQ OZ1RST JO65"), "{mode:?}: {ev:?}");
+    }
 }
 
 #[test]

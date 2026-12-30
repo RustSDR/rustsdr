@@ -1,15 +1,16 @@
-//! Receive side: finds and decodes JT65 signals in one 60 s period of 12 kHz audio.
+//! Receive side: finds and decodes JT65 and JT9 signals in one 60 s period of 12 kHz audio.
 //!
 //! Coarse search on a spectrogram (one-symbol windows at half-symbol steps, half-tone bins) for
 //! the sync tone following the sync vector; per candidate a complex baseband of the whole period,
-//! fine time and frequency on the sync symbols, the power of every tone in every symbol, then hard
-//! decisions into the Reed-Solomon decoder (Berlekamp–Massey, up to 25 symbol errors).
+//! fine time and frequency on the sync symbols, the power of every tone in every symbol, then for
+//! JT65 hard decisions into the Reed-Solomon decoder (Berlekamp–Massey, up to 25 symbol errors),
+//! for JT9 soft bits into the Fano decoder.
 //!
-//! shortcut: hard decisions only; WSJT-X's soft-decision (Koetter–Vardy / FT) decoder reaches about
-//! 2–3 dB further. No subtraction of decoded signals, and the two-tone shorthand messages (RO, RRR,
-//! 73) and the inverted sync of "OOO" messages are not read.
+//! shortcut: JT65 hard decisions only; WSJT-X's soft-decision (Koetter–Vardy / FT) decoder reaches
+//! about 2–3 dB further. No subtraction of decoded signals, and the two-tone shorthand messages
+//! (RO, RRR, 73) and the inverted sync of "OOO" messages are not read.
 
-use crate::{Message, Mode, jt65, message};
+use crate::{Message, Mode, jt65, jt9, message};
 use num_complex::Complex32;
 use rustfft::FftPlanner;
 use sdr_dsp::cis;
@@ -50,10 +51,6 @@ const DT_REACH_S: f64 = 2.5;
 /// Candidates whose sync-tone power on sync symbols is at least this many times that on data
 /// symbols (noise alone gives about 1 ± 0.2).
 const MIN_SYNC: f32 = 1.5;
-
-fn sync(_mode: Mode) -> &'static [u8] {
-    &jt65::SYNC
-}
 
 /// Decodes every signal of `mode` in `audio`: 12 kHz samples starting at a period boundary
 /// (missing samples count as silence). The scale of the samples does not matter.
@@ -102,7 +99,7 @@ fn candidates(dd: &[f32], mode: Mode, opts: &Options, planner: &mut FftPlanner<f
             buf[ia..=ib].iter().map(|c| c.norm_sqr()).collect()
         })
         .collect();
-    let sync = sync(mode);
+    let sync = mode.sync();
     let (nsync, ndata) = (sync.iter().filter(|y| **y == 1).count() as f32, sync.iter().filter(|y| **y == 0).count() as f32);
     let jc = (mode.start_s() / (step / RATE)).round() as isize;
     let jz = (DT_REACH_S / (step / RATE)).round() as isize;
@@ -146,7 +143,7 @@ fn decode_one(spectrum: &[Complex32], mode: Mode, f: f64, s0: f64, planner: &mut
     let nfft1 = spectrum.len();
     let (baud, spacing, ntones) = (mode.baud(), mode.spacing(), mode.tones());
     // Baseband: sync tone at 0 Hz, wide enough for every tone.
-    let ndown = 32 / spacing;
+    let ndown = if mode == Mode::Jt9 { 64 } else { 32 / spacing };
     let nfft2 = nfft1 / ndown;
     let fs2 = RATE / ndown as f64;
     let df1 = RATE / nfft1 as f64;
@@ -178,7 +175,7 @@ fn decode_one(spectrum: &[Complex32], mode: Mode, f: f64, s0: f64, planner: &mut
         }
         acc
     };
-    let sync = sync(mode);
+    let sync = mode.sync();
     let sync_power = |cd: &[Complex32], i0: isize| -> f32 {
         sync.iter().enumerate().filter(|(_, y)| **y == 1).map(|(k, _)| corr(cd, i0, k, 0).norm_sqr()).sum()
     };
@@ -200,20 +197,24 @@ fn decode_one(spectrum: &[Complex32], mode: Mode, f: f64, s0: f64, planner: &mut
     i0 = best_time(&cd, i0, 3);
 
     let s2: Vec<Vec<f32>> = (0..mode.nsym()).map(|k| (0..ntones).map(|t| corr(&cd, i0, k, t).norm_sqr()).collect()).collect();
-    let data: Vec<usize> = (0..mode.nsym()).filter(|k| sync[*k] == 0).collect();
-    let hard: [u8; 63] = std::array::from_fn(|j| {
-        let ps = &s2[data[j]][2..];
-        (0..64).max_by(|a, b| ps[*a].total_cmp(&ps[*b])).unwrap() as u8
-    });
-    let (dat, errors) = jt65::decode(&hard)?;
+    let (dat, errors) = if mode == Mode::Jt9 {
+        jt9::decode(&s2)?
+    } else {
+        let data: Vec<usize> = (0..mode.nsym()).filter(|k| sync[*k] == 0).collect();
+        let hard: [u8; 63] = std::array::from_fn(|j| {
+            let ps = &s2[data[j]][2..];
+            (0..64).max_by(|a, b| ps[*a].total_cmp(&ps[*b])).unwrap() as u8
+        });
+        jt65::decode(&hard)?
+    };
     let message = message::unpack(&dat)?;
     // SNR: power in the sent tones above the mean of the others, one bin (= baud) scaled to 2500 Hz.
-    let tones = jt65::tones(&dat);
+    let tones = mode.encode(&dat);
     let (mut sp, mut np) = (0f64, 0f64);
     for (ps, t) in s2.iter().zip(tones) {
         let on = ps[t as usize] as f64;
         sp += on;
-        np += (ps.iter().sum::<f32>() as f64 - on) / (ntones - 2) as f64;
+        np += (ps.iter().sum::<f32>() as f64 - on) / (ntones - 1) as f64;
     }
     let ratio = ((sp - np) / np.max(1e-30)).max(1e-6) * baud / 2500.0;
     Some(Decoded {
@@ -249,7 +250,7 @@ pub(crate) mod tests {
 
     pub fn add(win: &mut [f32], tones: &[u8], mode: Mode, f0: f64, dt: f64) {
         let start = ((mode.start_s() + dt) * RATE).round() as usize;
-        for (w, s) in win[start..].iter_mut().zip(jt65::waveform(tones, mode, f0, RATE)) {
+        for (w, s) in win[start..].iter_mut().zip(crate::waveform(tones, mode, f0, RATE)) {
             *w += s.im;
         }
     }
@@ -260,6 +261,7 @@ pub(crate) mod tests {
             (Mode::Jt65A, "CQ K1ABC FN42", -20.0),
             (Mode::Jt65B, "K1ABC W9XYZ R-15", -19.0),
             (Mode::Jt65C, "TNX BOB 73 GL", -18.0),
+            (Mode::Jt9, "K1ABC W9XYZ +05", -25.0),
         ]
         .into_iter()
         .enumerate()
@@ -284,14 +286,14 @@ pub(crate) mod tests {
         }
     }
 
-    /// WSJT-X's sample recordings (`JT65_WAV_DIR=… cargo test -p jt jt65_wav -- --ignored
+    /// WSJT-X's sample recordings (`JT_WAV_DIR=… cargo test -p jt wav -- --ignored
     /// --nocapture`): every `<name>.wav` (12 kHz 16-bit mono, one period) is decoded as JT65A, or
-    /// `JT65_MODE=JT65B`, and printed.
+    /// `JT_MODE=JT65B` / `JT9`, and printed.
     #[test]
     #[ignore]
-    fn jt65_wav() {
-        let Ok(dir) = std::env::var("JT65_WAV_DIR") else { return };
-        let mode = std::env::var("JT65_MODE").ok().and_then(|m| Mode::from_name(&m)).unwrap_or_default();
+    fn wav() {
+        let Ok(dir) = std::env::var("JT_WAV_DIR") else { return };
+        let mode = std::env::var("JT_MODE").ok().and_then(|m| Mode::from_name(&m)).unwrap_or_default();
         let mut paths: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "wav")).collect();
         paths.sort();
         for p in paths {

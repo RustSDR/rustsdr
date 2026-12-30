@@ -665,6 +665,18 @@
   "decode": [{"id": "ft8", "preset": "JT65A"}]
  },
  {
+  "id": "jt9",
+  "name": "JT9",
+  "group": "Amateur",
+  "about": "One-minute weak-signal contacts in 16 Hz: 8 data tones and a sync tone, the narrow companion of JT65 on HF and LF.",
+  "ranges_hz": [[136000, 139000], [474200, 477200], [1839000, 1842000], [3572000, 3575000], [7078000, 7081000], [10140000, 10143000], [14078000, 14081000], [18104000, 18107000], [21078000, 21081000], [24919000, 24922000], [28078000, 28081000], [50312000, 50315000]],
+  "width_hz": [16.0, 3200.0],
+  "modulation": "9-FSK",
+  "symbol_rate": [1.736],
+  "listen": {"mode": "Usb", "bandwidth_hz": 3200.0},
+  "decode": [{"id": "ft8", "preset": "JT9"}]
+ },
+ {
   "id": "freedv",
   "name": "FreeDV digital voice",
   "group": "Amateur",

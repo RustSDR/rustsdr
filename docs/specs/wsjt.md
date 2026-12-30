@@ -1,18 +1,21 @@
-# Spec: WSJT-X slow and weak-signal modes (FST4, FST4W, JT65)
+# Spec: WSJT-X slow and weak-signal modes (FST4, FST4W, JT65, JT9)
 
 - **Spec author:** read from the WSJT-X source (GPL-3.0) by the implementer.
 - **Sources:** WSJT-X `lib/fst4/genfst4.f90`, `gen_fst4wave.f90`, `get_crc24.f90`, `encode240_101.f90`,
   `encode240_74.f90`, `ldpc_240_101_generator.f90`, `ldpc_240_101_parity.f90`, `ldpc_240_74_generator.f90`,
   `ldpc_240_74_parity.f90`, `fst4sim.f90`, `lib/fst4_decode.f90`, `lib/77bit/packjt77.f90` (type 0.6),
   `models/FrequencyList.cpp` (default dials); JT65: `lib/gen65.f90`, `setup65.f90`, `wrapkarn.c`,
-  `init_rs.c`, `interleave63.f90`, `graycode65.f90`, `igray.c`, `packjt.f90`, `jt65sim.f90`. See
+  `init_rs.c`, `interleave63.f90`, `graycode65.f90`, `igray.c`, `packjt.f90`, `jt65sim.f90`; JT9:
+  `lib/gen9.f90`, `entail.f90`, `encode232.f90`, `conv232.f90`, `interleave9.f90`, `jt9sync.f90`,
+  `jt9sim.f90`. See
   KNOWLEDGE.md § Provenance.
 
 ## Implementation status
 - **Implemented in:** `crates/ft8` (`modem.rs` modes, framing and codewords; `fst4.rs` codes and
-  CRC-24; `decode.rs` the shared FT8 decoder; `message.rs` type 0.6); `crates/jt` (JT65: `message.rs`
-  72-bit messages, `jt65.rs` framing, `decode.rs`); `crates/sdr-dsp/src/rs.rs` (GF(64) RS);
-  `crates/wspr/src/message.rs` (shared call and grid packing); `plugins/channels/ft8` (mode setting).
+  CRC-24; `decode.rs` the shared FT8 decoder; `message.rs` type 0.6); `crates/jt` (JT65 and JT9:
+  `message.rs` 72-bit messages, `jt65.rs` and `jt9.rs` framing, `decode.rs`); `crates/sdr-dsp/src/rs.rs`
+  (GF(64) RS); `crates/wspr/src/message.rs` (shared call and grid packing), `crates/wspr/src/fec.rs`
+  (the shared K=32 code and Fano decoder); `plugins/channels/ft8` (mode setting).
 - **Done:** FST4 at 15, 30, 60, 120, 300, 900 and 1800 s; FST4W at 120, 300, 900 and 1800 s; WSPR
   Types 1–3 inside type 0.6 (Type 1 packed, all three unpacked). A 1800 s period takes several hundred
   MB while it decodes (the whole-period spectrum).
@@ -21,6 +24,9 @@
 - **JT65 not implemented:** the soft-decision (Koetter–Vardy / FT) decoder, so about 2 dB short of
   WSJT-X; calls with a prefix or suffix inside a standard message (packed as free text, and the type 1
   add-on table not unpacked); shorthand two-tone messages; the inverted sync of "OOO"; subtraction.
+- **JT9 done:** one-minute JT9 (the same messages as JT65), soft bits into WSPR's Fano decoder, down to
+  about −25 dB. **Not implemented:** the slow JT9 variants (2 to 30 min) and the wide fast JT9 E–H
+  submodes; subtraction.
 - **Not implemented:** WSJT-X's coherent bit metrics over 2, 4 and 8 symbols (ours use one symbol, so weak
   signals decode a few dB later than in WSJT-X); FST4W decoding without the CRC (Keff 50 against a list of
   calls heard before); the noise blanker; transmitting.
@@ -29,7 +35,8 @@
   `ft8::message::tests::wspr_messages_of_type_0_6`, `sdr_ch_ft8` `decodes_ft8_and_ft4_from_iq` (FST4-15 from IQ),
   demo `fst4_and_fst4w_on_136_khz` (ignored, slow); JT65: `jt::decode::tests::*`,
   `jt::jt65::tests::frame_and_code`, `jt::message::tests::*`, `sdr_dsp::rs::tests::jt65_code_corrects_25_symbol_errors`,
-  `sdr_ch_ft8` `decodes_ft8_and_ft4_from_iq` (JT65A from IQ), demo `jt65_on_20m` (ignored).
+  `sdr_ch_ft8` `decodes_ft8_and_ft4_from_iq` (JT65A and JT9 from IQ), demo `jt65_and_jt9_on_20m` (ignored);
+  JT9: `jt::jt9::tests::frame_and_code`, `jt::decode::tests::decodes_each_submode_with_offsets` (JT9 at −25 dB).
 - **Deviations from this spec:** none known.
 - **`shortcut:` limits in the code:** `crates/jt/src/message.rs` (compound calls), `crates/jt/src/decode.rs`
   (hard decisions, no subtraction, no shorthand messages).
@@ -85,6 +92,17 @@ reports −50 … +49 outside that sent as grid KA*nn*/LA*nn* with nn = report +
 grid field is 32768 and up (13 characters from `0-9A-Z +-./?`, base 42, 5 + 5 + 3 with one bit of the
 third part moved into each of the others). "CQ DX" travels as the call CQ9DX, "CQ XY" as E9XY.
 
+### JT9
+85 symbols of 6912 samples at 12 kHz (0.576 s, 1.736 baud), from 1 s after the minute, in 60 s periods.
+Tone 0 (the sync tone) on the 16 symbols where the sync vector is 1 (symbols 1, 2, 5, 10, 16, 23, 33,
+35, 51, 52, 55, 60, 66, 73, 83, 85, counting from 1); Gray-coded data symbol + 1 (tones 1–8) on the
+other 69. Tone spacing = the symbol rate. Frequency reported: the sync tone's.
+
+Data: the same 72-bit message as JT65 (the twelve 6-bit symbols' bits, first symbol's top bit first)
+and 31 zero bits → K=32 r=1/2 convolutional code with WSPR's polynomials 0xF2D05351 and 0xE4613C47
+(206 bits) → bit-reversal interleaver (encoder bit i to the i-th 8-bit reversal below 206) → one zero
+bit appended (207) → 3 bits per symbol, first bit most significant → Gray code (n XOR n>>1).
+
 ## Test vectors
 The tests encode with our own port of the WSJT-X encoder and decode in noise (FST4W-1800 was also
 checked once at −38 dB). WSJT-X publishes sample recordings (GPL-3.0) on its download site under
@@ -96,8 +114,13 @@ what single-symbol metrics reach.
 
 JT65: `130610_2343.wav` from WSJT-X's `samples/JT9+JT65/` (GPL-3.0, not committed) decodes as JT65A
 to `VA3UG F1HMR 73`, `KK4DSD W7VP -16`, `BG THX JOE 73`, `N2SU W0JMW R-14`, `YV6BFE F6GUU R-08`,
-`RA3Y VE3NLS 73` and `CQ DL7ACA JO40` (ignored test `jt::decode::tests::jt65_wav`, `JT65_WAV_DIR`).
+`RA3Y VE3NLS 73` and `CQ DL7ACA JO40` (ignored test `jt::decode::tests::wav`, `JT_WAV_DIR`).
 The simulated JT65B sample `000000_0001.wav` (−22 dB and weaker) decodes to nothing.
+
+JT9: `130418_1742.wav` from `samples/JT9/` decodes to `JA1KAU PD0JAC -23`, `G7CNF N4HFA EL89`,
+`CQ M0WAY IO82`, `K1JT KF4RWA 73` and `CQ GM7GAX IO75` (−24 dB); `130610_2343.wav` (JT9+JT65) as JT9 to
+`EI3HGB DD2EE JO31`, `WB8QPG IZ0MIT -11` and `CQ M0ABA JO01` (at 3.2–3.8 kHz, above the channel's
+2.8 kHz search limit, so seen only by the test with its 4 kHz limit). `JT_MODE=JT9`.
 
 ## Open questions
 - Coherent block metrics would bring FST4's threshold close to WSJT-X's.

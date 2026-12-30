@@ -4,10 +4,7 @@
 //! is 0; tone 0 (the sync tone) where it is 1. Submodes A, B and C space the tones 1, 2 or 4 ×
 //! 11025/4096 Hz apart.
 
-use crate::Mode;
-use num_complex::Complex32;
 use sdr_dsp::rs::JT65;
-use std::f64::consts::TAU;
 
 /// 1: the sync tone; 0: a data symbol.
 #[rustfmt::skip]
@@ -71,22 +68,6 @@ pub fn tones(dat: &[u8; 12]) -> [u8; 126] {
             s[k - 1] + 2
         }
     })
-}
-
-/// Unit-amplitude complex phase-continuous FSK, tone 0 at `f0` Hz, at `fs` samples/s.
-pub fn waveform(tones: &[u8], mode: Mode, f0: f64, fs: f64) -> Vec<Complex32> {
-    let sps = mode.sps() * fs / 12_000.0;
-    let n = (tones.len() as f64 * sps) as usize;
-    let step = mode.spacing() as f64 * mode.baud();
-    let mut phase = 0f64;
-    (0..n)
-        .map(|i| {
-            let t = tones[((i as f64 / sps) as usize).min(tones.len() - 1)];
-            let s = Complex32::from_polar(1.0, phase as f32);
-            phase = (phase + TAU * (f0 + t as f64 * step) / fs) % TAU;
-            s
-        })
-        .collect()
 }
 
 #[cfg(test)]

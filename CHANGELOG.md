@@ -148,6 +148,8 @@ What changed for users, newest first. The git history has the detail.
   signals there.
 - JT65: the FT8 card decodes JT65A, B and C (one-minute contacts, down to about −22 dB), with band
   buttons and demo stations on 14.076 and 7.076 MHz.
+- JT9: the FT8 card decodes one-minute JT9 (down to about −25 dB), with a band button and a demo
+  station on 14.078 MHz.
 - Wireless M-Bus mode N channel g: meters on the fast 4-level channel (169.4375 MHz, 19.2 kbit/s
   4-GFSK) are decoded, shown as N with channel g; the demo radio has one.
 - tado°: with your network key, a large message split over several frames is put back together
