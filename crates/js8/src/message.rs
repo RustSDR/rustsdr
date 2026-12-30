@@ -884,14 +884,10 @@ fn data_frame(text: &str, mode: Submode) -> (Vec<u8>, usize) {
     }
 }
 
-/// Turns one typed line into frames (spec 3.7). `selected` is the callsign selected in the UI.
-pub fn build_frames(
-    text: &str,
-    my_call: &str,
-    my_grid: &str,
-    selected: Option<&str>,
-    mode: Submode,
-) -> Vec<Frame> {
+/// The line `text` is sent as (spec 3.7), and its frames' payloads: the typed text upper-cased,
+/// without the user's own `MYCALL:`, with the selected callsign put in front where it belongs, and
+/// `MYCALL: ` added before free text that does not name the user.
+fn line_and_frames(text: &str, my_call: &str, my_grid: &str, selected: Option<&str>, mode: Submode) -> (String, Vec<(Vec<u8>, bool)>) {
     let my_call = my_call.trim().to_uppercase();
     let my_grid = my_grid.trim().to_uppercase();
     let mut line = text.trim().to_uppercase();
@@ -913,100 +909,269 @@ pub fn build_frames(
             line = format!("{sel} {line}");
         }
     }
-    let mut frames = build(&line, &my_call, &my_grid, mode);
+    let frames = build(&line, &my_call, &my_grid, mode);
     if frames.first().is_some_and(|f| f.1) && !line.contains(&my_call) {
-        frames = build(&format!("{my_call}: {line}"), &my_call, &my_grid, mode);
+        let line = format!("{my_call}: {line}");
+        let frames = build(&line, &my_call, &my_grid, mode);
+        return (line, frames);
     }
+    (line, frames)
+}
+
+/// A frame's flags: the first and last of the message, and data (not in Normal).
+fn flags(first: bool, last: bool, data: bool, mode: Submode) -> u8 {
+    let mut i3 = 0;
+    if first {
+        i3 |= FIRST;
+    }
+    if last {
+        i3 |= LAST;
+    }
+    if data && mode != Submode::Normal {
+        i3 |= DATA;
+    }
+    i3
+}
+
+/// Turns one typed line into frames (spec 3.7). `selected` is the callsign selected in the UI.
+pub fn build_frames(
+    text: &str,
+    my_call: &str,
+    my_grid: &str,
+    selected: Option<&str>,
+    mode: Submode,
+) -> Vec<Frame> {
+    let frames = line_and_frames(text, my_call, my_grid, selected, mode).1;
     let n = frames.len();
     frames
         .into_iter()
         .enumerate()
-        .map(|(i, (bits, data))| {
-            let mut i3 = 0;
-            if i == 0 {
-                i3 |= FIRST;
-            }
-            if i + 1 == n {
-                i3 |= LAST;
-            }
-            if data && mode != Submode::Normal {
-                i3 |= DATA;
-            }
-            Frame::from_payload_bits(&bits, i3)
-        })
+        .map(|(i, (bits, data))| Frame::from_payload_bits(&bits, flags(i == 0, i + 1 == n, data, mode)))
         .collect()
+}
+
+/// One unit at the start of the rest of a line: a heartbeat, compound callsign or directed header
+/// (`structured`, while one may still come), else one data frame.
+struct Unit {
+    /// (payload, is data); empty for a character no code can carry (it is skipped).
+    frames: Vec<(Vec<u8>, bool)>,
+    /// Bytes of the rest it carried.
+    used: usize,
+    /// Spaces after it are not sent (after a structured unit).
+    trim: bool,
+    /// A directed command with a checksum: the checksum goes after the rest of the line.
+    checksum: bool,
+}
+
+/// The next [`Unit`] of `rest`; `None` when a compound callsign cannot be packed (building stops).
+fn unit(rest: &str, structured: &mut bool, my_call: &str, my_grid: &str, mode: Submode) -> Option<Unit> {
+    if *structured {
+        if let Some((bits, used)) = parse_heartbeat(rest, my_call).or_else(|| parse_compound(rest)) {
+            return Some(Unit { frames: vec![(bits, false)], used, trim: true, checksum: false });
+        }
+        if let Some(d) = parse_directed(rest, my_call) {
+            *structured = false;
+            let mut out = Vec::new();
+            let cmd_num = d.num.map_or(0, |n| (n + 31) as u64);
+            match (pack_call(my_call), pack_call(&d.to)) {
+                (Some((from, from_p)), Some((to, to_p))) => {
+                    let mut b = Bits::default();
+                    b.put(3, 3)
+                        .put(from as u64, 28)
+                        .put(to as u64, 28)
+                        .put(d.code as u64, 5)
+                        .put(from_p as u64, 1)
+                        .put(to_p as u64, 1)
+                        .put(cmd_num, 6);
+                    out.push((b.0, false));
+                }
+                _ => {
+                    let (Some(me), Some(to)) = (pack_compound(my_call), pack_compound(&d.to))
+                    else {
+                        return None;
+                    };
+                    let mut b = Bits::default();
+                    b.put(1, 3)
+                        .put(me, 50)
+                        .put(pack_grid(my_grid).unwrap_or(32_767) as u64, 16)
+                        .put(0, 3);
+                    out.push((b.0, false));
+                    let c = if is_snr_cmd(d.code) {
+                        128 + 64 * (d.code == 29) as u64 + (cmd_num & 63)
+                    } else {
+                        d.code as u64 & 127
+                    };
+                    let mut b = Bits::default();
+                    b.put(2, 3).put(to, 50).put(32_410 + c, 16).put(0, 3);
+                    out.push((b.0, false));
+                }
+            }
+            return Some(Unit { frames: out, used: d.used, trim: true, checksum: has_checksum(d.code) });
+        }
+    }
+    *structured = false;
+    let (bits, chars) = data_frame(rest, mode);
+    // A character no code can carry is dropped rather than looping forever.
+    let used = rest.char_indices().nth(chars.max(1)).map_or(rest.len(), |(i, _)| i);
+    Some(Unit { frames: if chars > 0 { vec![(bits, true)] } else { Vec::new() }, used, trim: false, checksum: false })
 }
 
 /// (payload, is data) for each frame of `line`.
 fn build(line: &str, my_call: &str, my_grid: &str, mode: Submode) -> Vec<(Vec<u8>, bool)> {
+    build_from(line, true, my_call, my_grid, mode)
+}
+
+/// [`build`], starting `structured` or already in the free text.
+fn build_from(line: &str, mut structured: bool, my_call: &str, my_grid: &str, mode: Submode) -> Vec<(Vec<u8>, bool)> {
     let mut out = Vec::new();
     let mut rest = line.to_string();
-    let mut structured = true;
     while !rest.is_empty() {
-        if structured {
-            if let Some((bits, used)) =
-                parse_heartbeat(&rest, my_call).or_else(|| parse_compound(&rest))
-            {
-                out.push((bits, false));
-                rest = rest[used..].trim_start().to_string();
-                continue;
-            }
-            if let Some(d) = parse_directed(&rest, my_call) {
-                structured = false;
-                let cmd_num = d.num.map_or(0, |n| (n + 31) as u64);
-                match (pack_call(my_call), pack_call(&d.to)) {
-                    (Some((from, from_p)), Some((to, to_p))) => {
-                        let mut b = Bits::default();
-                        b.put(3, 3)
-                            .put(from as u64, 28)
-                            .put(to as u64, 28)
-                            .put(d.code as u64, 5)
-                            .put(from_p as u64, 1)
-                            .put(to_p as u64, 1)
-                            .put(cmd_num, 6);
-                        out.push((b.0, false));
-                    }
-                    _ => {
-                        let (Some(me), Some(to)) = (pack_compound(my_call), pack_compound(&d.to))
-                        else {
-                            return out;
-                        };
-                        let mut b = Bits::default();
-                        b.put(1, 3)
-                            .put(me, 50)
-                            .put(pack_grid(my_grid).unwrap_or(32_767) as u64, 16)
-                            .put(0, 3);
-                        out.push((b.0, false));
-                        let c = if is_snr_cmd(d.code) {
-                            128 + 64 * (d.code == 29) as u64 + (cmd_num & 63)
-                        } else {
-                            d.code as u64 & 127
-                        };
-                        let mut b = Bits::default();
-                        b.put(2, 3).put(to, 50).put(32_410 + c, 16).put(0, 3);
-                        out.push((b.0, false));
-                    }
-                }
-                rest = rest[d.used..].trim_start().to_string();
-                if has_checksum(d.code) && !rest.is_empty() {
-                    rest = format!("{rest} {}", checksum(&rest));
-                }
-                continue;
-            }
+        let Some(u) = unit(&rest, &mut structured, my_call, my_grid, mode) else { return out };
+        out.extend(u.frames);
+        rest = if u.trim { rest[u.used..].trim_start().to_string() } else { rest[u.used..].to_string() };
+        if u.checksum && !rest.is_empty() {
+            rest = format!("{rest} {}", checksum(&rest));
         }
-        structured = false;
-        let (bits, chars) = data_frame(&rest, mode);
-        // A character no code can carry is dropped rather than looping forever.
-        let skip = rest
-            .char_indices()
-            .nth(chars.max(1))
-            .map_or(rest.len(), |(i, _)| i);
-        if chars > 0 {
-            out.push((bits, true));
-        }
-        rest = rest[skip..].to_string();
     }
     out
+}
+
+/// A message the user may still be typing while it goes out (JS8Call's typeahead): each frame is
+/// built just before its slot from the text not yet sent, so text added to the end of the transmit
+/// box meanwhile joins the message, until a frame goes out as its last. A directed command with a
+/// checksum (`MSG`, `>`, `QUERY`, …) is built whole and locks the text, as in JS8Call. With no typing
+/// the frames are exactly [`build_frames`]'.
+#[derive(Clone, Debug)]
+pub struct Typeahead {
+    my_call: String,
+    my_grid: String,
+    selected: Option<String>,
+    mode: Submode,
+    /// The typed text the first frame was built from (upper-cased) and the line it became.
+    base: Option<(String, String)>,
+    /// The part of the line the frames handed out carry.
+    sent: String,
+    structured: bool,
+    queue: std::collections::VecDeque<(Vec<u8>, bool)>,
+    frames: usize,
+    locked: bool,
+    done: bool,
+}
+
+impl Typeahead {
+    pub fn new(my_call: &str, my_grid: &str, selected: Option<&str>, mode: Submode) -> Self {
+        Self {
+            my_call: my_call.trim().to_uppercase(),
+            my_grid: my_grid.trim().to_uppercase(),
+            selected: selected.map(str::to_string),
+            mode,
+            base: None,
+            sent: String::new(),
+            structured: true,
+            queue: Default::default(),
+            frames: 0,
+            locked: false,
+            done: false,
+        }
+    }
+
+    /// Starts from `text`, the transmit box when Send was clicked: a later change to it is not sent.
+    pub fn primed(mut self, text: &str) -> Self {
+        self.line(text);
+        self
+    }
+
+    /// The line for `typed` (the whole transmit box now): what was added after the text the first
+    /// frame came from joins its line. A change to that earlier text is not sent.
+    fn line(&mut self, typed: &str) -> String {
+        let t = typed.trim_start().to_uppercase();
+        let (orig, line) = self.base.get_or_insert_with(|| {
+            let line = line_and_frames(&t, &self.my_call, &self.my_grid, self.selected.as_deref(), self.mode).0;
+            (t.clone(), line)
+        });
+        let orig = orig.trim_end();
+        let added = t.strip_prefix(orig).unwrap_or("");
+        format!("{line}{added}").trim_end().to_string()
+    }
+
+    /// The rest of `line` after what was sent; empty once the sent part was changed.
+    fn rest<'a>(&self, line: &'a str) -> &'a str {
+        line.strip_prefix(self.sent.as_str()).unwrap_or("")
+    }
+
+    /// The next frame for the transmit box as it is now, or `None` once the last one was handed out.
+    pub fn next(&mut self, typed: &str) -> Option<Frame> {
+        if self.done {
+            return None;
+        }
+        let line = self.line(typed);
+        while self.queue.is_empty() && !self.locked {
+            let rest = self.rest(&line);
+            if rest.is_empty() {
+                break;
+            }
+            let Some(u) = unit(rest, &mut self.structured, &self.my_call, &self.my_grid, self.mode) else { break };
+            let mut used = u.used;
+            if u.trim {
+                used += rest[used..].len() - rest[used..].trim_start().len();
+            }
+            self.sent.push_str(&rest[..used]);
+            self.queue.extend(u.frames);
+            if u.checksum {
+                // Built whole from here: the checksum covers the rest as typed now.
+                let tail = self.rest(&line).to_string();
+                if !tail.is_empty() {
+                    let tail = format!("{tail} {}", checksum(&tail));
+                    self.queue.extend(build_from(&tail, false, &self.my_call, &self.my_grid, self.mode));
+                }
+                self.sent = line.clone();
+                self.locked = true;
+            }
+        }
+        let Some((bits, data)) = self.queue.pop_front() else {
+            self.done = true;
+            return None;
+        };
+        let last = self.queue.is_empty() && (self.locked || self.rest(&line).is_empty());
+        let frame = Frame::from_payload_bits(&bits, flags(self.frames == 0, last, data, self.mode));
+        self.frames += 1;
+        self.done = last;
+        Some(frame)
+    }
+
+    /// No further frame will come.
+    pub fn done(&self) -> bool {
+        self.done
+    }
+
+    /// The text is locked (a directed command with a checksum): typing no longer joins it.
+    pub fn locked(&self) -> bool {
+        self.locked
+    }
+
+    /// What the frames handed out carry, as sent (upper-case, with any header added).
+    pub fn sent(&self) -> &str {
+        &self.sent
+    }
+
+    /// Frames still to come for the box as it is now (an estimate while the user types).
+    pub fn left(&self, typed: &str) -> usize {
+        if self.done {
+            return 0;
+        }
+        let mut probe = self.clone();
+        let mut n = 0;
+        while probe.next(typed).is_some() {
+            n += 1;
+        }
+        n
+    }
+
+    /// Text typed but not carried by any frame handed out (left over when the message ended).
+    pub fn unsent(&mut self, typed: &str) -> String {
+        let line = self.line(typed);
+        self.rest(&line).trim().to_string()
+    }
 }
 
 // ---------------------------------------------------------------- reassembly
@@ -1365,6 +1530,70 @@ mod tests {
             Some("RR99")
         );
         assert_eq!(unpack_grid(32_767), None);
+    }
+
+    /// Every frame `t` hands out while the box reads `typed(k)` before frame k.
+    fn typeahead(t: &mut Typeahead, typed: impl Fn(usize) -> String) -> Vec<Frame> {
+        let mut out = Vec::new();
+        while let Some(f) = t.next(&typed(out.len())) {
+            out.push(f);
+            assert!(out.len() < 100, "runaway");
+        }
+        out
+    }
+
+    #[test]
+    fn typeahead_without_typing_is_build_frames() {
+        let extra: &[(&str, Option<&str>, &str)] = &[
+            ("K1ABC", None, "HELLO THERE THIS IS A LONGER MESSAGE TO SPAN FRAMES"),
+            ("K1ABC", Some("W9XYZ"), "HOW ARE YOU"),
+            ("K1ABC", None, "W9XYZ MSG MEET AT 1800Z ON 7078"),
+            ("K1ABC", None, "W9XYZ>K2DEF>HELLO VIA RELAY"),
+            ("VK2/K1ABC", None, "W9XYZ SNR -12"),
+            ("K1ABC", None, "@ALLCALL CQ CQ CQ FN42"),
+        ];
+        let cases = CASES.iter().map(|c| (c.0, c.1, c.2, c.3)).chain(extra.iter().flat_map(|e| Submode::ALL.map(|m| (e.0, e.1, e.2, m))));
+        for (me, sel, text, mode) in cases {
+            let want = build_frames(text, me, "FN42", sel, mode);
+            let got = typeahead(&mut Typeahead::new(me, "FN42", sel, mode), |_| text.to_string());
+            assert_eq!(got, want, "{text:?} {mode:?}");
+        }
+    }
+
+    #[test]
+    fn typeahead_joins_text_typed_while_sending() {
+        let mode = Submode::Normal;
+        let start = "HELLO THERE THIS IS A LONGER MESSAGE";
+        let more = format!("{start} AND THIS WAS TYPED LATER");
+        let mut t = Typeahead::new("K1ABC", "FN42", None, mode);
+        let frames = typeahead(&mut t, |k| if k == 0 { start.to_string() } else { more.clone() });
+        let joined: String = frames.iter().map(|f| unpack(f).unwrap().text).collect();
+        assert_eq!(joined, format!("K1ABC: {more}"));
+        assert_eq!(frames.iter().filter(|f| f.i3 & LAST != 0).count(), 1, "one last frame");
+        assert!(frames.last().unwrap().i3 & LAST != 0);
+        assert_eq!(t.sent(), format!("K1ABC: {more}"));
+        // After the last frame nothing more goes out; what came later is left over.
+        assert!(t.done() && t.next(&format!("{more} PS")).is_none());
+        assert_eq!(t.unsent(&format!("{more} PS")), "PS");
+
+        // A directed message without a checksum: the header, then the free text as it grows.
+        let mut t = Typeahead::new("K1ABC", "FN42", None, mode);
+        let frames = typeahead(&mut t, |k| if k == 0 { "W9XYZ HELLO".into() } else { "W9XYZ HELLO THERE OM HOW COPY".into() });
+        let mut r = Reassembler::new(mode);
+        let msgs: Vec<Message> = frames.iter().enumerate().flat_map(|(k, f)| r.push(f, 1500.0, k as f64 * 15.0)).collect();
+        let text: String = msgs.iter().map(|m| m.text.as_str()).collect();
+        assert!(text.contains("HELLO THERE OM HOW COPY"), "{msgs:?}");
+
+        // A command with a checksum is built whole and locks the box.
+        let mut t = Typeahead::new("K1ABC", "FN42", None, mode);
+        let frames = typeahead(&mut t, |k| if k == 0 { "W9XYZ MSG HELLO THERE".into() } else { "W9XYZ MSG HELLO THERE AND MORE".into() });
+        assert!(t.locked());
+        assert_eq!(frames, build_frames("W9XYZ MSG HELLO THERE", "K1ABC", "FN42", None, mode));
+
+        // A change to text already sent is not sent.
+        let mut t = Typeahead::new("K1ABC", "FN42", None, mode);
+        let frames = typeahead(&mut t, |k| if k == 0 { start.to_string() } else { format!("J{}", &start[1..]) });
+        assert_eq!(frames, build_frames(start, "K1ABC", "FN42", None, mode));
     }
 
     #[test]

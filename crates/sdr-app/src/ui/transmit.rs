@@ -121,6 +121,8 @@ type Shared = Arc<Mutex<(Option<Status>, Option<Result<String, String>>)>>;
 
 struct Running {
     what: String,
+    /// JS8: the transmit box as the sending thread reads it before each slot (typeahead).
+    typed: Option<Arc<transmit::Typed>>,
     stop: Arc<AtomicBool>,
     /// Latest status, and the outcome once finished.
     state: Shared,
@@ -289,10 +291,14 @@ impl App {
             .flatten();
         let (stop, state): (Arc<AtomicBool>, Shared) = Default::default();
         let (s2, st2, ctx) = (stop.clone(), state.clone(), self.ctx.clone());
+        // JS8: what is typed while the message goes out joins it (JS8Call's typeahead).
+        let typed = matches!(mode, Mode::Js8(_)).then(|| Arc::new(transmit::Typed { text: Mutex::new(text.clone()), ..Default::default() }));
+        let typed2 = typed.clone();
         let thread = std::thread::spawn(move || {
             let r = start().and_then(|_| sdr_rig::Job::new_split(mode, &text, &op, to.as_deref(), dial, p.offset_hz, split)).and_then(
                 |mut job| {
                     job.parity = parity;
+                    job.typed = typed2;
                     transmit::transmit(&job, &op, &link, p.output.as_deref(), p.level, &s2, |s| {
                         st2.lock().unwrap().0 = Some(s);
                         ctx.request_repaint();
@@ -310,6 +316,7 @@ impl App {
         };
         self.tx.running = Some(Running {
             what,
+            typed,
             stop,
             state,
             thread: Some(thread),
@@ -334,10 +341,20 @@ impl App {
         let Some(r) = &self.tx.running else { return };
         let what = r.what.clone();
         let (status, done) = r.state.lock().unwrap().clone();
+        let typed = r.typed.clone();
+        if let Some(t) = typed.as_ref().filter(|t| done.is_none() && !t.locked.load(Ordering::Relaxed)) {
+            t.text.lock().unwrap().clone_from(&self.tx.text);
+        }
         if let Some(res) = done {
             self.tx.running = None;
             match res {
-                Ok(band) => self.toast(format!("Sent on {band}"), false),
+                Ok(band) => {
+                    // The box keeps only what was typed too late for the message.
+                    if let Some(t) = typed {
+                        self.tx.text = t.unsent.lock().unwrap().clone();
+                    }
+                    self.toast(format!("Sent on {band}"), false)
+                }
                 Err(e) if e == "stopped" => self.toast("Transmission stopped", false),
                 Err(e) => self.error(format!("Transmit: {e}")),
             }
@@ -589,9 +606,13 @@ impl App {
             job.wrap.max_width = wrap;
             ui.fonts_mut(|f| f.layout_job(job))
         };
+        // JS8 typeahead: while the message goes out the box stays open for more, unless locked.
+        let typed = self.tx.running.as_ref().and_then(|r| r.typed.clone());
+        let locked = typed.as_ref().is_some_and(|t| t.locked.load(Ordering::Relaxed));
         ui.horizontal(|ui| {
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut self.tx.text)
+                    .interactive(!locked)
                     .hint_text(if let Mode::Js8(_) = mode {
                         "message (goes to the picked station, or to everyone)"
                     } else {
@@ -632,8 +653,20 @@ impl App {
                 send = Some((self.tx.text.trim().to_string(), parity));
             }
         });
-        if let Some(t) = fill {
+        if let Some(t) = fill.filter(|_| typed.is_none()) {
             self.tx.text = t;
+        }
+        if let Some(t) = &typed {
+            let sent = t.sent.lock().unwrap().clone();
+            if !sent.is_empty() {
+                ui.label(RichText::new(format!("On the air so far: {sent}")).small().monospace());
+            }
+            let hint = if locked {
+                "A command with a checksum goes out as it was typed: the box is locked until it has been sent."
+            } else {
+                "Type more at the end to add it to this message, until its last frame goes out."
+            };
+            ui.label(RichText::new(hint).small().color(theme::TEXT_DIM));
         }
         if let Mode::Js8(_) = mode {
             // Word suggestion: dictionary words go out as one code word each; others in pieces.

@@ -395,7 +395,10 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   with your rig's serial settings and PTT on CAT, DTR or RTS; a PTT command; or VOX with a sound
   card), inside the bands your licence allows (`config/transmit-bands.json`, built in). With CAT,
   split (Rig or Fake It) keeps the audio at 1500–2000 Hz. A message goes out only when you click
-  *Send*; Enter does not send. Without CAT you first tick, once per session, that your rig's dial is
+  *Send*; Enter does not send. While a JS8 message goes out you can keep typing at the end of the
+  box: each frame is built just before its slot, so the added text joins the message until its last
+  frame (JS8Call's typeahead); a command with a checksum (`MSG`, relays, `QUERY`) locks the box until
+  it has gone out. Without CAT you first tick, once per session, that your rig's dial is
   on the frequency shown. *Test PTT* keys the rig for one second without audio. See
   [TRANSMISSION.md](../TRANSMISSION.md).
 - **Panadapter for your rig:** Settings › Transmit › Radio control › *Follow the rig's dial*

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Sample rate of the transmit audio (what rig sound cards run at).
@@ -100,6 +100,23 @@ pub struct Job {
     pub split: Split,
     /// The dial the user picked (the rig's receive dial with split).
     pub rx_dial_hz: f64,
+    /// JS8: the submode and the message as typed at the start, to build frames slot by slot.
+    js8: Option<(js8::Submode, js8::message::Typeahead)>,
+    /// JS8 typeahead: the transmit box, read before each slot (see [`Typed`]).
+    pub typed: Option<Arc<Typed>>,
+}
+
+/// The JS8 transmit box while its message goes out (JS8Call's typeahead): [`run`] reads `text`
+/// before each slot, so what the user adds joins the message until its last frame.
+#[derive(Default)]
+pub struct Typed {
+    pub text: Mutex<String>,
+    /// What has gone out so far (as sent: upper-case, with any header added).
+    pub sent: Mutex<String>,
+    /// Typing no longer joins (a directed command with a checksum is sent as first typed).
+    pub locked: AtomicBool,
+    /// What was typed but not sent when the message ended.
+    pub unsent: Mutex<String>,
 }
 
 impl Job {
@@ -118,6 +135,10 @@ impl Job {
         let shift = if split == Split::None { 0.0 } else { xit(audio_hz) };
         let (rx_dial_hz, dial_hz, audio_hz) = (dial_hz, dial_hz - shift, audio_hz + shift);
         let call = callsign(op)?;
+        let js8 = match mode {
+            Mode::Js8(m) => Some((m, js8::message::Typeahead::new(&call, &op.grid, to, m).primed(text))),
+            Mode::Ft(_) => None,
+        };
         let slots: Vec<Vec<f32>> = match mode {
             Mode::Js8(m) => js8::build_frames(text, &call, &op.grid, to, m).iter().map(|f| js8::modem::synthesize(&f.tones(m), m, audio_hz, RATE)).collect(),
             Mode::Ft(m) => {
@@ -132,7 +153,7 @@ impl Job {
         if slots.is_empty() {
             return Err("nothing to send".into());
         }
-        Ok(Job { slots, period_s: mode.period_s(), start_s: mode.start_s(), parity: None, dial_hz, audio_hz, bandwidth_hz: mode.bandwidth(), split, rx_dial_hz })
+        Ok(Job { slots, period_s: mode.period_s(), start_s: mode.start_s(), parity: None, dial_hz, audio_hz, bandwidth_hz: mode.bandwidth(), split, rx_dial_hz, js8, typed: None })
     }
 
     /// Everything as it would go out, each slot in its own period window: for `--dry-run` and tests.
@@ -351,14 +372,34 @@ pub fn run(
         _ if job.split != Split::None => return Err("split needs CAT (rigctld)".into()),
         _ => None,
     };
-    let of = job.slots.len();
+    // Typeahead: the frames come from the box as it is at each slot.
+    let mut ahead = job.typed.as_ref().zip(job.js8.clone());
     let mut send = || -> Result<(), String> {
-        for (slot, audio) in job.slots.iter().enumerate() {
+        for slot in 0.. {
+            let of = match &ahead {
+                Some((t, (_, a))) => slot + a.left(&t.text.lock().unwrap()),
+                None => job.slots.len(),
+            };
+            if slot >= of {
+                break;
+            }
             let at = next_slot(now(), job.period_s, job.parity);
             status(Status::Waiting { at, slot, of });
             if !wait_until(at, stop) {
                 return Err("stopped".into());
             }
+            let built: Vec<f32>;
+            let audio: &[f32] = match &mut ahead {
+                Some((t, (m, a))) => {
+                    let typed = t.text.lock().unwrap().clone();
+                    let Some(f) = a.next(&typed) else { break };
+                    *t.sent.lock().unwrap() = a.sent().to_string();
+                    t.locked.store(a.locked(), Ordering::Relaxed);
+                    built = js8::modem::synthesize(&f.tones(*m), *m, job.audio_hz, RATE);
+                    &built
+                }
+                None => &job.slots[slot],
+            };
             let limit = job.start_s + audio.len() as f64 / RATE + GRACE_S;
             let _armed = watchdog(Duration::from_secs_f64(limit), link, stop.clone());
             let _ptt = match &mut rig {
@@ -381,6 +422,10 @@ pub fn run(
         Ok(())
     };
     let sent = send();
+    if let Some((t, (_, a))) = &mut ahead {
+        let typed = t.text.lock().unwrap().clone();
+        *t.unsent.lock().unwrap() = a.unsent(&typed);
+    }
     // Fake It: back to the receive dial, also after an error or a stop.
     if job.split == Split::FakeIt
         && let Some(r) = &mut rig
@@ -501,6 +546,41 @@ mod tests {
             assert_eq!(text, "K1ABC OZ1ABC R-12");
         }
         let _ = std::fs::remove_file(dir);
+    }
+
+    /// JS8 typeahead: text added to the box after the first slot went out joins the message.
+    #[test]
+    fn js8_typeahead_sends_text_typed_while_sending() {
+        let o = op();
+        let start = "HELLO THERE THIS IS A LONGER MESSAGE";
+        let more = format!("{start} AND MORE TYPED LATER");
+        let mut job = Job::new(Mode::Js8(js8::Submode::Normal), start, &o, None, 7.078e6, 1500.0).unwrap();
+        let first = job.slots.len();
+        (job.period_s, job.start_s) = (0.5, 0.05);
+        let typed = Arc::new(Typed { text: Mutex::new(start.into()), ..Default::default() });
+        job.typed = Some(typed.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut played = Vec::new();
+        run(&job, &o, &Link::Vox, &stop, |_| {}, |audio, _| {
+            played.push(audio.len());
+            *typed.text.lock().unwrap() = more.clone();
+            Ok(())
+        })
+        .unwrap();
+        assert!(played.len() > first, "{} slots, {first} before typing", played.len());
+        assert!(played.iter().all(|n| *n == played[0]), "every JS8 slot is one frame long");
+        assert_eq!(*typed.sent.lock().unwrap(), format!("OZ1ABC: {more}"));
+        assert!(typed.unsent.lock().unwrap().is_empty());
+        // Without a box the job sends what it was built from.
+        let mut job = Job::new(Mode::Js8(js8::Submode::Normal), start, &o, None, 7.078e6, 1500.0).unwrap();
+        (job.period_s, job.start_s) = (0.5, 0.05);
+        let mut n = 0;
+        run(&job, &o, &Link::Vox, &stop, |_| {}, |_, _| {
+            n += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(n, first);
     }
 
     fn short_job(slots: usize) -> Job {
