@@ -503,7 +503,11 @@ impl App {
                     }
                 }
                 for (c, name) in super::antenna_calc::CALCS {
-                    if ui.selectable_label(a.more.calc == Some(c), name).clicked() {
+                    let mut r = ui.selectable_label(a.more.calc == Some(c), name);
+                    if c == super::antenna_calc::Calc::Helix {
+                        r = r.on_hover_text(super::antenna_calc::HELIX_USES);
+                    }
+                    if r.clicked() {
                         a.more.calc = Some(c);
                     }
                 }
@@ -511,8 +515,8 @@ impl App {
             }
             let d = a.design();
             if a.more.calc.is_some() {
-                let lo = a.lo_mhz.min(a.hi_mhz).max(0.1);
-                super::antenna_calc::more_ui(ui, &mut a.more, lo, d.centre_mhz, a.dia_mm, 2.0 * d.element);
+                let (lo, hi) = (a.lo_mhz.min(a.hi_mhz).max(0.1), a.lo_mhz.max(a.hi_mhz).max(0.1));
+                super::antenna_calc::more_ui(ui, &mut a.more, lo, hi, d.centre_mhz, a.dia_mm, 2.0 * d.element);
                 return;
             }
             let g = a.kind.guide();

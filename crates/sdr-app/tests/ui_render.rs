@@ -3827,7 +3827,8 @@ fn spectrum_band_plan_distortion_and_mask() {
     }
 }
 
-/// The Antenna tab: a 2 m dipole by default, live lengths, a ground plane with radials, the spec.
+/// The Antenna tab: a 2 m dipole by default, live lengths, a ground plane with radials, the spec,
+/// and the Yagi, QFH and helix of the same picker.
 #[test]
 fn antenna_build_spec() {
     use egui_kittest::kittest::Queryable;
@@ -3870,6 +3871,13 @@ fn antenna_build_spec() {
     assert!(wait_until(&mut h, |h| h.query_by_label("Director 1").is_some()), "no Yagi");
     assert!(h.query_by_label("📋  Copy build spec").is_none(), "the dipole build spec shows under a Yagi");
     save(&mut h, "antenna_yagi");
+    // The helix at the demo's 100.2 MHz: designed, drawn, with a size note and its own spec.
+    h.get_by_label("Helix").click_accesskit();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Polarisation").is_some()), "no helix");
+    assert!(h.query_all_by_label_contains("10 turns, ").next().is_some(), "no helix coil");
+    assert!(h.query_all_by_label_contains("large and heavy").next().is_some(), "no helix size note");
+    assert!(h.query_by_label("📋  Copy build spec").is_some(), "no helix build spec");
+    save(&mut h, "antenna_helix");
     h.get_by_label("J-pole").click_accesskit();
     assert!(wait_until(&mut h, |h| h.query_by_label("📋  Copy build spec").is_some()), "back to the J-pole");
 }

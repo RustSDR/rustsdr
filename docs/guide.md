@@ -323,6 +323,12 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   J-pole gets cut lengths, choke and a drawing, with an SWR and bandwidth estimate on the chosen coax;
   a Yagi (3–6 elements), a discone, a QFH for 137 MHz satellites or a dish (gain, beam width, focus)
   gets its dimensions, all from textbook formulas. *Measure it with an analyser* opens the Antenna analyser on that range.
+  The *Helix* is Kraus's axial-mode helix for satellites (L- and S-band, GPS, a QO-100 2.4 GHz uplink feed) and
+  Wi-Fi: give the turns or the wanted gain and, if you like, the pitch (12–14°), and it draws the coil with its
+  diameter, spacing, length and wire, the reflector, the gain (Kraus's figure, several dB optimistic), beam width,
+  axial ratio, the band it covers (3/4 to 4/3 of a wavelength around), and the quarter-wave strip that matches its
+  140 Ω to 50 Ω, with a build spec to copy. Wound like a screw thread it is right-hand circular; a dish reverses
+  that, so a dish feed is wound the other way.
 - **📉 Antenna analyser:** sweeps an antenna or cable with a NanoVNA (NanoVNA-H, -H4 or NanoVNA-X on USB; WebSerial
   in Chrome or Edge) or the demo analyser. *🔍 Analyse antenna* measures everything the NanoVNA covers in one click
   and says in plain words what the antenna is tuned for (also `rustsdr antenna`, and the MCP tool `analyse_antenna`);
