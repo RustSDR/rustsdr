@@ -1110,7 +1110,8 @@ on a control or rest channel the `digital` decoder reports channel grants,
 releases and the site: DMR Tier III (including absolute-frequency grants and the CACH Short LC),
 Motorola Capacity Plus and Connect Plus, Hytera XPT, P25 Phase 1 and Phase 2 (with the IDEN_UP and
 IDEN_UP_TDMA channel plans; a Phase 2 call is followed to its TDMA traffic channel and shown in the
-same call list, labelled Phase 2) and NXDN Type-C. *Follow trunked calls* on the digital-voice card stays on the control channel and
+same call list, labelled Phase 2), NXDN Type-C, MPT 1327 and EDACS (9600 and 4800 bit/s, standard addressing or
+`edacs-ea` for extended; ProVoice calls named, not decoded). *Follow trunked calls* on the digital-voice card stays on the control channel and
 plays each call: a second receiver opens on the voice channel when it lies inside the radio's
 view, otherwise the radio retunes and comes back after a 2 s hang time. Following goes on in a
 radio tab that is not in front. Systems that do not send

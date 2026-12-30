@@ -1703,6 +1703,30 @@ fn mpt1327_control_channel() {
     }
 }
 
+/// An EDACS control channel at both rates: idle site frames, a group assignment, idle again,
+/// as 2-FSK with noise, a frequency offset and both polarities.
+#[test]
+fn edacs_control_channel() {
+    use edacs::synth::{frame, group_assignment, site};
+    let idle = frame(site(1, 1), site(1, 1));
+    let (a, b) = group_assignment(765, 0x1234, 9);
+    let bits: Vec<bool> = [vec![idle.clone(); 8], vec![frame(a, b)], vec![idle; 8]].concat().concat();
+    for (baud, dev) in [(9600.0, 3_000.0), (4800.0, 1_800.0)] {
+        let sps = (RATE / baud) as usize;
+        let track: Vec<f32> = bits.iter().flat_map(|&b| [if b { dev } else { -dev }; 10].into_iter().take(sps)).collect();
+        for inverted in [false, true] {
+            let ev = decode(&fm(&track, 500.0, 0.25, inverted), Value::Null);
+            let k: Vec<&str> = ev.iter().map(|e| e.kind.as_str()).collect();
+            assert_eq!(k, ["site", "grant"], "{baud} {ev:?}");
+            assert_eq!(ev[0].system.as_deref(), Some("EDACS site 1"));
+            let g = &ev[1];
+            assert_eq!((g.protocol.as_str(), g.call.as_str(), g.dst, g.src, g.channel), ("EDACS", "group", 765, 0x1234, Some(9)));
+            assert_eq!(g.system.as_deref(), Some("EDACS site 1"));
+            assert!(decode(&fm(&track, 500.0, 0.25, inverted), serde_json::json!({ "protocol": "dmr" })).is_empty());
+        }
+    }
+}
+
 /// The sigidwiki MPT 1327 recordings as 48 kHz mono f32 discriminator audio
 /// (`ffmpeg -i <file> -ac 1 -ar 48000 -f f32le <stem>.f32`) in `RUSTSDR_MPT1327_DIR`:
 /// `RUSTSDR_MPT1327_DIR=dir cargo test -p sdr-ch-dmr real_mpt1327 -- --ignored --nocapture`.

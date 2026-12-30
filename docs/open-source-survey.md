@@ -489,7 +489,7 @@ Verdict: **unverified on air, and nothing to port within our scope.** The top ac
 | Golay / GSC pager | VHF/UHF (US legacy) | multimon-ng `demod_gsc.c` (GPL-2.0+) | S | L | yes | **Done** (`pager/src/gsc.rs`). Real captures in multimon-ng `test/samples/gsc_*.flac` |
 | EAS / SAME | 162.40–162.55 MHz NOAA (US/Canada) | **sameold (Apache-2.0, Rust crate)**, multimon-ng `demod_eas.c` (GPL-2.0+) | S | L (H for US users) | yes | Not on air in DK; a Rust crate exists |
 | Motorola Type II / SmartZone | 800/900 MHz (US) | OP25 `tk_smartnet.py` (GPL-3.0+), SDRTrunk, GopherTrunk (Apache-2.0) | M | L | yes | No such systems in DK |
-| EDACS | 800 MHz (US) | SDRTrunk (GPL-3.0+), GopherTrunk (Apache-2.0) | M | L | yes | Avoid dsd-neo `edacs-bch3.c` (non-commercial). ProVoice voice is **EXCLUDED** (proprietary codec) |
+| EDACS | 800 MHz (US) | SDRTrunk (GPL-3.0+), GopherTrunk (Apache-2.0) | M | L | yes | **Done** (`dmr/src/edacs.rs`, ported from sdrmm). Avoid dsd-neo `edacs-bch3.c` (non-commercial). ProVoice voice is **EXCLUDED** (proprietary codec) |
 | LTR / LTR-Net / Passport | 450–512, 800 MHz (US) | SDRTrunk (GPL-3.0+), GopherTrunk (Apache-2.0) | S–M | L | yes | Sub-audible 300 Bd data |
 | dPMR Mode 3 trunking | 446 MHz / business UHF | GopherTrunk (Apache-2.0) | M | L | yes | Rare |
 | X2-TDMA | UHF (legacy) | DSD-FME `x2tdma_*.c` (ISC header) | S | L | yes | Obsolete DMR predecessor |

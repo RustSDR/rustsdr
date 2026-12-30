@@ -149,6 +149,9 @@ What changed for users, newest first. The git history has the detail.
   issued and the sending station, plus the end of message; the three copies of a burst show once.
 
 ### Decoders improved
+- EDACS trunking: the digital-voice decoder reads EDACS control channels at 9600 and 4800 bit/s
+  (standard or extended addressing): site, channel assignments with group (agency-fleet-subfleet),
+  caller and LCN, logins and statuses. ProVoice calls show as "ProVoice (not decoded)".
 - FreeDV: the callsign a FreeDV 2 station (RADE V1) sends at the end of each transmission shows in the
   status and in the stations heard (ported from freedv-backend, BSD).
 - Analog TV: the test encoder makes SECAM colour (FM subcarriers on alternate lines, per ITU-R BT.470), and

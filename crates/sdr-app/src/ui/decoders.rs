@@ -3944,13 +3944,13 @@ impl App {
             }
             "digital" => {
                 if st.log.is_empty() {
-                    waiting(ui, "Listening… calls appear when someone keys up. Repeaters send both time slots; IDs are radio IDs (DMR, NXDN, P25) or callsigns (YSF, D-Star, M17). P25 and MPT 1327 control channels list grants and site information.");
+                    waiting(ui, "Listening… calls appear when someone keys up. Repeaters send both time slots; IDs are radio IDs (DMR, NXDN, P25) or callsigns (YSF, D-Star, M17). P25, MPT 1327 and EDACS control channels list grants and site information.");
                 }
                 egui::Grid::new("calls").striped(true).num_columns(8).spacing([12.0, 6.0]).show(ui, |ui| {
                     ui.label("");
                     for (h, tip) in [
                         ("Time", "When the call started"),
-                        ("Protocol", "DMR (with colour code), dPMR (channel code), NXDN (RAN), P25 (NAC), YSF, D-Star, M17 or MPT1327"),
+                        ("Protocol", "DMR (with colour code), dPMR (channel code), NXDN (RAN), P25 (NAC), YSF, D-Star, M17, MPT1327 or EDACS"),
                         ("Slot", "DMR time slot 1 or 2"),
                         ("From › To", "Radio ID › talkgroup (TG) or radio ID (private call), or callsign › callsign. Click an ID to name it, give it a priority or lock it out."),
                         ("Alias", "Talker alias: the name or callsign the radio sends"),
