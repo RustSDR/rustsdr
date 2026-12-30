@@ -212,6 +212,13 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
         bandwidth_hz: 25_000.0,
     },
     DecoderDef {
+        id: "falcon9",
+        title: "Falcon 9 telemetry (2232.5 MHz)",
+        what: "The downlink of a Falcon 9 rocket's second stage on 2232.5 MHz, during and for a while after a launch: its GPS lines as text, and its onboard video saved as a .ts file in the recordings folder (play it in VLC; RustSDR does not show it). Needs a radio at 8 MS/s (HackRF) and an S-band antenna (a dish or helix) aimed at the stage.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 6_000_000.0,
+    },
+    DecoderDef {
         id: "sstv",
         title: "Pictures (SSTV, weather fax)",
         what: "Pictures sent as sound: slow-scan TV between radio amateurs (and from the space station during its SSTV events), and the weather charts the German weather service broadcasts by radiofax. The SSTV mode is found from the code each picture starts with; you see it drawn line by line. Shortwave needs a shortwave-capable radio or an RTL-SDR in shortwave mode.",
@@ -1390,6 +1397,18 @@ impl App {
             let mut s = settings;
             (s["rf_hz"], s["unix"]) = (json!(hz), json!(unix_now()));
             s
+        } else if id == "falcon9" {
+            // Video goes into the recordings folder (desktop only).
+            #[cfg(not(target_arch = "wasm32"))]
+            let settings = match self.recordings_dir() {
+                Some(d) => {
+                    let mut s = settings;
+                    s["ts_dir"] = json!(d.join("Falcon 9").display().to_string());
+                    s
+                }
+                None => settings,
+            };
+            settings
         } else if id == "droneid" {
             // The plugin stays silent without this (Settings › Tuning).
             let mut s = settings;
@@ -2310,6 +2329,13 @@ impl App {
                 if p["from"].is_string() {
                     line += &format!("  from {}", s("from"));
                 }
+                st.log.push_front((now, line, p));
+            }
+            "falcon9" => {
+                let line = match p["type"].as_str() {
+                    Some("video") => format!("Video saved to {}", p["file"].as_str().unwrap_or("")),
+                    _ => format!("GPS  {}", p["text"].as_str().unwrap_or("")),
+                };
                 st.log.push_front((now, line, p));
             }
             "fleetsync" => {
@@ -4041,6 +4067,8 @@ impl App {
                         "Listening… pager networks send in bursts. Columns: protocol, pager address (capcode), type, message."
                     } else if id == "cubesat" {
                         "Listening… a satellite is heard only while it passes over, a few times a day for about 10 minutes. Keep it tuned through its Doppler shift."
+                    } else if id == "falcon9" {
+                        "Listening… the second stage sends only around a launch; aim the antenna at it. GPS lines appear as text, and the video goes to a .ts file."
                     } else if id == "acars" {
                         "Listening… airliners send messages every few minutes, more around airports; an aero satellite channel sends every few seconds. Columns: system, registration, flight, label (message type), text."
                     } else if id == "hfdl" {
@@ -5031,6 +5059,8 @@ mod tests {
             // The demo fills Band III with DAB: blocks 8A–8D sit on VHF channel 8.
             ("dvbt", "VHF ch 8 · 198.5 MHz"),
             // The demo radio stops at 6 GHz: the beacon is on its LNB band, 741.5 MHz.
+            // A launch is too wide for the demo radio (3.57 Mbit/s at 8 MS/s).
+            ("falcon9", "2232.5 MHz · second stage"),
             ("datv", "QO-100 beacon · 10491.5 MHz"),
             ("datv", "QO-100 wideband · 10497 MHz"),
             // No terrestrial DATV transmitter on the demo radio (70 cm has cubesats, 23 cm analog TV).

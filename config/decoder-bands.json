@@ -876,6 +876,17 @@
   ]
  },
  {
+  "decoder": "falcon9",
+  "bands": [
+   {
+    "label": "2232.5 MHz · second stage",
+    "hz": 2232500000,
+    "about": "A Falcon 9's second stage during and after a launch; needs a dish or a helix on S-band and a radio at 8 MS/s",
+    "sample_rate_hz": 8000000
+   }
+  ]
+ },
+ {
   "decoder": "wxsat",
   "bands": [
    {

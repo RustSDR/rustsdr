@@ -118,24 +118,32 @@ pub fn from_dual_table() -> [u8; 256] {
     t
 }
 
-/// Reed–Solomon (255,223) over GF(2⁸) with F(x) = x⁸+x⁷+x²+x+1, generator roots α^(11j),
-/// j = 112..=143. Codeword byte 0 is the coefficient of x²⁵⁴.
+/// Reed–Solomon over GF(2⁸) with F(x) = x⁸+x⁷+x²+x+1: by default CCSDS (255,223), generator
+/// roots α^(11j), j = 112..=143; [`Rs::new`] for other root counts, first roots and gaps.
+/// Codeword byte 0 is the coefficient of x²⁵⁴.
 pub struct Rs {
     exp: [u8; 510],
     log: [u16; 256],
-    /// Generator polynomial, highest degree first (monic, 33 coefficients).
+    /// Generator polynomial, highest degree first (monic, `nroots` + 1 coefficients).
     generator: Vec<u8>,
+    nroots: usize,
+    fcr: usize,
+    prim: usize,
 }
 
 pub const RS_N: usize = 255;
 #[cfg(test)]
 pub const RS_K: usize = 223;
-const NROOTS: usize = 32;
-const FCR: usize = 112;
-const PRIM: usize = 11;
-
 impl Default for Rs {
     fn default() -> Self {
+        Self::new(32, 112, 11)
+    }
+}
+
+impl Rs {
+    /// `nroots` parity bytes, generator roots α^(prim·j) for j = fcr..fcr + nroots (CCSDS with
+    /// E = 8 is (16, 120, 11)).
+    pub fn new(nroots: usize, fcr: usize, prim: usize) -> Self {
         let mut exp = [0u8; 510];
         let mut log = [0u16; 256];
         let mut x = 1u16;
@@ -152,9 +160,12 @@ impl Default for Rs {
             exp,
             log,
             generator: vec![1],
+            nroots,
+            fcr,
+            prim,
         };
-        for j in 0..NROOTS {
-            let root = rs.alpha(PRIM * (FCR + j));
+        for j in 0..nroots {
+            let root = rs.alpha(prim * (fcr + j));
             // generator *= (x + root)
             let mut g = rs.generator.clone();
             g.push(0);
@@ -165,9 +176,7 @@ impl Default for Rs {
         }
         rs
     }
-}
 
-impl Rs {
     fn alpha(&self, e: usize) -> u8 {
         self.exp[e % 255]
     }
@@ -188,13 +197,14 @@ impl Rs {
         }
     }
 
-    /// Parity bytes for a 223-byte message (conventional representation).
-    pub fn encode(&self, msg: &[u8]) -> [u8; NROOTS] {
-        let mut par = [0u8; NROOTS];
+    /// Parity bytes for a message of 255 − `nroots` bytes or fewer (conventional representation).
+    pub fn encode(&self, msg: &[u8]) -> Vec<u8> {
+        let n = self.nroots;
+        let mut par = vec![0u8; n];
         for &m in msg {
             let fb = m ^ par[0];
             par.rotate_left(1);
-            par[NROOTS - 1] = 0;
+            par[n - 1] = 0;
             for (p, &g) in par.iter_mut().zip(&self.generator[1..]) {
                 *p ^= self.mul(fb, g);
             }
@@ -205,9 +215,10 @@ impl Rs {
     /// Corrects a 255-byte codeword in place; returns the number of corrected bytes, or
     /// `None` when uncorrectable.
     pub fn decode(&self, cw: &mut [u8]) -> Option<usize> {
-        let syn: Vec<u8> = (0..NROOTS)
+        let (nroots, fcr, prim) = (self.nroots, self.fcr, self.prim);
+        let syn: Vec<u8> = (0..nroots)
             .map(|j| {
-                let r = self.alpha(PRIM * (FCR + j));
+                let r = self.alpha(prim * (fcr + j));
                 cw.iter().fold(0u8, |acc, &c| self.mul(acc, r) ^ c)
             })
             .collect();
@@ -217,7 +228,7 @@ impl Rs {
         // Berlekamp–Massey: error locator Λ(x), lowest degree first.
         let (mut lambda, mut b) = (vec![1u8], vec![1u8]);
         let (mut l, mut m, mut bd) = (0usize, 1usize, 1u8);
-        for n in 0..NROOTS {
+        for n in 0..nroots {
             let mut d = syn[n];
             for i in 1..=l.min(lambda.len() - 1) {
                 d ^= self.mul(lambda[i], syn[n - i]);
@@ -245,21 +256,21 @@ impl Rs {
             lambda = t;
         }
         lambda.truncate(l + 1);
-        if l == 0 || l > NROOTS / 2 {
+        if l == 0 || l > nroots / 2 {
             return None;
         }
-        // Ω(x) = S(x)Λ(x) mod x³²
-        let mut omega = vec![0u8; NROOTS];
+        // Ω(x) = S(x)Λ(x) mod x^nroots
+        let mut omega = vec![0u8; nroots];
         for (i, &li) in lambda.iter().enumerate() {
-            for j in 0..NROOTS - i {
+            for j in 0..nroots.saturating_sub(i) {
                 omega[i + j] ^= self.mul(li, syn[j]);
             }
         }
         let eval = |p: &[u8], x: u8| p.iter().rev().fold(0u8, |acc, &c| self.mul(acc, x) ^ c);
-        let mut found = 0;
+        let (mut found, len) = (0, cw.len());
         for (pos, c) in cw.iter_mut().enumerate() {
             // Locator X = β^e with β = α¹¹, e the power of x at this byte.
-            let e = (PRIM * (RS_N - 1 - pos)) % 255;
+            let e = (prim * (len - 1 - pos)) % 255;
             let xinv = self.alpha(255 - e);
             if eval(&lambda, xinv) != 0 {
                 continue;
@@ -275,7 +286,7 @@ impl Rs {
                 return None;
             }
             // Forney: Y = X^(1-FCR) Ω(X⁻¹) / Λ'(X⁻¹)
-            let xpow = self.alpha((e * (255 + 1 - FCR % 255)) % 255);
+            let xpow = self.alpha((e * (255 + 1 - fcr % 255)) % 255);
             *c ^= self.mul(xpow, self.div(eval(&omega, xinv), dl));
             found += 1;
         }

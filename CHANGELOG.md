@@ -127,6 +127,9 @@ What changed for users, newest first. The git history has the detail.
   you know to lower the gain.
 
 ### New decoders
+- Falcon 9 telemetry: a Falcon 9 second stage's downlink on 2232.5 MHz (3.57 Mbit/s FSK, CCSDS
+  frames with Reed-Solomon): its GPS lines as text, and its onboard video saved as a .ts file in the
+  recordings folder (ported from SDR++, GPL-3.0).
 - Z-Wave Long Range: devices on 912 and 920 MHz (100 kbit/s O-QPSK) with their network, 12-bit
   node numbers, stated transmit power and noise floor, and the command when not encrypted; with a
   demo sensor on both channels.

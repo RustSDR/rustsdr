@@ -255,6 +255,18 @@
   "decode": [{"id": "navtex"}]
  },
  {
+  "id": "falcon9",
+  "name": "Falcon 9 telemetry",
+  "group": "Satellites",
+  "about": "A Falcon 9 second stage's downlink: 3.57 Mbit/s 2-FSK on 2232.5 MHz with CCSDS frames (GPS lines and video).",
+  "ranges_hz": [[2229500000, 2235500000]],
+  "width_hz": [5000000.0, 7000000.0],
+  "modulation": "FSK",
+  "symbol_rate": [3571400],
+  "listen": {"mode": "Nfm", "bandwidth_hz": 6000000.0},
+  "decode": [{"id": "falcon9"}]
+ },
+ {
   "id": "inmarsat",
   "name": "Inmarsat (STD-C, Aero)",
   "group": "Satellites",

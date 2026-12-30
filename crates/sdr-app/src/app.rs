@@ -1699,6 +1699,7 @@ impl App {
                         | "wisun"
                         | "zigbee_subghz"
                         | "zwave_lr"
+                        | "falcon9"
                         | "dect_base"
                         | "dect_occupancy"
                         | "dab_ensemble"

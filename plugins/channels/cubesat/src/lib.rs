@@ -21,12 +21,15 @@
 //! framings), then the payload as hex and as text (printable ASCII, `.` otherwise), and for AX.25
 //! the whole frame as hex. `kaitai` decodes telemetry values from a SatNOGS layout the user
 //! downloaded.
+//!
+//! Also in this crate, as their own channels: `falcon9` (Falcon 9 telemetry, [`falcon9`]).
 
 pub mod ao40;
 pub mod ax100;
 pub mod ax5043;
 pub mod ccsds;
 pub mod doppler;
+pub mod falcon9;
 pub mod geoscan;
 pub mod kaitai;
 pub mod mobitex;
@@ -47,6 +50,7 @@ pub use ax100::{golay24_decode, golay24_encode};
 
 pub fn register(reg: &mut Registry) {
     reg.add_rx_channel(CubesatPlugin);
+    reg.add_rx_channel(falcon9::Falcon9Plugin);
 }
 
 struct CubesatPlugin;
