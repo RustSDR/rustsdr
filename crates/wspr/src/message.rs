@@ -25,11 +25,11 @@ pub fn valid_dbm(dbm: i32) -> bool {
     (0..=60).contains(&dbm) && matches!(dbm % 10, 0 | 3 | 7)
 }
 
-/// Packs a Type 1 message into its 50 bits; `None` if a field cannot be sent.
-pub fn pack(call: &str, grid: &str, dbm: i32) -> Option<u64> {
+/// A callsign → 28 bits (the digit in the third place: "K1ABC" is sent as " K1ABC"). Shared
+/// with JT65 and JT9, whose 72-bit messages pack calls the same way.
+pub fn pack_call(call: &str) -> Option<u32> {
     let call = call.trim().to_ascii_uppercase();
     let b = call.as_bytes();
-    // The callsign's digit must land in the third place: "K1ABC" is sent as " K1ABC".
     let off = if b.get(2).is_some_and(u8::is_ascii_digit) {
         0
     } else if b.get(1).is_some_and(u8::is_ascii_digit) {
@@ -50,24 +50,11 @@ pub fn pack(call: &str, grid: &str, dbm: i32) -> Option<u64> {
     for &x in &v[3..] {
         n = n * 27 + x - 10;
     }
-
-    let g = grid.trim().to_ascii_uppercase();
-    let g = g.as_bytes();
-    if g.len() != 4
-        || !g[..2].iter().all(|c| (b'A'..=b'R').contains(c))
-        || !g[2..].iter().all(u8::is_ascii_digit)
-        || !valid_dbm(dbm)
-    {
-        return None;
-    }
-    let [a, b, c, d] = [g[0] - b'A', g[1] - b'A', g[2] - b'0', g[3] - b'0'].map(u32::from);
-    let m = ((179 - 10 * a - c) * 180 + 10 * b + d) * 128 + (dbm + 64) as u32;
-    Some((n as u64) << 22 | m as u64)
+    Some(n)
 }
 
-/// Unpacks 50 message bits; `None` unless it is a valid Type 1 message.
-pub fn unpack(bits: u64) -> Option<Message> {
-    let (mut n, m) = ((bits >> 22) as u32, (bits & 0x3F_FFFF) as u32);
+/// 28 bits → callsign; `None` above the callsigns' range or for one with a space inside.
+pub fn unpack_call(mut n: u32) -> Option<String> {
     let mut c = [0u32; 6];
     for k in (3..6).rev() {
         c[k] = n % 27 + 10;
@@ -83,12 +70,22 @@ pub fn unpack(bits: u64) -> Option<Message> {
     let call: String = c.iter().map(|&v| CHARS[v as usize] as char).collect();
     let call = call.trim().to_string();
     // Spaces only at the ends ("K1ABC" padded), never inside a call.
-    if call.contains(' ') || call.len() < 3 {
+    (!call.contains(' ') && call.len() >= 3).then_some(call)
+}
+
+/// A 4-character locator → 15 bits (below 180 · 180).
+pub fn pack_grid(grid: &str) -> Option<u32> {
+    let g = grid.trim().to_ascii_uppercase();
+    let g = g.as_bytes();
+    if g.len() != 4 || !g[..2].iter().all(|c| (b'A'..=b'R').contains(c)) || !g[2..].iter().all(u8::is_ascii_digit) {
         return None;
     }
+    let [a, b, c, d] = [g[0] - b'A', g[1] - b'A', g[2] - b'0', g[3] - b'0'].map(u32::from);
+    Some((179 - 10 * a - c) * 180 + 10 * b + d)
+}
 
-    let (g, dbm) = (m >> 7, (m & 127) as i32 - 64);
-    if g >= 180 * 180 || !valid_dbm(dbm) {
+pub fn unpack_grid(g: u32) -> Option<String> {
+    if g >= 180 * 180 {
         return None;
     }
     let (t, u) = (179 - g / 180, g % 180);
@@ -96,17 +93,27 @@ pub fn unpack(bits: u64) -> Option<Message> {
     if a > 17 || b > 17 {
         return None;
     }
-    let grid = [
-        b'A' + a as u8,
-        b'A' + b as u8,
-        b'0' + c as u8,
-        b'0' + d as u8,
-    ];
-    Some(Message {
-        call,
-        grid: String::from_utf8_lossy(&grid).into(),
-        dbm,
-    })
+    let grid = [b'A' + a as u8, b'A' + b as u8, b'0' + c as u8, b'0' + d as u8];
+    Some(String::from_utf8_lossy(&grid).into())
+}
+
+/// Packs a Type 1 message into its 50 bits; `None` if a field cannot be sent.
+pub fn pack(call: &str, grid: &str, dbm: i32) -> Option<u64> {
+    if !valid_dbm(dbm) {
+        return None;
+    }
+    let m = pack_grid(grid)? * 128 + (dbm + 64) as u32;
+    Some((pack_call(call)? as u64) << 22 | m as u64)
+}
+
+/// Unpacks 50 message bits; `None` unless it is a valid Type 1 message.
+pub fn unpack(bits: u64) -> Option<Message> {
+    let (n, m) = ((bits >> 22) as u32, (bits & 0x3F_FFFF) as u32);
+    let (g, dbm) = (m >> 7, (m & 127) as i32 - 64);
+    if !valid_dbm(dbm) {
+        return None;
+    }
+    Some(Message { call: unpack_call(n)?, grid: unpack_grid(g)?, dbm })
 }
 
 /// Centre of a 4- or 6-character Maidenhead locator as (latitude, longitude) in degrees.

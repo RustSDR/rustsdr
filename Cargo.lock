@@ -3178,6 +3178,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "jt"
+version = "0.1.0"
+dependencies = [
+ "num-complex",
+ "rustfft",
+ "sdr-dsp",
+ "wspr",
+]
+
+[[package]]
 name = "khronos-egl"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5831,6 +5841,7 @@ version = "0.1.0"
 dependencies = [
  "ft8",
  "js-sys",
+ "jt",
  "sdr-core",
  "sdr-dsp",
  "sdr-plugin-api",
@@ -6188,6 +6199,7 @@ version = "0.1.0"
 dependencies = [
  "ft8",
  "js8",
+ "jt",
  "rustfft",
  "sdr-ch-acars",
  "sdr-ch-adsb",

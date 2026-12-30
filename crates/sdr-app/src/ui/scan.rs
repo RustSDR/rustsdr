@@ -847,8 +847,12 @@ fn nrf24_rate(settings: &mut [Value], card: usize, preset: &str) {
 /// A card's bands, then its [`extra_bands`].
 fn scan_bands(id: &str) -> Vec<&'static sdr_catalog::DecoderBand> {
     let Some(d) = super::decoders::def(id) else { return Vec::new() };
-    // FST4's slots outlast the FT8 card's dwell: its bands (last on the card) are not scanned.
-    (0..d.bands().len()).map(|i| d.band(i)).filter(|b| !b.preset.starts_with("FST4")).chain(extra_bands(id)).collect()
+    (0..d.bands().len()).map(|i| d.band(i)).filter(|b| !slow_slots(&b.preset)).chain(extra_bands(id)).collect()
+}
+
+/// FST4's and JT65's slots outlast the FT8 card's dwell: their bands (last on the card) are not scanned.
+fn slow_slots(preset: &str) -> bool {
+    preset.starts_with("FST4") || preset.starts_with("JT")
 }
 
 impl App {
@@ -1272,8 +1276,7 @@ mod tests {
     fn a_narrow_radio_scans_each_dial_and_reads_its_meter() {
         // The narrow plans of the card scans: one channel per band, on the band's dial, in its mode.
         let ft8 = ScanSpec::Band("ft8".into(), Vec::new()).plan().narrow.unwrap();
-        // Less FST4's: its slots outlast the dwell.
-        let bands = super::super::decoders::def("ft8").unwrap().bands().iter().filter(|b| !b.3.starts_with("FST4")).count();
+        let bands = super::super::decoders::def("ft8").unwrap().bands().iter().filter(|b| !slow_slots(b.3)).count();
         assert_eq!(ft8.segments.len(), bands);
         assert!(!ft8.beside && ft8.repeat && ft8.segments.iter().all(|s| s.mode == Some("USB") && s.channels.len() == 1));
         assert_eq!(ft8.segments[0].channels[0].fc, 7.074e6);

@@ -1,10 +1,11 @@
-//! FT8/FT4 and FST4/FST4W receiver channel. USB-demodulates its slice (tones 0 … 3.2 kHz above the channel
-//! centre = dial frequency), resamples to 12 kHz, cuts the audio into UTC-aligned periods and
-//! decodes each period when it ends. Emits one `ft8` event per decoded message:
-//! `{mode, text, call_to, call_de, grid, report_db, snr_db, dt_s, freq_hz, utc, ap}` (see [`event`]).
+//! FT8/FT4, FST4/FST4W and JT65 receiver channel. USB-demodulates its slice (tones 0 … 3.2 kHz
+//! above the channel centre = dial frequency), resamples to 12 kHz, cuts the audio into
+//! UTC-aligned periods and decodes each period when it ends. Emits one `ft8` event per decoded
+//! message: `{mode, text, call_to, call_de, grid, report_db, snr_db, dt_s, freq_hz, utc, ap}`
+//! (see [`event`]).
 
 use ft8::decode::{Options, RATE};
-use ft8::{CallHashes, Decoded, Message, Mode};
+use ft8::{CallHashes, Decoded, Message};
 use sdr_core::{Complex32, Error, PluginEvent, Result};
 use sdr_dsp::filter::FftFilter;
 use sdr_dsp::{Resampler, bandpass_taps};
@@ -21,7 +22,77 @@ const AUDIO_TOP_HZ: f64 = 3_200.0;
 /// The local clock may disagree with the sample count by this much (s) before we re-anchor.
 const MAX_DRIFT_S: f64 = 2.0;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// The channel's modes: FT8, FT4, FST4 and FST4W (crate `ft8`) and JT65 A–C (crate `jt`), by
+/// name in settings and events ("FT8", "FST4-60", "JT65A").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Ft(ft8::Mode),
+    Jt(jt::Mode),
+}
+
+impl Default for Mode {
+    fn default() -> Self {
+        Mode::Ft(ft8::Mode::default())
+    }
+}
+
+impl From<ft8::Mode> for Mode {
+    fn from(m: ft8::Mode) -> Self {
+        Mode::Ft(m)
+    }
+}
+
+impl From<jt::Mode> for Mode {
+    fn from(m: jt::Mode) -> Self {
+        Mode::Jt(m)
+    }
+}
+
+impl Mode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Ft(m) => m.name(),
+            Mode::Jt(m) => m.name(),
+        }
+    }
+    pub fn from_name(s: &str) -> Option<Mode> {
+        ft8::Mode::from_name(s).map(Mode::Ft).or_else(|| jt::Mode::from_name(s).map(Mode::Jt))
+    }
+    pub fn period_s(self) -> f64 {
+        match self {
+            Mode::Ft(m) => m.period_s(),
+            Mode::Jt(m) => m.period_s(),
+        }
+    }
+    /// Samples (at 12 kHz) of one whole transmission.
+    fn tx_samples(self) -> usize {
+        match self {
+            Mode::Ft(m) => m.nsym() * m.nsps(),
+            Mode::Jt(m) => (m.nsym() as f64 * m.sps()) as usize,
+        }
+    }
+    fn bandwidth(self) -> f64 {
+        match self {
+            Mode::Ft(m) => m.bandwidth(),
+            Mode::Jt(m) => m.bandwidth(),
+        }
+    }
+}
+
+impl Serialize for Mode {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.serialize_str(self.name())
+    }
+}
+
+impl<'de> Deserialize<'de> for Mode {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Mode::from_name(&s).ok_or_else(|| serde::de::Error::custom(format!("unknown mode {s}")))
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub mode: Mode,
@@ -30,12 +101,6 @@ pub struct Settings {
     pub my_call: String,
     pub dx_call: String,
     pub tx_hz: Option<f64>,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self { mode: Mode::Ft8, my_call: String::new(), dx_call: String::new(), tx_hz: None }
-    }
 }
 
 /// UTC now, in seconds since the Unix epoch.
@@ -56,7 +121,7 @@ impl RxChannelPlugin for Ft8Plugin {
     fn descriptor(&self) -> ChannelDescriptor {
         ChannelDescriptor {
             id: "ft8",
-            name: "FT8/FT4/FST4",
+            name: "FT8/FT4/FST4/JT65",
             min_sample_rate: RATE,
         }
     }
@@ -78,7 +143,20 @@ fn parse(v: Value) -> Result<Settings> {
     }
 }
 
-type Batch = (f64, Vec<Decoded>);
+/// A period's decodes: the UTC of its start, and the FT-family or the JT65 ones.
+type Batch = (f64, Found);
+
+enum Found {
+    Ft(Vec<Decoded>),
+    Jt(Vec<jt::Decoded>),
+}
+
+fn run_decoder(audio: &[f32], mode: Mode, opts: &Options) -> Found {
+    match mode {
+        Mode::Ft(m) => Found::Ft(ft8::decode(audio, m, opts)),
+        Mode::Jt(m) => Found::Jt(jt::decode(audio, m, &jt::decode::Options { min_hz: opts.min_hz, max_hz: opts.max_hz })),
+    }
+}
 
 pub struct Ft8 {
     settings: Settings,
@@ -141,7 +219,7 @@ impl Ft8 {
     /// A period has ended: decode it if it holds at least one whole transmission.
     fn dispatch(&mut self, period: i64) {
         let mode = self.settings.mode;
-        if self.real < mode.nsym() * mode.nsps() {
+        if self.real < mode.tx_samples() {
             return;
         }
         let utc = period as f64 * mode.period_s();
@@ -159,7 +237,7 @@ impl Ft8 {
             // A period takes up to a second to decode: keep it off the DSP thread.
             let (tx, prev) = (self.done.0.clone(), self.worker.take());
             self.worker = Some(std::thread::spawn(move || {
-                let out = ft8::decode(&audio, mode, &opts);
+                let out = run_decoder(&audio, mode, &opts);
                 if let Some(p) = prev {
                     let _ = p.join();
                 }
@@ -168,7 +246,7 @@ impl Ft8 {
         }
         // shortcut: no threads in the browser, so decode inline; move to a web worker if it stutters.
         #[cfg(target_arch = "wasm32")]
-        self.done.push((utc, ft8::decode(&audio, mode, &opts)));
+        self.done.push((utc, run_decoder(&audio, mode, &opts)));
     }
 
     fn take_done(&mut self) -> Vec<Batch> {
@@ -178,7 +256,15 @@ impl Ft8 {
         std::mem::take(&mut self.done)
     }
 
-    fn emit(&mut self, (utc, mut decoded): Batch, out: &mut ChannelOutput) {
+    fn emit(&mut self, (utc, found): Batch, out: &mut ChannelOutput) {
+        let mut decoded = match found {
+            Found::Ft(d) => d,
+            Found::Jt(mut d) => {
+                d.sort_by(|a, b| a.freq_hz.total_cmp(&b.freq_hz));
+                out.events.extend(d.iter().map(|d| jt_event(d, utc)));
+                return;
+            }
+        };
         decoded.sort_by(|a, b| a.freq_hz.total_cmp(&b.freq_hz));
         // Two rounds, so a hash sent before its full call in the same period still resolves.
         for d in &decoded {
@@ -217,6 +303,25 @@ pub fn event(m: &Message, d: &Decoded, utc: f64) -> PluginEvent {
         kind: "ft8".into(),
         payload,
     }
+}
+
+/// The `ft8` event payload for a JT65 decode (no a-priori decoding: `ap` is 0).
+pub fn jt_event(d: &jt::Decoded, utc: f64) -> PluginEvent {
+    let m = &d.message;
+    let payload = serde_json::json!({
+        "mode": d.mode.name(),
+        "text": m.text,
+        "call_to": m.call_to,
+        "call_de": m.call_de,
+        "grid": m.grid,
+        "report_db": m.report_db,
+        "snr_db": d.snr_db,
+        "dt_s": d.dt_s,
+        "freq_hz": d.freq_hz,
+        "utc": utc,
+        "ap": 0,
+    });
+    PluginEvent { source: 0, kind: "ft8".into(), payload }
 }
 
 impl RxChannel for Ft8 {
@@ -301,17 +406,17 @@ mod tests {
 
     #[test]
     fn settings_shape() {
-        assert_eq!(parse(serde_json::json!({})).unwrap().mode, Mode::Ft8);
-        assert_eq!(
-            parse(serde_json::json!({"mode": "FT4"})).unwrap().mode,
-            Mode::Ft4
-        );
+        let ft4 = Mode::Ft(ft8::Mode::Ft4);
+        assert_eq!(parse(serde_json::json!({})).unwrap().mode, Mode::Ft(ft8::Mode::Ft8));
+        assert_eq!(parse(serde_json::json!({"mode": "FT4"})).unwrap().mode, ft4);
         assert!(parse(serde_json::json!({"mode": "FT9"})).is_err());
-        assert_eq!(parse(serde_json::json!({"mode": "FST4W-120"})).unwrap().mode, Mode::Fst4w(120));
+        assert_eq!(parse(serde_json::json!({"mode": "FST4W-120"})).unwrap().mode, ft8::Mode::Fst4w(120).into());
+        assert_eq!(parse(serde_json::json!({"mode": "JT65B"})).unwrap().mode, jt::Mode::Jt65B.into());
+        assert_eq!(serde_json::to_value(Mode::Jt(jt::Mode::Jt65C)).unwrap(), "JT65C");
         // The station being worked arrives alone and keeps the mode.
-        let mut ch = Ft8::new(Settings { mode: Mode::Ft4, ..Default::default() }, RATE, Box::new(|| 0.0)).unwrap();
+        let mut ch = Ft8::new(Settings { mode: ft4, ..Default::default() }, RATE, Box::new(|| 0.0)).unwrap();
         ch.set_settings(serde_json::json!({"dx_call": "K1ABC"})).unwrap();
-        assert_eq!((ch.settings.mode, ch.settings.dx_call.as_str()), (Mode::Ft4, "K1ABC"));
+        assert_eq!((ch.settings.mode, ch.settings.dx_call.as_str()), (ft4, "K1ABC"));
     }
 
     /// Complex baseband: `texts` sent in consecutive periods at `f0` Hz above the centre (DT 0),
@@ -330,9 +435,11 @@ mod tests {
         let n = (secs * rate) as usize;
         let mut x = vec![Complex32::default(); n];
         for (k, text) in texts.iter().enumerate() {
-            let tones = mode.encode(&ft8::pack(text).unwrap());
-            let w = ft8::modem::waveform(&tones, mode, f0, rate);
-            let start = ((first + k as f64 * period + mode.start_s() - t_start) * rate) as usize;
+            let (w, start_s) = match mode {
+                Mode::Ft(m) => (ft8::modem::waveform(&m.encode(&ft8::pack(text).unwrap()), m, f0, rate), m.start_s()),
+                Mode::Jt(m) => (jt::jt65::waveform(&m.encode(&jt::pack(text)), m, f0, rate), m.start_s()),
+            };
+            let start = ((first + k as f64 * period + start_s - t_start) * rate) as usize;
             for (i, s) in w.iter().enumerate() {
                 if let Some(v) = x.get_mut(start + i) {
                     *v += s * 0.05;
@@ -392,9 +499,10 @@ mod tests {
     #[test]
     fn decodes_ft8_and_ft4_from_iq() {
         for (mode, texts) in [
-            (Mode::Ft8, ["CQ PJ4/K1ABC", "<PJ4/K1ABC> W9XYZ -11"]),
-            (Mode::Ft4, ["CQ TEST K1ABC FN42", "K1ABC W9XYZ R 17B EMA"]),
-            (Mode::Fst4(15), ["CQ K1ABC FN42", "K1ABC W9XYZ -11"]),
+            (ft8::Mode::Ft8.into(), ["CQ PJ4/K1ABC", "<PJ4/K1ABC> W9XYZ -11"]),
+            (ft8::Mode::Ft4.into(), ["CQ TEST K1ABC FN42", "K1ABC W9XYZ R 17B EMA"]),
+            (ft8::Mode::Fst4(15).into(), ["CQ K1ABC FN42", "K1ABC W9XYZ -11"]),
+            (Mode::Jt(jt::Mode::Jt65A), ["CQ K1ABC FN42", "K1ABC W9XYZ -11"]),
         ] {
             let ev = run(mode, &texts, 0.0);
             assert_eq!(ev.len(), 2, "{mode:?}: {ev:?}");
@@ -415,7 +523,7 @@ mod tests {
                 ev[1].payload["utc"].as_f64(),
                 Some(1_700_000_100.0 + mode.period_s())
             );
-            if mode == Mode::Ft8 {
+            if mode == Mode::Ft(ft8::Mode::Ft8) {
                 // The hash in the second message resolves from the full call in the first.
                 assert_eq!(ev[1].payload["call_to"], "PJ4/K1ABC");
                 assert_eq!(ev[1].payload["call_de"], "W9XYZ");
@@ -426,7 +534,7 @@ mod tests {
 
     #[test]
     fn decodes_ft8_at_minus_18_db_through_the_channel() {
-        let ev = run(Mode::Ft8, &["K1ABC W9XYZ EN37"], -18.0);
+        let ev = run(ft8::Mode::Ft8.into(), &["K1ABC W9XYZ EN37"], -18.0);
         assert_eq!(ev.len(), 1, "{ev:?}");
         let p = &ev[0].payload;
         assert_eq!(

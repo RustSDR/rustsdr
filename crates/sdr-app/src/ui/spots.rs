@@ -169,8 +169,8 @@ fn batches(mut spots: Vec<Spot>, fits: impl Fn(&[Spot]) -> bool) -> Vec<Vec<Spot
 /// A PSK Reporter spot from an `ft8` or `js8` event heard with the dial at `dial_hz`.
 pub(crate) fn psk_spot(kind: &str, dial_hz: f64, p: &Value) -> Option<Spot> {
     let (call, snr, time, mode) = match kind {
-        // PSK Reporter knows FST4 and FST4W without the period ("FST4-60").
-        "ft8" => (p["call_de"].as_str()?, p["snr_db"].as_f64()?, p["utc"].as_f64()?, p["mode"].as_str().unwrap_or("FT8").split('-').next()?.to_string()),
+        // PSK Reporter knows FST4 and FST4W without the period ("FST4-60"), JT65 without the submode.
+        "ft8" => (p["call_de"].as_str()?, p["snr_db"].as_f64()?, p["utc"].as_f64()?, p["mode"].as_str().unwrap_or("FT8").split('-').next()?.trim_end_matches(['A', 'B', 'C']).to_string()),
         "js8" => (p["from"].as_str()?, p["snr"].as_f64()?, p["utc"].as_f64()?, "JS8".to_string()),
         _ => return None,
     };
@@ -745,6 +745,8 @@ mod tests {
         assert_eq!((js8.mode.as_str(), js8.hz), ("JS8", 7_079_500));
         let fst4w = psk_spot("ft8", 136_000.0, &json!({ "mode": "FST4W-120", "call_de": "OZ1RST", "snr_db": -30.0, "freq_hz": 1500.0, "utc": 2.0 })).unwrap();
         assert_eq!(fst4w.mode, "FST4W");
+        let jt65 = psk_spot("ft8", 14_076_000.0, &json!({ "mode": "JT65A", "call_de": "OZ1RST", "snr_db": -20.0, "freq_hz": 1200.0, "utc": 2.0 })).unwrap();
+        assert_eq!(jt65.mode, "JT65");
     }
 
     #[test]

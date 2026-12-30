@@ -653,6 +653,18 @@
   "decode": [{"id": "ft8", "preset": "FST4W-120"}]
  },
  {
+  "id": "jt65",
+  "name": "JT65",
+  "group": "Amateur",
+  "about": "One-minute weak-signal contacts with 64 tones and a sync tone, the mode before FT8; JT65B and C on VHF and moonbounce.",
+  "ranges_hz": [[1838000, 1841000], [3570000, 3573000], [7076000, 7079000], [10138000, 10141000], [14076000, 14079000], [18102000, 18105000], [21076000, 21079000], [24917000, 24920000], [28076000, 28079000], [50310000, 50313000], [144120000, 144123000]],
+  "width_hz": [178.0, 3200.0],
+  "modulation": "65-FSK",
+  "symbol_rate": [2.692],
+  "listen": {"mode": "Usb", "bandwidth_hz": 3200.0},
+  "decode": [{"id": "ft8", "preset": "JT65A"}]
+ },
+ {
   "id": "freedv",
   "name": "FreeDV digital voice",
   "group": "Amateur",

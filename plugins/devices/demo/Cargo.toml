@@ -14,6 +14,7 @@ sdr-plugin-api.workspace = true
 serde_json.workspace = true
 js8 = { path = "../../../crates/js8" }
 ft8 = { path = "../../../crates/ft8" }
+jt = { path = "../../../crates/jt" }
 wspr = { path = "../../../crates/wspr" }
 sdr-ch-js8 = { path = "../../channels/js8" }
 sdr-ch-aprs = { path = "../../channels/aprs" }

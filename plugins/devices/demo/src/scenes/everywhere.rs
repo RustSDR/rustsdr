@@ -1,6 +1,6 @@
 //! A signal for every band of every decoder card: the scene transmitters again on the other
 //! channels the cards offer (moved copies, built only once inside the span like the rest), and the
-//! kinds the scenes lack: AM amateur TV on 70 cm, BLE on channels 38/39, Zigbee (and its 868.3 MHz BPSK), FT4, FST4 and FST4W, MF DSC, DWD
+//! kinds the scenes lack: AM amateur TV on 70 cm, BLE on channels 38/39, Zigbee (and its 868.3 MHz BPSK), FT4, FST4, FST4W, JT65, MF DSC, DWD
 //! RTTY, a wM-Bus S1 meter, nRF24 links, an ANT+ heart-rate strap, MeshCore, FM SSTV (with tone calls on 145.500 MHz) and GLONASS.
 
 use super::*;
@@ -76,6 +76,8 @@ pub fn extra() -> Vec<Emitter> {
         wsjt(136e3, 1_000.0, ft8::Mode::Fst4(60)),
         wsjt(474.2e3, 1_000.0, ft8::Mode::Fst4(60)),
         wsjt(136e3, 1_500.0, ft8::Mode::Fst4w(120)),
+        jt65(14.076e6),
+        jt65(7.076e6),
         dwd_rtty(),
         dsc_mf(),
         wmbus_s1(),
@@ -142,6 +144,23 @@ fn wsjt(dial: f64, audio: f64, mode: ft8::Mode) -> Emitter {
             })
             .collect();
         (2.0 * mode.period_s(), bursts)
+    })
+}
+
+/// JT65A 1200 Hz above the `dial` (USB): a CQ and its answer in consecutive minutes.
+fn jt65(dial: f64) -> Emitter {
+    emitter(dial + 1_200.0, 200.0, 0.004, || {
+        let mode = jt::Mode::Jt65A;
+        let bursts = ["CQ OZ1RST JO65", "OZ1RST DL2ABC JO62"]
+            .iter()
+            .enumerate()
+            .map(|(k, text)| {
+                let iq = jt::jt65::waveform(&mode.encode(&jt::pack(text)), mode, 0.0, 1000.0);
+                let amp = iq.iter().map(|x| x.norm()).collect();
+                (60.0 * k as f64 + mode.start_s(), Track { rate: 1000.0, freq: iq_to_freq(&iq, 1000.0), amp })
+            })
+            .collect();
+        (120.0, bursts)
     })
 }
 

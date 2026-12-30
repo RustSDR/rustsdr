@@ -597,6 +597,18 @@
     "hz": 136000,
     "about": "FST4W: two-minute beacons, like WSPR but weaker",
     "preset": "FST4W-120"
+   },
+   {
+    "label": "JT65 20 m · 14.076 MHz",
+    "hz": 14076000,
+    "about": "JT65: one-minute contacts, the mode before FT8",
+    "preset": "JT65A"
+   },
+   {
+    "label": "JT65 40 m · 7.076 MHz",
+    "hz": 7076000,
+    "about": "JT65: one-minute contacts, the mode before FT8",
+    "preset": "JT65A"
    }
   ]
  },
