@@ -37,8 +37,16 @@ const AUTO_STEP_S: f64 = 0.05;
 /// The ring buffer: the last 60 s of 12 kHz audio (spec 1.6).
 const RING: usize = 60 * RATE as usize;
 /// Early decodes start this long (s) before a whole transmission can be in, and repeat this often (spec 5.5).
-#[cfg(not(target_arch = "wasm32"))]
 const EARLY_S: f64 = 1.5;
+
+/// Early decodes run where a decode cannot hold up the page: on the desktop's decoder thread, and in
+/// the browser's radio worker. On the page's own thread (`?noworker`) only the final decode runs.
+fn early_decodes() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return !js_sys::Reflect::has(&js_sys::global(), &js_sys::JsString::from("document")).unwrap_or(true);
+    #[cfg(not(target_arch = "wasm32"))]
+    true
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -187,6 +195,8 @@ pub struct Js8 {
     /// UTC of audio sample 0 since the last (re)anchor, and samples since then.
     anchor: Option<(f64, u64)>,
     lanes: Vec<Lane>,
+    /// Whether to decode periods early, while they are still running ([`early_decodes`]).
+    early: bool,
     /// Frames decoded in the last two minutes (period UTC, frame): the header frame of a message
     /// that completes later is looked up here.
     recent: Vec<(f64, Decoded)>,
@@ -218,6 +228,7 @@ impl Js8 {
         let taps = ((input_rate / 50.0) as usize) | 1;
         Ok(Self {
             lanes: lanes(&settings),
+            early: early_decodes(),
             recent: Vec::new(),
             receiving: Vec::new(),
             offset_s: settings.clock_offset_s,
@@ -281,7 +292,7 @@ impl Js8 {
             });
             _ = work.send(job);
         }
-        // shortcut: no threads in the browser, so decode inline; move to a web worker if it stutters.
+        // No threads in the browser: decode inline, in the radio worker (or the page with `?noworker`).
         #[cfg(target_arch = "wasm32")]
         self.done.push(decode_period(&mut self.memories, job));
     }
@@ -462,9 +473,7 @@ impl RxChannel for Js8 {
                 }
                 self.lanes[k].len += 1;
             }
-            // shortcut: no early decodes in the browser, where a decode runs on the UI thread; add them with a web worker.
-            #[cfg(not(target_arch = "wasm32"))]
-            {
+            if self.early {
                 let l = &self.lanes[k];
                 let from = 79 * l.mode.nsps() - (EARLY_S * RATE) as usize;
                 if let Some(p) = l.period
