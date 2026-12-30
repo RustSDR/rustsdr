@@ -1,0 +1,12 @@
+[package]
+name = "sdr-limerfe"
+description = "LimeRFE front-end control over USB serial, receive side only: RX channel and filters, attenuator, notch, power and SWR reads, version. Desktop only."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Already used by sdr-vna. Default features off: no libudev needed on Linux (ports are found through sysfs).
+serialport = { version = "4", default-features = false }

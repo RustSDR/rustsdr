@@ -5519,6 +5519,7 @@ dependencies = [
  "sdr-freedv",
  "sdr-galileo",
  "sdr-licences",
+ "sdr-limerfe",
  "sdr-mcp",
  "sdr-mqtt",
  "sdr-packet",
@@ -6404,6 +6405,13 @@ dependencies = [
  "reqwest",
  "serde_json",
  "zip",
+]
+
+[[package]]
+name = "sdr-limerfe"
+version = "0.1.0"
+dependencies = [
+ "serialport",
 ]
 
 [[package]]

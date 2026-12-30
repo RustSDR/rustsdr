@@ -488,6 +488,8 @@ pub struct App {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) iot: crate::ui::iot::Iot,
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) limerfe: crate::ui::limerfe::LimeRfe,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) jog: Option<crate::ui::jog::Jog>,
     pub(crate) bigfreq: crate::ui::bigfreq::BigFreq,
     pub(crate) per: crate::ui::per::Per,
@@ -747,6 +749,8 @@ impl App {
             scpi: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             iot: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            limerfe: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             jog: None,
             bigfreq: Default::default(),
@@ -4657,6 +4661,8 @@ impl eframe::App for App {
         self.tx.stop();
         #[cfg(not(target_arch = "wasm32"))]
         self.sdr_tx_stop();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.limerfe_close();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -4934,6 +4940,8 @@ impl eframe::App for App {
         self.scpi_window(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.iot_window(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.limerfe_window(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.connections_window(&ctx);
         #[cfg(not(target_arch = "wasm32"))]

@@ -59,6 +59,11 @@ impl App {
             true => row("Bench instrument (SCPI)", true, "talking", self.scpi.addr.clone()),
             false => row("Bench instrument (SCPI)", false, "connects per click", self.scpi.addr.clone()),
         });
+        v.push(match (&self.limerfe.worker, self.limerfe.connected) {
+            (Some(_), true) => row("LimeRFE front end (USB serial)", true, "connected", self.limerfe.port.clone()),
+            (Some(_), false) => row("LimeRFE front end (USB serial)", true, "connecting", self.limerfe.port.clone()),
+            (None, _) => row("LimeRFE front end (USB serial)", false, "off", ""),
+        });
         // Radios over the network, in every source tab.
         for d in std::iter::once(&self.rig).chain(self.rigs.iter().flatten()).filter_map(|r| r.device.as_ref()) {
             match d.driver.as_str() {

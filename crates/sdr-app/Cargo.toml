@@ -142,6 +142,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 # The GPS broadcast ephemerides (RINEX) come gzipped; the same deflate code the zips use.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 sdr-rig = { path = "../../adapters/rig" }
+sdr-limerfe = { path = "../../adapters/limerfe" }
 sdr-packet = { path = "../../adapters/packet" }
 sdr-mcp = { path = "../sdr-mcp" }
 sdr-bluetooth = { path = "../../adapters/bluetooth" }

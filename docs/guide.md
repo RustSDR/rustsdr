@@ -237,6 +237,17 @@ radio. The dial is read over USB as its raw input reports. Linux may need a udev
 user access to it (vendor 0b33). macOS and Windows often keep HID devices for themselves; then the
 setting shows why it cannot read the dial and nothing else changes.
 
+**LimeRFE front end** (desktop): ☰ → *LimeRFE front end…* drives Lime Microsystems' LimeRFE board
+over its USB serial port (9600 baud). Pick the port (every USB serial port is listed; type it if it
+is missing, for example `COM3`), *Connect*, then choose the RX channel (wideband, amateur bands or
+cellular band 38), the connector (J3, or J5 for the channels up to 440 MHz), 0–14 dB attenuation,
+the AM/FM notch and *Off* or *Receive*. *Follow the radio's frequency* picks the matching channel
+on every retune (pick it by hand when a converter sits in front of the LimeRFE). With an external
+coupler on J18/J17, *Read* shows forward power and SWR, uncalibrated. It is receive only: TX and
+TX+RX are never offered, because the board's power amplifiers sit outside the transmit gate. The
+board is switched off when you disconnect, close the panel or quit. Errors show in the panel and
+change nothing else.
+
 ### Calibration in the app
 
 📡 Radio → Correction → *Calibrate…* measures the clock error against a

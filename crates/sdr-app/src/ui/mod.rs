@@ -76,6 +76,8 @@ pub mod radio_use;
 pub mod rings;
 pub mod scan;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod limerfe;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod scpi;
 pub mod sdr_tx;
 pub mod settings;

@@ -236,6 +236,14 @@ impl App {
                     ui.close();
                 }
                 if ui
+                    .add(egui::Button::new("📶  LimeRFE front end…").min_size(Vec2::new(250.0, 0.0)))
+                    .on_hover_text("Lime Microsystems' RF front end over USB serial: RX band filter, attenuator and notch in front of the radio, power and SWR reads. Receive only")
+                    .clicked()
+                {
+                    self.limerfe.show = true;
+                    ui.close();
+                }
+                if ui
                     .add(egui::Button::new("🌐  Connections").min_size(Vec2::new(250.0, 0.0)))
                     .on_hover_text("Every network server and client RustSDR has open (rigctl, MCP, UDP audio, MAVLink, network radios…), with its state and address")
                     .clicked()

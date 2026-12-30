@@ -5535,6 +5535,38 @@ fn connections_view_lists_services() {
     save(&mut h, "connections");
 }
 
+/// LimeRFE: the panel opens from the menu, its RX channel picker lists the channels grouped by
+/// band, and only Off and Receive are offered: no TX mode and no cellular band the board runs only
+/// in TX+RX.
+#[test]
+fn limerfe_panel_lists_rx_channels_without_tx() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(None);
+    run_for(&mut h, 200);
+    h.get_by_label("Menu").click();
+    run_for(&mut h, 200);
+    h.get_by_label("📶  LimeRFE front end…").click();
+    run_for(&mut h, 300);
+    assert!(h.query_by_label("Not connected").is_some(), "the panel did not open");
+    assert!(h.query_by_label("Off").is_some() && h.query_by_label("Receive (RX)").is_some(), "the modes are missing");
+    for tx in ["TX", "TX+RX", "Transmit", "Receive and transmit", "Band 1", "Band 7"] {
+        assert!(h.query_by_label(tx).is_none(), "{tx} is offered");
+    }
+    assert!(h.query_by_label_contains("TX and TX+RX are not offered").is_some(), "the panel does not say why");
+    let combo = |n: &egui_kittest::kittest::AccessKitNode<'_>| n.role() == egui::accesskit::Role::ComboBox && n.value().as_deref() == Some("1–1000 MHz");
+    h.get_by(combo).scroll_to_me();
+    run_for(&mut h, 100);
+    h.get_by(combo).click();
+    run_for(&mut h, 200);
+    for label in ["Wideband", "Amateur", "Cellular", "1000–4000 MHz", "30 MHz (HF)", "144–146 MHz (2 m)", "430–440 MHz (70 cm)", "Band 38 (2570–2620 MHz)"] {
+        assert!(h.query_by_label(label).is_some(), "{label} is not in the channel list");
+    }
+    for tx in ["Band 1", "Band 2/PCS-1900", "Band 3/DCS-1800", "Band 7"] {
+        assert!(h.query_by_label(tx).is_none(), "{tx} is offered");
+    }
+    save(&mut h, "limerfe");
+}
+
 /// IoT devices: with MQTT off the tab says so; a switch added from the form is listed with its
 /// On and Off buttons, disabled until the broker is connected.
 #[test]
