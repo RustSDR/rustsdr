@@ -2213,24 +2213,22 @@ impl App {
                 return;
             }
             "navtex" => {
-                // Stations repeat their messages: keep the latest copy of each.
+                // Stations repeat their messages: keep the latest copy of each (selective calls all).
                 let key =
                     |v: &Value| (v["station"].clone(), v["type"].clone(), v["number"].clone());
-                st.log.retain(|(_, _, v)| key(v) != key(&p));
-                let line = format!(
-                    "{}{}{}  {}",
-                    p["station"].as_str().unwrap_or("?"),
-                    p["type"].as_str().unwrap_or("?"),
-                    p["number"]
-                        .as_u64()
-                        .map_or("??".into(), |n| format!("{n:02}")),
-                    p["text"]
-                        .as_str()
-                        .unwrap_or("")
-                        .lines()
-                        .next()
-                        .unwrap_or("")
-                );
+                if p["selcall"].is_null() {
+                    st.log.retain(|(_, _, v)| key(v) != key(&p));
+                }
+                let first = p["text"].as_str().unwrap_or("").lines().next().unwrap_or("");
+                let line = match p["selcall"].as_str() {
+                    Some(to) => format!("To {to}  {first}"),
+                    None => format!(
+                        "{}{}{}  {first}",
+                        p["station"].as_str().unwrap_or("?"),
+                        p["type"].as_str().unwrap_or("?"),
+                        p["number"].as_u64().map_or("??".into(), |n| format!("{n:02}")),
+                    ),
+                };
                 st.log.push_front((now, line, p));
             }
             "dsc" => {
@@ -3734,12 +3732,17 @@ impl App {
                 }
                 for ((station, kind), msgs) in groups {
                     let name = msgs[0].2["type_name"].as_str().unwrap_or("");
-                    egui::CollapsingHeader::new(format!("Station {station} · {kind} {name} ({})", msgs.len()))
+                    // Selective calls (SITOR-B SELFEC) have no station: one group of them all.
+                    let title = if station.is_empty() { format!("{name}s ({})", msgs.len()) } else { format!("Station {station} · {kind} {name} ({})", msgs.len()) };
+                    egui::CollapsingHeader::new(title)
                         .id_salt(("navtex", &station, &kind))
                         .default_open(true)
                         .show(ui, |ui| {
                             for (t, _, m) in msgs {
-                                let mut head = format!("No. {}", m["number"].as_u64().map_or("??".into(), |n| format!("{n:02}")));
+                                let mut head = match m["selcall"].as_str() {
+                                    Some(to) => format!("To {to}"),
+                                    None => format!("No. {}", m["number"].as_u64().map_or("??".into(), |n| format!("{n:02}"))),
+                                };
                                 if m["complete"] == false {
                                     head += " · incomplete";
                                 }

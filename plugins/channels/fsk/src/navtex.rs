@@ -4,8 +4,14 @@
 //! Each character comes twice, in the DX position and again in the RX position four characters
 //! later; a character mutilated in one copy is taken from the other. Synchronisation needs the
 //! phasing signals that precede every transmission (M.476 § 3.2.5).
+//!
+//! Selective B-mode (SELFEC, M.476 § 3.2.3, M.625 § 4.5): after the phasing comes a call of
+//! the addressed ship's 4 or 7 identification signals and an idle β, six times, and the traffic
+//! after it; all of it inverted (3 B : 4 Y). The addressee is shown as its signals and the
+//! number they stand for (ITU-R M.491: a 5-digit selcall or a 9-digit MMSI), and the traffic
+//! from the first line feed on as the message text.
 
-use crate::code::{self, ALPHA, Ita2, RQ};
+use crate::code::{self, ALPHA, BETA, Ita2, RQ};
 use crate::{Clock, Front, ToneDetector, Tuned, Tuner};
 use num_complex::Complex32;
 use sdr_core::{Error, PluginEvent, Result};
@@ -27,8 +33,41 @@ pub struct Message {
     /// B3B4: serial number; 0 means the message must always be printed; `None` if garbled.
     pub number: Option<u8>,
     pub text: String,
-    /// False if the signal ended before `NNNN`.
+    /// False if the signal ended before `NNNN` (selective: before the end of emission).
     pub complete: bool,
+    /// Selective B-mode: the addressed ship, e.g. "ZFST (67890)" or "KQVZRSE (MMSI 198542593)";
+    /// such a message has no station, subject or number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selcall: Option<String>,
+}
+
+/// M.491 Table III: identification signals by value 0–19; Table I takes 0–9 or 10–19 per digit.
+const IDS: &str = "VXQKMPCYFSTBUEOIRZDA";
+
+/// The identification signal of a 7-unit signal, if it is one.
+fn ident(sig: u8) -> Option<char> {
+    code::from_476(sig).and_then(|c| Ita2::new(false).decode(c)).filter(|&c| IDS.contains(c))
+}
+
+/// A call's identification signals and the number they stand for (M.491 Annexes I and II).
+pub fn addressee(ids: &str) -> String {
+    let v: Vec<usize> = ids.chars().filter_map(|c| IDS.find(c)).collect();
+    let number = match v.len() {
+        7 => Some(format!("MMSI {:09}", v.iter().fold(0u64, |n, &x| n * 20 + x as u64))),
+        4 => {
+            // The first digit of a 5-digit number picks which places take 10–19; none: 4 digits.
+            const FIRST: [&[usize]; 10] = [&[0], &[1], &[2], &[3], &[0, 1], &[0, 2], &[0, 3], &[1, 2], &[1, 3], &[2, 3]];
+            let high: Vec<usize> = (0..4).filter(|&i| v[i] >= 10).collect();
+            let digits: String = v.iter().map(|x| char::from(b'0' + (x % 10) as u8)).collect();
+            if high.is_empty() {
+                Some(digits)
+            } else {
+                FIRST.iter().position(|f| *f == high.as_slice()).map(|d| format!("{d}{digits}"))
+            }
+        }
+        _ => None,
+    };
+    number.map_or_else(|| ids.to_string(), |n| format!("{ids} ({n})"))
 }
 
 /// Subject indicators of ITU-R M.540.
@@ -56,8 +95,25 @@ enum Out {
     Char(char),
     /// Both copies mutilated: M.476's error symbol.
     Error,
-    /// End of emission or synchronisation lost.
-    End,
+    /// A selective call to this addressee.
+    Call(String),
+    /// End of emission (true) or synchronisation lost.
+    End(bool),
+}
+
+/// Whether the emission is collective or selective, while it is not known yet.
+enum Call {
+    /// After phasing, before traffic: the inverted identification signals so far.
+    Open(String),
+    Collective,
+    /// Inverted signals are the traffic.
+    Selective,
+}
+
+enum Got {
+    Sig(u8),
+    Bad,
+    Nothing,
 }
 
 /// FEC mode B receiver for one polarity.
@@ -79,6 +135,7 @@ struct Sync {
     /// Running share of characters mutilated in both copies.
     bad: f32,
     ita2: Ita2,
+    call: Call,
 }
 
 impl Sitor {
@@ -120,6 +177,7 @@ impl Sitor {
                 ending: None,
                 bad: 0.0,
                 ita2: Ita2::new(false),
+                call: Call::Open(String::new()),
             });
             return;
         };
@@ -132,47 +190,92 @@ impl Sitor {
         (s.cur, s.nbits, s.slot) = (0, 0, t + 1);
         s.ring[t % 8] = sig;
         if t % 2 == 0 {
-            s.alphas = if sig == ALPHA { s.alphas + 1 } else { 0 };
+            let alpha = sig == ALPHA || matches!(s.call, Call::Selective) && sig == !ALPHA & 0x7F;
+            s.alphas = if alpha { s.alphas + 1 } else { 0 };
             if s.alphas >= 2 && s.ending.is_none() {
                 // End of emission: the last character's RX copy is still to come.
                 s.ending = Some(2);
             }
         } else if t >= 5 {
+            let dx = s.ring[(t - 5) % 8];
             let pick = |x: u8| code::valid_476(x).then_some(x);
-            match pick(s.ring[(t - 5) % 8]).or(pick(sig)) {
-                None => {
+            let upright = pick(dx).or(pick(sig));
+            let flipped = pick(!dx & 0x7F).or(pick(!sig & 0x7F));
+            let mut next = None;
+            let got = match &mut s.call {
+                Call::Collective => upright.map_or(Got::Bad, Got::Sig),
+                Call::Selective => flipped.map_or(Got::Bad, Got::Sig),
+                Call::Open(ids) => match (upright, flipped) {
+                    (Some(x), _) => {
+                        if code::from_476(x).is_some() {
+                            next = Some(Call::Collective);
+                        }
+                        Got::Sig(x)
+                    }
+                    (None, Some(BETA)) => {
+                        if matches!(ids.len(), 4 | 7) {
+                            out.push(Out::Call(addressee(ids)));
+                            next = Some(Call::Selective);
+                        }
+                        ids.clear();
+                        Got::Nothing
+                    }
+                    (None, Some(x)) => match ident(x) {
+                        Some(c) if ids.len() < 7 => {
+                            ids.push(c);
+                            Got::Nothing
+                        }
+                        _ => {
+                            ids.clear();
+                            Got::Bad
+                        }
+                    },
+                    (None, None) => {
+                        ids.clear();
+                        Got::Bad
+                    }
+                },
+            };
+            if let Some(c) = next {
+                s.call = c;
+            }
+            match got {
+                Got::Bad => {
                     s.bad += (1.0 - s.bad) * 0.1;
                     out.push(Out::Error);
                 }
-                Some(x) => {
+                Got::Sig(x) => {
                     s.bad *= 0.9;
                     if let Some(ch) = code::from_476(x).and_then(|c| s.ita2.decode(c)) {
                         out.push(Out::Char(ch));
                     }
                 }
+                Got::Nothing => s.bad *= 0.9,
             }
         }
-        match s.ending {
-            Some(0) => {}
+        let ended = match s.ending {
+            Some(0) => true,
             Some(n) => {
                 s.ending = Some(n - 1);
                 return;
             }
             None if s.bad < 0.5 => return,
-            None => {}
-        }
+            None => false,
+        };
         self.sync = None;
         self.reg = 0;
-        out.push(Out::End);
+        out.push(Out::End(ended));
     }
 }
 
-/// Collects characters into `ZCZC … NNNN` messages.
+/// Collects characters into `ZCZC … NNNN` messages, and a selective call's traffic.
 #[derive(Default)]
 struct Assembler {
     recent: String,
     header: Option<String>,
     body: String,
+    /// A selective call's addressee, and whether its text started (at the first line feed).
+    selcall: Option<(String, bool)>,
 }
 
 impl Assembler {
@@ -180,12 +283,37 @@ impl Assembler {
         let ch = match o {
             Out::Char(c) => c,
             Out::Error => '*',
-            Out::End => {
+            Out::Call(to) => {
+                self.finish(false, done);
+                (self.selcall, self.recent) = (Some((to, false)), String::new());
+                self.body.clear();
+                return;
+            }
+            Out::End(ended) => {
+                if let Some((to, _)) = self.selcall.take() {
+                    done.push(Message {
+                        station: String::new(),
+                        kind: String::new(),
+                        type_name: "Selective call".into(),
+                        number: None,
+                        text: std::mem::take(&mut self.body).trim().to_string(),
+                        complete: ended,
+                        selcall: Some(to),
+                    });
+                }
                 self.finish(false, done);
                 self.recent.clear();
                 return;
             }
         };
+        if let Some((_, printing)) = &mut self.selcall {
+            // The receiver prints from the first carriage return or line feed (M.625 § 4.5.4).
+            if *printing && self.body.len() < 20_000 {
+                self.body.push(ch);
+            }
+            *printing |= ch == '\n';
+            return;
+        }
         match &mut self.header {
             None => {
                 self.recent.push(ch);
@@ -231,6 +359,7 @@ impl Assembler {
             number,
             text: std::mem::take(&mut self.body).trim().to_string(),
             complete,
+            selcall: None,
         });
     }
 }
@@ -432,6 +561,36 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn m491_numbers_of_identification_signals() {
+        // M.491's and M.625's examples.
+        assert_eq!(addressee("QCXT"), "QCXT (32610)");
+        assert_eq!(addressee("ZFST"), "ZFST (67890)");
+        assert_eq!(addressee("XQKM"), "XQKM (1234)");
+        assert_eq!(addressee("PEARDBY"), "PEARDBY (MMSI 364775427)");
+        assert_eq!(addressee("KQVZRSE"), "KQVZRSE (MMSI 198542593)");
+        assert_eq!(addressee("TTTV"), "TTTV");
+    }
+
+    #[test]
+    fn selective_calls_show_their_addressee_and_text() {
+        let body = "MASTER PLEASE CALL COAST STATION ON 8414.5 KHZ";
+        for (ids, to) in [("ZFST", "ZFST (67890)"), ("KQVZRSE", "KQVZRSE (MMSI 198542593)")] {
+            let m = decode(&synth::sitor_b_selective(ids, body, 20), 15.0, 0.3);
+            assert_eq!(m.len(), 1, "{m:?}");
+            assert_eq!((m[0].selcall.as_deref(), m[0].text.as_str(), m[0].complete), (Some(to), body, true));
+            assert_eq!((m[0].type_name.as_str(), m[0].number), ("Selective call", None));
+        }
+        // A collective NAVTEX message right after still reads as one.
+        let (s, _, _) = slots();
+        let mut both = synth::sitor_b_selective("QCXT", body, 20);
+        both.extend(&s);
+        let m = decode(&both, 0.0, 0.2);
+        assert_eq!(m.len(), 2, "{m:?}");
+        assert_eq!(m[0].selcall.as_deref(), Some("QCXT (32610)"));
+        check(&m[1..]);
     }
 
     #[test]

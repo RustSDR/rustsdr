@@ -24,6 +24,8 @@ Stations take turns: each one sends in its own 10-minute slot every 4 hours, so 
 
 Each message is shown with the station letter, message type and number, and its text. RustSDR names the type, for example navigational warning, meteorological warning, search and rescue, or weather forecast. Text appears as it is received and is marked complete when the end of the message arrives.
 
+SITOR-B is also used to send a message to one ship (selective mode, SELFEC): the call names the ship's selective call number, and the message is sent with its two tones swapped so that only that ship's receiver prints it. RustSDR reads these too and lists them under **Selective calls**, each with the ship it is addressed to: the four or seven identification letters and the number they stand for (a 5-digit selective call number or a 9-digit MMSI, for example `ZFST (67890)`), and the text. Selective calls are sent on the HF ship-to-shore telex channels rather than on 518 kHz.
+
 ## Scan
 
 The three frequencies are fixed. *🔍 Scan bands* on the card hops round the bands in its list, 60 s on each, until you stop it, and lists what was decoded on each band in the latest round; click one to start the decoder there. Only the dial changes: nothing is sent. The radio is busy meanwhile.
@@ -45,5 +47,6 @@ NAVTEX is a safety broadcast meant for every ship, so anyone may read it. This i
 
 - [ITU-R M.540](https://www.itu.int/rec/R-REC-M.540): the NAVTEX message format.
 - [ITU-R M.476](https://www.itu.int/rec/R-REC-M.476): the SITOR radio-teleprinter system NAVTEX uses.
+- [ITU-R M.625](https://www.itu.int/rec/R-REC-M.625) and [M.491](https://www.itu.int/rec/R-REC-M.491): selective B-mode and how a selective call number becomes identification letters.
 - [Wikipedia: NAVTEX](https://en.wikipedia.org/wiki/NAVTEX)
 - [Signal Identification Wiki: SITOR-B](https://www.sigidwiki.com/wiki/SITOR-B)

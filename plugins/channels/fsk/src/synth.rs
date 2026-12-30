@@ -1,7 +1,7 @@
 //! Transmitter side of all three modes, for tests and the demo radio. Frequency tracks are in Hz
 //! around the signal's centre at `rate` samples per second; `true` bits are the higher tone.
 
-use crate::code::{self, ALPHA, RQ};
+use crate::code::{self, ALPHA, BETA, RQ};
 use crate::dsc::PHASING_DX;
 
 /// Sends each element of `(higher tone?, length in bits)` at `baud`, ±`shift`/2.
@@ -53,16 +53,24 @@ pub fn navtex_message(station: char, subject: char, number: u8, text: &str) -> S
 /// signals (2 in DX, 1 in RX), the text with each character in DX and again in RX four
 /// characters later, and three α in DX to end the emission.
 pub fn sitor_b(text: &str, phasing: usize) -> Vec<u8> {
-    let chars: Vec<u8> = code::encode(text, false)
-        .into_iter()
-        .map(code::to_476)
-        .collect();
-    let dx: Vec<u8> = std::iter::repeat_n(RQ, phasing)
-        .chain(chars.iter().copied())
-        .chain([ALPHA; 3])
-        .collect();
+    fec_b(code::encode(text, false).into_iter().map(code::to_476).collect(), phasing, false)
+}
+
+/// Selective SITOR-B (SELFEC, M.625 § 4.5): `phasing` pairs of phasing signals, the call (the
+/// identification signals `ids` and β, six times), a line feed and the text, everything after
+/// the phasing inverted (3 B : 4 Y).
+pub fn sitor_b_selective(ids: &str, text: &str, phasing: usize) -> Vec<u8> {
+    let call: Vec<u8> = code::encode(ids, false)[1..].iter().map(|&c| code::to_476(c)).chain([BETA]).collect();
+    let text = code::encode(&format!("\n{text}"), false).into_iter().map(code::to_476);
+    fec_b(call.repeat(6).into_iter().chain(text).collect(), phasing, true)
+}
+
+/// Phasing, then `chars` and three α (inverted when `inverted`), each in DX and in RX.
+fn fec_b(chars: Vec<u8>, phasing: usize, inverted: bool) -> Vec<u8> {
+    let chars: Vec<u8> = chars.into_iter().chain([ALPHA; 3]).map(|x| if inverted { !x & 0x7F } else { x }).collect();
+    let dx: Vec<u8> = std::iter::repeat_n(RQ, phasing).chain(chars.iter().copied()).collect();
     let rx: Vec<u8> = std::iter::repeat_n(ALPHA, phasing + 2)
-        .chain(chars)
+        .chain(chars[..chars.len() - 3].iter().copied())
         .collect();
     interleave(&dx, &rx)
 }
