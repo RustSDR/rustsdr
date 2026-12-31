@@ -187,13 +187,14 @@ fn rds_options(args: &str) -> Result<(&str, Option<Rds>), String> {
     Ok((file, rds))
 }
 
-/// `N,GAP_S,SIGNAL`: a message (its own `,id=` included) N times, GAP_S of silence after each.
+/// `N,GAP_S,SIGNAL`: a message (its own `,id=` included) N times, GAP_S of silence after each; N 0
+/// repeats it until Stop or the transmission's length (at most the gate's timeout).
 fn repeat(args: &str) -> Result<Signal, String> {
     let mut a = args.splitn(3, ',');
     let (Some(n), Some(gap), Some(inner)) = (a.next(), a.next(), a.next()) else {
         return Err("repeat:N,GAP_S,SIGNAL".into());
     };
-    let times = n.trim().parse().ok().filter(|n| (1..=REPEAT_MAX).contains(n)).ok_or(format!("repeat: N is 1–{REPEAT_MAX}"))?;
+    let times = n.trim().parse().ok().filter(|n| (0..=REPEAT_MAX).contains(n)).ok_or(format!("repeat: N is 1–{REPEAT_MAX}, or 0 for until stopped"))?;
     let gap_s = gap.trim().parse().ok().filter(|g| (0.0..=GAP_MAX_S).contains(g)).ok_or(format!("repeat: the gap is 0–{GAP_MAX_S} s"))?;
     let signal = parse(inner.trim())?;
     if signal.duration_s().is_none() {

@@ -5,7 +5,7 @@ use crate::source::parse_hz;
 use sdr_core::iq::{IqFormat, encode};
 use sdr_core::{Complex32, DeviceInfo, Error, Result as CoreResult};
 use sdr_dev_hackrf::hackrf;
-use sdr_txmodes::Generator;
+use sdr_txmodes::{Generator, Signal};
 use sdr_plugin_api::{DevicePlugin, TxDevice, TxSettings};
 use sdr_session::transmit::{Mode, Plan, Transmitter};
 use std::io::Write;
@@ -41,6 +41,7 @@ pub struct TransmitSdrArgs {
     /// (am:WAV, nfm:WAV[,DEV], wfm:WAV[,ps=NAME,pi=HEX], usb:WAV, lsb:WAV); cw:TEXT[,WPM], rtty:TEXT, psk31:TEXT,
     /// ft8:MESSAGE, ft4:MESSAGE, js8:CALL,TEXT, wspr:CALL,GRID,DBM, sstv:IMAGE[,MODE],
     /// aprs:SOURCE>DEST:TEXT, pocsag:RIC,TEXT (add ,id=CALL for a CW identification at the end);
+    /// repeat:N,GAP_S,SIGNAL (N 0: until Ctrl-C or the timeout);
     /// file:PATH (your own recording, at its own sample rate) or flow:PATH (a flowgraph saved in
     /// the app, ending in Radio sink). Offsets in Hz from the centre.
     #[arg(long)]
@@ -48,7 +49,8 @@ pub struct TransmitSdrArgs {
     /// TX gain, dB (0–47; each mode caps it).
     #[arg(long, default_value_t = 0)]
     pub gain: u32,
-    /// How long to send, s (default: the whole voice file or message, else 1).
+    /// How long to send, s (default: the whole voice file or message, a repeat until stopped to the
+    /// timeout, else 1).
     #[arg(long)]
     pub seconds: Option<f64>,
     /// Longest transmission, s.
@@ -67,7 +69,7 @@ pub struct TransmitSdrArgs {
 type Source = Box<dyn FnMut(&mut [Complex32]) -> usize>;
 
 /// The samples to send, the width they occupy around the centre, and the seconds to send.
-fn source(signal: &str, rate: f64, seconds: Option<f64>) -> Result<(Source, f64, f64), String> {
+fn source(signal: &str, rate: f64, seconds: Option<f64>, timeout: f64) -> Result<(Source, f64, f64), String> {
     if let Some(path) = signal.strip_prefix("file:") {
         let mut rec = sdr_dev_file::FileDevices::default().recording(path).map_err(|e| e.to_string())?;
         if (rec.rate - rate).abs() > 0.5 {
@@ -92,7 +94,13 @@ fn source(signal: &str, rate: f64, seconds: Option<f64>) -> Result<(Source, f64,
     }
     let sig = sdr_txmodes::parse(signal)?;
     let width = 2.0 * sig.half_width_hz(rate);
-    let seconds = seconds.or(sig.duration_s()).unwrap_or(1.0);
+    let seconds = match (seconds.or(sig.duration_s()), &sig) {
+        (Some(s), Signal::Repeat { times: 0, .. }) => sig.fit_s(s)?,
+        (Some(s), _) => s,
+        // A repeat until stopped goes on to the timeout, in whole rounds.
+        (None, Signal::Repeat { .. }) => sig.fit_s(timeout)?,
+        (None, _) => 1.0,
+    };
     let mut g = Generator::new(sig, rate, LEVEL)?;
     Ok((Box::new(move |b: &mut [Complex32]| g.fill(b)), width, seconds))
 }
@@ -156,7 +164,7 @@ pub fn run(a: &TransmitSdrArgs, stop: &Arc<AtomicBool>) -> Result<(), String> {
     let mut tx = Transmitter::new();
     tx.timeout_s = a.timeout;
     tx.enable(Some(mode.clone()));
-    let (mut src, width_hz, seconds) = source(&a.signal, a.rate, a.seconds)?;
+    let (mut src, width_hz, seconds) = source(&a.signal, a.rate, a.seconds, a.timeout)?;
     let plan = Plan { freq_hz: a.freq, rate: a.rate, width_hz, gain_db: a.gain, amp: false, seconds };
     match tx.check(&plan) {
         Ok(v) => println!("gate: allowed ({} mode): {v}", mode.name()),
@@ -257,6 +265,25 @@ mod tests {
         assert!((got - want).abs() < 0.01 * want, "{got} samples, {want} expected");
     }
 
+    /// A repeat until stopped runs to the timeout in whole rounds; the gate counts all of it, so
+    /// in the 1 % segment at 868 MHz (36 s an hour) a 60 s run is refused.
+    #[test]
+    fn dry_run_repeats_until_the_timeout() {
+        let out = std::env::temp_dir().join(format!("rustsdr_transmit_sdr_rep_{}.cs8", std::process::id()));
+        let mut a = args(&format!("--out {} --timeout 5 --signal repeat:0,0.5,cw:E", out.display()));
+        a.seconds = None;
+        run(&a, &Arc::default()).unwrap();
+        let round = sdr_txmodes::parse("cw:E").unwrap().duration_s().unwrap() + 0.5;
+        let want = (5.0 / round).floor() * round * 2e6;
+        let got = std::fs::read(&out).unwrap().len() as f64 / 2.0;
+        std::fs::remove_file(&out).unwrap();
+        assert!((got - want).abs() < 1.0, "{got} samples, {want} expected");
+        let mut a = args(&format!("--out {} --freq 868.3M --timeout 60 --signal repeat:0,0.5,cw:E", out.display()));
+        a.seconds = None;
+        assert!(run(&a, &Arc::default()).unwrap_err().contains("duty cycle"));
+        assert!(!out.exists());
+    }
+
     #[test]
     fn sending_needs_the_flag() {
         let mut a = args("");
@@ -308,7 +335,7 @@ mod tests {
             let mut tx = Transmitter::new();
             tx.enable(Some(Mode::Srd { antenna_dbi: 0.0 }));
             let plan = Plan { freq_hz: F, rate: 2e6, width_hz: 0.0, gain_db: 0, amp: false, seconds: 1.0 };
-            let mut g = Generator::new(sdr_txmodes::Signal::Carrier, 2e6, LEVEL).unwrap();
+            let mut g = Generator::new(Signal::Carrier, 2e6, LEVEL).unwrap();
             let info = DeviceInfo { driver: "hackrf".into(), id: String::new(), label: String::new() };
             tx.transmit(&plan, || sdr_dev_hackrf::HackRfPlugin.open_tx(&info), &mut |b: &mut [Complex32]| {
                 g.fill(b);

@@ -293,10 +293,36 @@ fn repeat_sends_the_message_with_silent_gaps() {
 
 #[test]
 fn repeat_refuses_endless_signals_and_silly_counts() {
-    for bad in ["repeat:3,1,carrier", "repeat:3,1,noise", "repeat:3,1,tone:1000", "repeat:3,1,sweep:-1000,1000", "repeat:0,1,cw:HI", "repeat:1001,1,cw:HI", "repeat:-1,1,cw:HI", "repeat:3,-1,cw:HI", "repeat:3,4000,cw:HI", "repeat:3,1", "repeat:3,1,cw:"] {
+    for bad in ["repeat:3,1,carrier", "repeat:3,1,noise", "repeat:3,1,tone:1000", "repeat:3,1,sweep:-1000,1000", "repeat:0,1,carrier", "repeat:1001,1,cw:HI", "repeat:-1,1,cw:HI", "repeat:0,1,repeat:0,1,cw:HI", "repeat:3,-1,cw:HI", "repeat:3,4000,cw:HI", "repeat:3,1", "repeat:3,1,cw:"] {
         assert!(parse(bad).is_err(), "{bad}");
     }
     // The inner message keeps its own CW identification.
     let with_id = parse("repeat:2,0,cw:TEST,id=N0CALL").unwrap().duration_s().unwrap();
     assert_eq!(with_id, 2.0 * parse("cw:TEST DE N0CALL").unwrap().duration_s().unwrap());
+}
+
+#[test]
+fn repeat_until_stopped_goes_on_in_whole_rounds() {
+    const RATE: f64 = 48_000.0;
+    let one = parse("cw:E").unwrap().duration_s().unwrap();
+    let sig = parse("repeat:0,0.5,cw:E").unwrap();
+    assert_eq!(sig.duration_s(), None, "no length of its own: the transmission's length bounds it");
+    assert_eq!(sig.half_width_hz(RATE), parse("cw:E").unwrap().half_width_hz(RATE));
+    let round = one + 0.5;
+    // As many whole rounds as fit, never a cut message; none at all is refused.
+    assert!((sig.fit_s(10.0).unwrap() - (10.0 / round).floor() * round).abs() < 1e-9);
+    assert!(sig.fit_s(0.9 * round).is_err());
+    assert_eq!(parse("cw:E").unwrap().fit_s(10.0), Ok(one));
+    assert_eq!(parse("carrier").unwrap().fit_s(3.0), Ok(3.0));
+    // The generator keeps going past any count: twenty rounds, each the message then silence.
+    let mut g = Generator::new(sig, RATE, 0.5).unwrap();
+    let period = (round * RATE).round() as usize;
+    let mut x = vec![Complex32::default(); 20 * period];
+    assert_eq!(g.fill(&mut x), x.len());
+    let msg = iq("cw:E", RATE);
+    let len = (one * RATE) as usize;
+    for k in [0, 7, 19] {
+        assert_eq!(&x[k * period..k * period + len], &msg[..len], "round {k}");
+        assert!(x[k * period + len + 2400..(k + 1) * period].iter().all(|s| s.norm() == 0.0), "round {k}: the gap");
+    }
 }

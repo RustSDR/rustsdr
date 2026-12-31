@@ -22,7 +22,8 @@ pub enum Signal {
     /// Voice, a digital mode's audio or a keyed carrier, modulated and resampled to the IQ rate
     /// (`crate::modulate`; `sdr_txmodes::parse` builds them from text).
     Baseband(Baseband),
-    /// A message `times` times, each followed by `gap_s` of silence (the transmitter off).
+    /// A message `times` times, each followed by `gap_s` of silence (the transmitter off); 0 times
+    /// is until stopped, an endless signal the transmission's length bounds (see [`Signal::fit_s`]).
     Repeat { signal: Box<Signal>, times: u32, gap_s: f64 },
 }
 
@@ -59,12 +60,31 @@ impl Signal {
         }
     }
 
-    /// How long the signal lasts, s; `None` for the endless test signals.
+    /// How long the signal lasts, s; `None` for the endless test signals and a repeat until stopped.
     pub fn duration_s(&self) -> Option<f64> {
         match self {
             Signal::Baseband(b) => Some(b.duration_s()),
+            Signal::Repeat { times: 0, .. } => None,
             Signal::Repeat { signal, times, gap_s } => signal.duration_s().map(|d| f64::from(*times) * (d + gap_s)),
             _ => None,
+        }
+    }
+
+    /// The length to send when at most `wanted_s` is asked for: a message's own length, an endless
+    /// test signal `wanted_s`, and a repeat until stopped as many whole rounds as fit (so the
+    /// length's end never cuts a message), or why none fits.
+    pub fn fit_s(&self, wanted_s: f64) -> Result<f64, String> {
+        match (self, self.duration_s()) {
+            (_, Some(d)) => Ok(d),
+            (Signal::Repeat { signal, gap_s, .. }, None) => {
+                let round = signal.duration_s().unwrap_or(0.0) + gap_s;
+                let rounds = (wanted_s / round + 1e-9).floor();
+                if rounds < 1.0 {
+                    return Err(format!("one round of the repeat takes {round:.1} s, more than the {wanted_s:.1} s to send"));
+                }
+                Ok(rounds * round)
+            }
+            _ => Ok(wanted_s),
         }
     }
 }
@@ -141,7 +161,9 @@ impl Generator {
                     return Err("the gap must be 0 s or more".into());
                 }
                 let period = (((d + gap_s) * rate).round() as usize).max(1);
-                Some(Box::new(Repeat { inner: Generator::new((**inner).clone(), rate, level)?, period, at: 0, left: *times }))
+                // Until stopped: more rounds than any transmission's timeout allows.
+                let left = if *times == 0 { u32::MAX } else { *times };
+                Some(Box::new(Repeat { inner: Generator::new((**inner).clone(), rate, level)?, period, at: 0, left }))
             }
             _ => None,
         };

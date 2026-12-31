@@ -97,6 +97,10 @@ sends today.
   - `repeat:N,GAP_S,SIGNAL`: a message (never an endless test signal) N times, 1–1000, with GAP_S
     seconds of silence after each; its width is the message's and its length N × (message + gap),
     so the gate's timeout and duty cycle cover the whole run (the packet error rate test's packets).
+    N 0 repeats the message as a beacon until Stop: an endless signal like the carrier, so the
+    transmission's length (the Transmit tab's Length, `--seconds` or by default the timeout on the
+    command line) bounds it, rounded down to whole rounds so no message is cut. The gate checks
+    that length against the timeout and the duty cycle before it starts, and logs what went out.
 - **Flowgraphs** (desktop): a graph ending in Radio sink (Transmit signal, AM and FM modulators and
   the other blocks) is sent as the Transmit tab's `flow:FILE` signal, through the same gate, Enable,
   Send, timeout, Stop and log; run on a receiver it never transmits (docs/specs/flowgraph.md).

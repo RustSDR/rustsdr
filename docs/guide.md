@@ -1462,7 +1462,8 @@ digital mode: `cw:TEXT[,WPM]`, `rtty:TEXT`, `psk31:TEXT`, `ft8:MESSAGE`, `ft4:ME
 `js8:CALL,TEXT`, `wspr:CALL,GRID,DBM`, `sstv:IMAGE[,MODE]`, `aprs:SOURCE>DEST:TEXT` or
 `pocsag:RIC,TEXT`. The SSB digital modes sit 1500 Hz above `--freq` (RTTY at 2210 Hz). `,id=CALL`
 ends any of them with a CW identification. `repeat:N,GAP_S,SIGNAL` sends a message N times (1–1000)
-with GAP_S seconds of silence after each. Without `--seconds` a voice file or message is sent
+with GAP_S seconds of silence after each; N 0 repeats it as a beacon until Ctrl-C or `--seconds`
+(default the timeout), in whole messages. Without `--seconds` a voice file or message is sent
 whole. `--mode conducted` (dummy load, a
 cable with at least 40 dB attenuation or a shielded box: any frequency outside the protected bands,
 gain at most 20 dB, amplifier off), `srd` (the licence-free segments; gain capped from the segment's

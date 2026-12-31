@@ -188,7 +188,7 @@ mod desktop {
         }
         let sig = sdr_txmodes::parse(signal)?;
         let width = 2.0 * sig.half_width_hz(rate);
-        let seconds = sig.duration_s().unwrap_or(seconds);
+        let seconds = sig.fit_s(seconds)?;
         let mut g = Generator::new(sig, rate, LEVEL)?;
         Ok((Box::new(move |b: &mut [Complex32]| g.fill(b)), width, seconds))
     }
@@ -510,6 +510,9 @@ mod desktop {
 
                 if let Some(m) = message_s.filter(|m| *m > self.sdr_tx.timeout_s) {
                     ui.label(RichText::new(format!("The message takes {m:.1} s, longer than the {:.0} s timeout: raise the timeout to send it.", self.sdr_tx.timeout_s)).small().color(theme::WARN));
+                }
+                if self.sdr_tx.signal.starts_with("repeat:0,") {
+                    ui.label(RichText::new("Repeats until Stop or the Length, in whole messages (the Length at most the timeout).").small().color(theme::WARN));
                 }
                 if ["ft8:", "ft4:", "js8:", "wspr:"].iter().any(|k| self.sdr_tx.signal.starts_with(k)) {
                     ui.label(RichText::new("It starts when you click Send, not at the next UTC slot: click on a slot boundary (FT8 and JS8 every 15 s, FT4 every 7.5 s, WSPR at the start of an even minute).").small().color(theme::WARN));
