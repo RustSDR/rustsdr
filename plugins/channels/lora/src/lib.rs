@@ -589,4 +589,27 @@ mod tests {
     fn conformance() {
         sdr_plugin_api::test_rx_channel(&LoraPlugin);
     }
+
+    /// A real capture: `RUSTSDR_LORA_IQ=file.cu8 RUSTSDR_LORA_RATE=1.024e6 RUSTSDR_LORA_SHIFT=218e3
+    /// RUSTSDR_LORA_PRESET="MeshCore EU/UK Narrow"` (the channel's centre `SHIFT` Hz above the file's).
+    #[test]
+    #[ignore]
+    fn real_recording() {
+        let var = |k: &str| std::env::var(k).ok();
+        let Some(path) = var("RUSTSDR_LORA_IQ") else { return };
+        let rate: f64 = var("RUSTSDR_LORA_RATE").map_or(1.024e6, |v| v.parse().unwrap());
+        let shift: f64 = var("RUSTSDR_LORA_SHIFT").map_or(0.0, |v| v.parse().unwrap());
+        let preset = var("RUSTSDR_LORA_PRESET").unwrap_or("MeshCore EU/UK Narrow".into());
+        let bytes = std::fs::read(path).unwrap();
+        let step = -std::f64::consts::TAU * shift / rate;
+        let iq: Vec<Complex32> = bytes
+            .as_chunks::<2>().0.iter()
+            .enumerate()
+            .map(|(n, b)| sdr_core::iq::decode_cu8(*b) * Complex32::from_polar(1.0, (step * n as f64 % std::f64::consts::TAU) as f32))
+            .collect();
+        let set = json!({ "preset": preset, "meshcore_keys": [["Public", "izOH6cXN6mrJ5e26oRXNcg=="]], "meshtastic_keys": [["LongFast", "AQ=="]], "rf_hz": var("RUSTSDR_LORA_RF").map(|v| v.parse::<f64>().unwrap()) });
+        for e in run(set, rate, &iq) {
+            println!("{} {}", e.kind, e.payload);
+        }
+    }
 }

@@ -51,7 +51,7 @@ Each entry is a channel name and its key in base64, as the Meshtastic and MeshCo
 ## Nothing decodes?
 
 - Use the right preset. Meshtastic LongFast, MeshCore Narrow and LoRa APRS are different settings; the band buttons choose for you.
-- Correct the frequency error (ppm).
+- Correct the frequency error (ppm). MeshCore Narrow (62.5 kHz) is the most sensitive: a dongle without a TCXO is often 20–50 ppm out, a third of the channel at 869 MHz, and then packets are heard but their headers cannot be read. The card says so and offers Calibrate…; `rustsdr calibrate` measures it against phone masts.
 - Wait. Nodes may be quiet for many minutes.
 - Lower the gain if the 868 MHz band is crowded with strong nearby devices (smart meters, alarms).
 - If frames are listed but messages are not, they are encrypted: add the channel's key (see Channel keys).

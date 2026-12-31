@@ -3713,6 +3713,7 @@ impl App {
         let mut picked: Option<Value> = None;
         let lookup = self.prefs.call_lookup.clone();
         let mut open_keys = false;
+        let mut open_calibrate = false;
         let mut key_change = None;
         let mut own_toggle: Option<String> = None;
         let mut follower_set: Option<bool> = None;
@@ -4120,6 +4121,13 @@ impl App {
                         line += &format!(" · {} from another LoRa network or preset", n("other_sync"));
                     }
                     ui.label(RichText::new(line).color(theme::TEXT_DIM));
+                    // Preambles found but headers unreadable: almost always the radio's clock, not the signal.
+                    if n("bad_header") >= 3 && n("bad_header") * 2 >= n("packets") {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("Packets are heard but their headers cannot be read: the radio is most likely off frequency. A dongle without a TCXO can be 20–50 ppm out, which at 869 MHz is a third of a narrow 62.5 kHz channel.").color(theme::WARN));
+                            open_calibrate |= ui.button("Calibrate…").on_hover_text("Measure the radio's error against a phone mast and keep the correction for this dongle").clicked();
+                        });
+                    }
                 }
                 if id == "lora" && no_mesh_keys {
                     ui.horizontal(|ui| {
@@ -4213,6 +4221,9 @@ impl App {
         }
         if open_keys {
             self.keys.show = true;
+        }
+        if open_calibrate {
+            self.rig.calibrate.open = true;
         }
         if sat_doppler {
             self.send_cubesat_doppler();
