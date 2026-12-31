@@ -16,6 +16,10 @@ pub const MPX_RATE: f64 = 192_000.0;
 const TAPS: usize = 1023;
 /// Rise and fall of a keyed carrier (raised cosine).
 pub const CW_EDGE_S: f64 = 5e-3;
+/// Working rate of OOK frames: 10 µs steps.
+pub const OOK_RATE: f64 = 100_000.0;
+/// Rise and fall of an OOK mark (raised cosine): short beside a remote's 300 µs and longer pulses.
+const OOK_EDGE_S: f64 = 40e-6;
 /// Where a keyed carrier's sidebands fall 40 dB below its peak at 10 Hz resolution: 190 Hz measured
 /// at 40–60 WPM, plus margin.
 const CW_HALF_WIDTH_HZ: f64 = 250.0;
@@ -115,6 +119,22 @@ impl Baseband {
         Self { name: name.into(), rate: r, samples, fm_deviation_hz: None, half_width_hz: hi + edge(r) }
     }
 
+    /// OOK: the carrier keyed by `pulses_us` (µs: mark, gap, mark, …), as a remote control sends a
+    /// frame, each edge a short raised cosine. Its width is the working rate's, past which the
+    /// resampler passes nothing.
+    pub fn ook(name: &str, pulses_us: &[u32]) -> Self {
+        // Edges at the nearest sample to each pulse's start in time, so lengths never drift.
+        let at = |us: u64| (us as f64 * 1e-6 * OOK_RATE).round() as usize;
+        let mut t = 0u64;
+        let on = pulses_us.iter().enumerate().flat_map(|(i, &us)| {
+            let from = at(t);
+            t += u64::from(us);
+            std::iter::repeat_n(i % 2 == 0, at(t) - from)
+        });
+        let samples = shaped(on, OOK_EDGE_S, OOK_RATE).into_iter().map(|e| Complex32::new(e, 0.0)).collect();
+        Self { name: name.into(), rate: OOK_RATE, samples, fm_deviation_hz: None, half_width_hz: OOK_RATE / 2.0 }
+    }
+
     /// CW: the carrier keyed by `text` at `wpm`.
     pub fn cw(name: &str, text: &str, wpm: f64) -> Self {
         let samples = keyed(text, wpm, NARROW_RATE).into_iter().map(|e| Complex32::new(e, 0.0)).collect();
@@ -143,10 +163,15 @@ fn rds_subcarrier(pi: u16, ps: &[u8; 8], n: usize) -> Vec<f32> {
 
 /// The key-down envelope (0–1) of `text` at `wpm`, each edge a [`CW_EDGE_S`] raised cosine.
 pub fn keyed(text: &str, wpm: f64, rate: f64) -> Vec<f32> {
-    let step = 1.0 / (CW_EDGE_S * rate);
+    shaped(crate::cw::keying(&text.to_uppercase(), wpm, rate), CW_EDGE_S, rate)
+}
+
+/// An on/off key, one value a sample, as an envelope (0–1) whose edges are `edge_s` raised cosines,
+/// each starting where the key changes.
+fn shaped(on: impl IntoIterator<Item = bool>, edge_s: f64, rate: f64) -> Vec<f32> {
+    let step = 1.0 / (edge_s * rate);
     let mut p = 0.0f64;
-    crate::cw::keying(&text.to_uppercase(), wpm, rate)
-        .into_iter()
+    on.into_iter()
         .map(|on| {
             p = if on { (p + step).min(1.0) } else { (p - step).max(0.0) };
             (0.5 - 0.5 * (std::f64::consts::PI * p).cos()) as f32

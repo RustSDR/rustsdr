@@ -326,3 +326,32 @@ fn repeat_until_stopped_goes_on_in_whole_rounds() {
         assert!(x[k * period + len + 2400..(k + 1) * period].iter().all(|s| s.norm() == 0.0), "round {k}: the gap");
     }
 }
+
+#[test]
+fn fixed_code_frames_decode_as_the_ism_channel_reads_them() {
+    const RATE: f64 = 1_000_000.0;
+    for (signal, protocol, id, channel, cmd) in [
+        ("ook:pt2262,01F10FF0110F", "pt2262", "01F10FF0110F", None, None),
+        ("ook:ev1527,A5C3E,7,4", "ev1527", "A5C3E", Some("7"), None),
+        ("ook:intertechno,C,3,on", "arc", "C", Some("3"), Some("ON")),
+        ("ook:intertechno,P,16,off", "arc", "P", Some("16"), Some("OFF")),
+    ] {
+        let x = iq(signal, RATE);
+        check_width(signal, &x, RATE);
+        // Received 100 kHz off the radio's centre, clear of the DC removal there, with time after
+        // the last frame for the decoder to report its repeats.
+        let mut x: Vec<Complex32> = x.iter().enumerate().map(|(i, s)| s * Complex32::from_polar(1.0, (TAU * 100e3 * i as f64 / RATE) as f32)).collect();
+        x.resize(x.len() + RATE as usize, Complex32::default());
+        let (_, _, ev) = receive(sdr_ch_ism::register, "ism", Value::Null, RATE, &x);
+        let d = &ev.iter().find(|e| e.0 == "ism").unwrap_or_else(|| panic!("{signal}: nothing decoded")).1;
+        assert_eq!((d["protocol"].as_str(), d["id"].as_str(), d["channel"].as_str(), d["cmd"].as_str()), (Some(protocol), Some(id), channel, cmd), "{signal}: {d}");
+        assert_eq!(d["repeats"].as_u64(), Some(if signal.ends_with(",4") { 4 } else { 10 }), "{signal}: every frame of the press");
+    }
+    // A press sends the frame ten times unless told; each frame lasts 24 × 4T + 32T at T = 350 µs.
+    let frame_s = (24.0 * 4.0 + 32.0) * 350e-6;
+    assert!((parse("ook:ev1527,A5C3E,7").unwrap().duration_s().unwrap() - 10.0 * frame_s).abs() < 1e-4);
+    assert!((parse("ook:ev1527,A5C3E,7,3").unwrap().duration_s().unwrap() - 3.0 * frame_s).abs() < 1e-4);
+    for bad in ["ook:pt2262,01F", "ook:pt2262,01F10FF0110X", "ook:ev1527,123456,1", "ook:ev1527,A5C3E,G", "ook:ev1527,A5C3E", "ook:intertechno,Q,1,on", "ook:intertechno,A,17,on", "ook:intertechno,A,1,dim", "ook:pt2262,01F10FF0110F,0", "ook:pt2262,01F10FF0110F,101", "ook:other,1", "ook:ev1527,A5C3E,7,id=N0CALL"] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
+}

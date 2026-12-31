@@ -1,6 +1,7 @@
 //! Transmit signals from text, for the HackRF's transmit gate: voice from WAV files (AM, NFM, WFM,
 //! SSB) and the amateur digital modes built with the encoders already in the tree (CW, RTTY,
-//! PSK31, FT8/FT4, JS8, WSPR, SSTV, APRS, POCSAG). [`parse`] gives an `sdr_dsp::siggen::Signal`
+//! PSK31, FT8/FT4, JS8, WSPR, SSTV, APRS, POCSAG), and fixed-code remote frames for your own
+//! devices (PT2262, EV1527, Intertechno). [`parse`] gives an `sdr_dsp::siggen::Signal`
 //! for its `Generator`, and knows the test signals too.
 
 use sdr_dsp::modulate::{self as m, Baseband, MPX_RATE, NARROW_RATE};
@@ -18,6 +19,9 @@ const SSB_HI: f64 = 2700.0;
 const SPEECH_HZ: f64 = 3000.0;
 /// Speed of CW, and of the CW identification.
 const WPM: f64 = 20.0;
+/// A fixed-code remote's clock (one short pulse, µs), and how many frames one press sends.
+const OOK_T_US: u32 = 350;
+const OOK_REPEATS: usize = 10;
 /// Most messages one repeat sends, and the longest gap after each, s.
 const REPEAT_MAX: u32 = 1000;
 const GAP_MAX_S: f64 = 3600.0;
@@ -26,7 +30,8 @@ const GAP_MAX_S: f64 = 3600.0;
 pub const HELP: &str = "carrier, tone:HZ, two-tone:HZ,HZ, sweep:FROM,TO, chirp:FROM,TO, noise; \
 am:WAV, nfm:WAV[,DEV], wfm:WAV[,ps=NAME,pi=HEX], usb:WAV, lsb:WAV; cw:TEXT[,WPM], rtty:TEXT, psk31:TEXT, \
 ft8:MESSAGE, ft4:MESSAGE, js8:CALL,TEXT, wspr:CALL,GRID,DBM, sstv:IMAGE[,MODE], \
-aprs:SOURCE>DEST[,PATH]:TEXT, pocsag:RIC,TEXT; repeat:N,GAP_S,SIGNAL; add ,id=CALL to end with a CW identification";
+aprs:SOURCE>DEST[,PATH]:TEXT, pocsag:RIC,TEXT; ook:pt2262,CODE[,N], ook:ev1527,ID,BUTTON[,N], \
+ook:intertechno,HOUSE,UNIT,on|off[,N]; repeat:N,GAP_S,SIGNAL; add ,id=CALL to end with a CW identification";
 
 /// A signal from its text form ([`HELP`]). Files are read and the whole signal is built here.
 pub fn parse(s: &str) -> Result<Signal, String> {
@@ -151,9 +156,63 @@ pub fn parse(s: &str) -> Result<Signal, String> {
             let nrz = (0..(bits.len() as f64 * per) as usize).map(|i| if bits[(i as f64 / per) as usize] { -1.0 } else { 1.0 }).collect();
             Baseband::fm(s, &with_id(nrz, id, 800.0, NARROW_RATE), NARROW_RATE, 4500.0, 1800.0, 0.0)
         }
+        "ook" => {
+            need(id.is_none(), "frames for your own devices carry no CW identification")?;
+            let (frame, times) = ook_frame(args)?;
+            Baseband::ook(s, &frame.repeat(times))
+        }
         _ => return Signal::parse(s).map_err(|_| format!("unknown signal {s}: use {HELP}")),
     };
     Ok(Signal::Baseband(bb))
+}
+
+/// A fixed-code remote's frame from `pt2262,CODE` (12 symbols of 0, 1 and F), `ev1527,ID,BUTTON` (5
+/// hex digits and 1) or `intertechno,HOUSE,UNIT,on|off` (the code-wheel kind: A–P, 1–16), with the
+/// pulse timing the ISM decoder knows them by; and how many times to send it, as a remote does
+/// (N at the end, 1–100, default [`OOK_REPEATS`]).
+fn ook_frame(args: &str) -> Result<(Vec<u32>, usize), String> {
+    use sdr_ch_ism::decoders::synth::{bits_of, chip, trit_frame};
+    let mut f: Vec<&str> = args.split(',').map(str::trim).collect();
+    let fields = match f[0] {
+        "pt2262" => 2,
+        "ev1527" => 3,
+        "intertechno" => 4,
+        k => return Err(format!("ook: unknown code {k}: pt2262, ev1527 or intertechno")),
+    };
+    let times = match f.len().checked_sub(fields) {
+        Some(0) => OOK_REPEATS,
+        Some(1) => f.pop().and_then(|n| n.parse().ok()).filter(|n| (1..=100).contains(n)).ok_or("ook: the repeat count is 1–100")?,
+        _ => return Err(format!("ook: {} takes {} fields", f[0], fields - 1)),
+    };
+    let frame = match f[..] {
+        ["pt2262", code] => {
+            let code = code.to_uppercase();
+            if code.len() != 12 || !code.chars().all(|c| "01F".contains(c)) {
+                return Err("ook: a PT2262 code is 12 symbols of 0, 1 and F".into());
+            }
+            trit_frame(&code, OOK_T_US)
+        }
+        ["ev1527", id, button] => {
+            let id = u32::from_str_radix(id, 16).ok().filter(|v| *v < 1 << 20).ok_or("ook: an EV1527 ID is 5 hex digits")?;
+            let button = u32::from_str_radix(button, 16).ok().filter(|v| *v < 16).ok_or("ook: an EV1527 button is one hex digit")?;
+            chip(&bits_of(u64::from(id << 4 | button), 24), OOK_T_US)
+        }
+        ["intertechno", house, unit, cmd] => {
+            let house = house.to_uppercase().bytes().next().filter(|h| house.len() == 1 && (b'A'..=b'P').contains(h)).ok_or("ook: the Intertechno house is A–P")?;
+            let unit: u8 = unit.parse().ok().filter(|u| (1..=16).contains(u)).ok_or("ook: the Intertechno unit is 1–16")?;
+            let on = match cmd.to_lowercase().as_str() {
+                "on" => true,
+                "off" => false,
+                _ => return Err("ook: the Intertechno command is on or off".into()),
+            };
+            // Four symbols each of house and unit, the lowest bit first (F = 1), then 0FF and the command.
+            let four = |v: u8| (0..4).map(move |i| if v >> i & 1 == 1 { 'F' } else { '0' });
+            let code: String = four(house - b'A').chain(four(unit - 1)).chain("0FF".chars()).chain([if on { 'F' } else { '0' }]).collect();
+            trit_frame(&code, OOK_T_US)
+        }
+        _ => unreachable!("the field count was checked"),
+    };
+    Ok((frame, times))
 }
 
 /// RDS's PI code and station name.

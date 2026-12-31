@@ -6760,6 +6760,7 @@ dependencies = [
  "rustfft",
  "sdr-ch-aprs",
  "sdr-ch-fsk",
+ "sdr-ch-ism",
  "sdr-ch-pager",
  "sdr-ch-psk",
  "sdr-ch-radio",

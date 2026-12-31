@@ -32,6 +32,9 @@ What changed for users, newest first. The git history has the detail.
   `rustsdr/tracker`. A small page at `GET /api/track` draws the path and the battery over time.
 
 ### Transmit
+- Fixed-code remote frames for your own sockets and switches: `ook:pt2262,CODE`, `ook:ev1527,ID,BUTTON`
+  and `ook:intertechno,HOUSE,UNIT,on|off`, repeated as a remote sends them and read back by the ISM
+  channel.
 - Beacons that repeat until Stop: `repeat:0,GAP_S,SIGNAL` sends a message over and over, in whole
   messages, bounded by the transmission's length, the timeout and the duty cycle.
 - RDS on broadcast FM: `wfm:FILE,ps=NAME,pi=HEX` adds the RDS subcarrier with your station name and

@@ -90,6 +90,11 @@ sends today.
     `js8:CALL,TEXT`, `wspr:CALL,GRID,DBM` and `sstv:IMAGE[,MODE]` (Robot 36 unless named);
     `aprs:SOURCE>DEST[,PATH]:TEXT` (1200 Bd AFSK on NFM, 3 kHz deviation) and `pocsag:RIC,TEXT` (1200 Bd
     FSK, ±4.5 kHz).
+  - Fixed-code OOK frames for your own SRD devices, with the pulse timing (T = 350 µs) the ISM
+    channel decodes them by and 40 µs raised-cosine edges, sent N times as a remote does (default
+    10): `ook:pt2262,CODE[,N]`, `ook:ev1527,ID,BUTTON[,N]` and `ook:intertechno,HOUSE,UNIT,on|off[,N]`
+    (the code-wheel kind, which the ISM channel shows as *arc*). Fixed codes only; the SRD
+    segment's power cap and duty cycle apply.
   - `,id=CALL` at the end of any of them adds a CW identification after the signal (an 800 Hz tone
     on voice, inside the passband on the digital modes; `DE CALL` on CW).
   - FT8, FT4, JS8 and WSPR start with the protocol's offset into the slot: send them on a slot
