@@ -2105,15 +2105,6 @@ impl App {
                     self.go_to("radio");
                     ui.close();
                 }
-                // Gain is the setting changed most: right here, not three clicks away.
-                let mut s = self.rig.dev_settings.clone();
-                if ["gains_db", "lna_db", "vga_db", "amp", "lna"].iter().any(|k| !s[*k].is_null()) {
-                    ui.separator();
-                    if self.gain_grid(ui, &mut s, "menu-gain") {
-                        self.rig.dev_settings = s.clone();
-                        self.rig.engine.send(Command::SetDeviceSettings(s));
-                    }
-                }
                 ui.separator();
                 if ui.button("📁  Open a recording…").on_hover_text("Play back an IQ file (.wav, .cu8, .cs16, .cf32…) in this tab instead of a live radio.").clicked() {
                     self.pick_file(ui.ctx());
@@ -2414,6 +2405,17 @@ impl App {
             self.eibi_now_panel(ui, tuned);
         }
 
+        // Gain is the setting changed most: first in Tune, not three clicks away in the radio's page.
+        if tab == SideTab::Tune {
+            let mut d = self.rig.dev_settings.clone();
+            if ["gains_db", "lna_db", "vga_db", "amp", "lna"].iter().any(|k| !d[*k].is_null())
+                && theme::fold(ui, "Gain", "How much the radio amplifies before the signal is sampled. Too little hides weak stations; too much overloads the radio with false signals. Automatic lets the radio choose.")
+                && self.gain_grid(ui, &mut d, "tune-gain")
+            {
+                self.rig.dev_settings = d.clone();
+                self.rig.engine.send(Command::SetDeviceSettings(d));
+            }
+        }
         if tab == SideTab::Tune && theme::fold(ui, "Mode", "How the sound is carried on the radio wave. Pick the one the station uses: FM for broadcast and walkie-talkies, AM for aircraft and shortwave broadcast, USB/LSB for hams and HF utility, CW for Morse.") {
             egui::Grid::new("modes").spacing([6.0, 6.0]).show(ui, |ui| {
                 for (i, m) in Mode::ALL.into_iter().enumerate() {

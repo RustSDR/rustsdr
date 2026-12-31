@@ -395,8 +395,8 @@ What changed for users, newest first. The git history has the detail.
   WAV's auxi chunk or from kHz or MHz in an HDSDR file name.
 
 ### App
-- Gain in the source menu: the radio's gain (with Automatic) is right under the source button in the
-  top bar, besides the Radio page.
+- Gain first in Tune: the radio's gain (with Automatic) is the top section of the Tune tab,
+  besides the Radio page.
 - A radio opened for the first time opens Calibrate once, so its frequency error is measured
   against FM stations before narrow signals are missed.
 - Conversation hunter: another source tab's radio can listen to each conversation while this one
