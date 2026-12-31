@@ -250,8 +250,9 @@ TODO.md; finished task lists are in git history.
   IQ files. The *Never* list (jamming, rolling codes, other people's devices, safety and navigation signals) stays
   closed. Built as one gate, `sdr_session::transmit::Transmitter::transmit`, that every HackRF transmission goes
   through (Transmit tab `crates/sdr-app/src/ui/sdr_tx.rs`, `rustsdr transmit-sdr`): the protected bands
-  (`config/transmit-protected.json`) are checked in every mode, broadcast test signals (DAB, DVB-T) go out in
-  conducted mode only, conducted mode caps the gain at 20 dB, SRD mode caps
+  (`config/transmit-protected.json`) are checked in every mode, each signal against TRANSMISSION.md's
+  per-mode table (`sdr_txmodes::refused`, `Plan::refused`: not the amateur modes, wide FM or spectrum painting
+  in SRD, not fixed-code frames in amateur, broadcast test signals (DAB, DVB-T) in conducted mode only), conducted mode caps the gain at 20 dB, SRD mode caps
   it from the stated antenna gain, and a transmission stops at the timeout (60 s by default). The modulators
   (`crates/sdr-txmodes`, `sdr_dsp::modulate`) know how wide their signal is, so the gate checks the whole signal.
 - The second transmit path is the packet BBS gateway (`crates/ax25`, `adapters/packet`, `sdr_rig::packet`): it

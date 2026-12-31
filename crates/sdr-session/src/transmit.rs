@@ -6,13 +6,16 @@
 //!   (`sdr_core::tx::protected`), and no transmission longer than the timeout (60 s by default).
 //! - Conducted (dummy load, ≥ 40 dB attenuator or shielded box): any other frequency, amplifier off,
 //!   gain at most [`CONDUCTED_GAIN_CAP_DB`].
-//! - Broadcast test signals (DAB, DVB-T: [`Plan::conducted_only`]) in conducted mode only.
+//! - Per signal, TRANSMISSION.md's table ([`Plan::refused`]): the amateur modes, wide FM and
+//!   spectrum painting not in SRD mode, frames for your own devices not in amateur mode, broadcast
+//!   test signals (DAB, DVB-T) in conducted mode only.
 //! - SRD: `sdr_core::tx::check` with no licence, the gain capped so the estimated radiated power
 //!   ([`max_dbm`] plus the antenna gain) stays under the segment's `max_mw`, and its duty cycle per hour.
 //! - Amateur: `sdr_core::tx::check` with the amateur licence, and a callsign.
 
 use sdr_core::Complex32;
 use sdr_core::tx::{self, Licence, Protected, Segment};
+pub use sdr_dsp::siggen::Refused;
 use sdr_plugin_api::{TxDevice, TxSettings};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,9 +55,8 @@ pub struct Plan {
     pub gain_db: u32,
     pub amp: bool,
     pub seconds: f64,
-    /// A broadcast test signal (DAB, DVB-T: `sdr_txmodes`' `Signal::conducted_only`): refused
-    /// unless conducted, as it may only test RustSDR's own receivers through a cable.
-    pub conducted_only: bool,
+    /// The over-the-air modes that may not send the signal (`sdr_txmodes::refused`, `Signal::refused`).
+    pub refused: Refused,
 }
 
 /// Why a plan may go out.
@@ -229,8 +231,17 @@ impl Transmitter {
 
     fn check_at(&self, plan: &Plan, now: f64) -> Result<Verdict, String> {
         let mode = self.mode.as_ref().ok_or("transmit is not enabled for this session")?;
-        if plan.conducted_only && *mode != Mode::Conducted {
-            return Err(format!("a broadcast test signal goes only into a cable or dummy load (conducted mode), never over the air ({} mode)", mode.name()));
+        match mode {
+            Mode::Srd { .. } | Mode::Amateur { .. } if plan.refused == Refused::CONDUCTED_ONLY => {
+                return Err(format!("this signal goes only into a cable or dummy load (conducted mode), never over the air ({} mode): broadcast test signals are for your own receivers", mode.name()));
+            }
+            Mode::Srd { .. } if plan.refused.srd => {
+                return Err("this signal is not for licence-free SRD use, which takes test signals, narrow voice (AM, NFM, SSB) and frames for your own devices: send it in amateur or conducted mode".into());
+            }
+            Mode::Amateur { .. } if plan.refused.amateur => {
+                return Err("frames for your own devices are not amateur radio: send them in SRD or conducted mode".into());
+            }
+            _ => {}
         }
         if !(plan.seconds > 0.0 && plan.seconds.is_finite()) {
             return Err("a transmission needs a length".into());
@@ -466,7 +477,7 @@ pub(crate) mod tests {
     }
 
     fn plan(freq_hz: f64, width_hz: f64) -> Plan {
-        Plan { freq_hz, rate: 2e6, width_hz, gain_db: 0, amp: false, seconds: 0.05, conducted_only: false }
+        Plan { freq_hz, rate: 2e6, width_hz, gain_db: 0, amp: false, seconds: 0.05, refused: Refused::default() }
     }
 
     fn with(mode: Mode) -> Transmitter {
@@ -552,11 +563,11 @@ pub(crate) mod tests {
 
     #[test]
     fn broadcast_test_signals_go_only_into_a_cable() {
-        let dab = Plan { conducted_only: true, ..plan(433.92e6, 1.6e6) };
+        let dab = Plan { refused: Refused::CONDUCTED_ONLY, ..plan(433.92e6, 1.6e6) };
         assert!(with(Mode::Conducted).check(&dab).is_ok());
         for mode in [Mode::Srd { antenna_dbi: 0.0 }, Mode::Amateur { callsign: "OZ1ABC".into() }] {
             assert!(with(mode.clone()).check(&dab).unwrap_err().contains("conducted"), "{mode:?}");
-            assert!(with(mode).check(&Plan { conducted_only: false, ..dab.clone() }).is_ok(), "the same plan without the flag");
+            assert!(with(mode).check(&Plan { refused: Refused::default(), ..dab.clone() }).is_ok(), "the same plan without the flag");
         }
     }
 

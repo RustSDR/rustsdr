@@ -41,8 +41,28 @@ pub struct Baseband {
     pub fm_deviation_hz: Option<f64>,
     /// The signal lies within the centre ± this, Hz (40 dB down).
     pub half_width_hz: f64,
-    /// A broadcast test signal (DAB, DVB-T): the transmit gate sends it in conducted mode only.
-    pub conducted_only: bool,
+    /// The over-the-air transmit modes that may not send it.
+    pub refused: Refused,
+}
+
+/// The over-the-air transmit modes that may not send a signal (TRANSMISSION.md's table, "What the
+/// HackRF can send"); conducted mode takes every signal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Refused {
+    /// Not for the licence-free SRD segments: the amateur modes, wide FM, spectrum painting.
+    pub srd: bool,
+    /// Not for the amateur bands: frames for your own devices.
+    pub amateur: bool,
+}
+
+impl Refused {
+    /// Broadcast test signals (DAB, DVB-T): into a cable or dummy load only.
+    pub const CONDUCTED_ONLY: Self = Self { srd: true, amateur: true };
+
+    /// Two signals sent together: each mode either refuses.
+    pub fn or(self, other: Self) -> Self {
+        Self { srd: self.srd || other.srd, amateur: self.amateur || other.amateur }
+    }
 }
 
 impl std::fmt::Debug for Baseband {
@@ -60,7 +80,7 @@ impl Baseband {
     pub fn am(name: &str, audio: &[f32], audio_hz: f64) -> Self {
         let m = normalise(filter(audio, &lowpass(audio_hz, NARROW_RATE)).iter().map(|c| c.re).collect());
         let samples = m.iter().map(|m| Complex32::new(0.5 + 0.45 * m, 0.0)).collect();
-        Self { name: name.into(), rate: NARROW_RATE, samples, fm_deviation_hz: None, half_width_hz: audio_hz + edge(NARROW_RATE), conducted_only: false }
+        Self { name: name.into(), rate: NARROW_RATE, samples, fm_deviation_hz: None, half_width_hz: audio_hz + edge(NARROW_RATE), refused: Refused::default() }
     }
 
     /// FM: `audio` at `rate`, pre-emphasised with `tau_s` (0: none), low-passed to `audio_hz`, its
@@ -73,7 +93,7 @@ impl Baseband {
 
     fn fm_of(name: &str, m: Vec<f32>, rate: f64, deviation_hz: f64, audio_hz: f64) -> Self {
         let samples = m.into_iter().map(|m| Complex32::new(m, 0.0)).collect();
-        Self { name: name.into(), rate, samples, fm_deviation_hz: Some(deviation_hz), half_width_hz: fm_half_width(deviation_hz, audio_hz + edge(rate)), conducted_only: false }
+        Self { name: name.into(), rate, samples, fm_deviation_hz: Some(deviation_hz), half_width_hz: fm_half_width(deviation_hz, audio_hz + edge(rate)), refused: Refused::default() }
     }
 
     /// Broadcast FM, 75 kHz deviation and 50 µs pre-emphasis, audio at [`MPX_RATE`]: mono, or stereo
@@ -118,7 +138,7 @@ impl Baseband {
         let x = filter(audio, &taps);
         let peak = x.iter().fold(1e-9f32, |p, s| p.max(s.norm()));
         let samples = x.iter().map(|s| s / peak).collect();
-        Self { name: name.into(), rate: r, samples, fm_deviation_hz: None, half_width_hz: hi + edge(r), conducted_only: false }
+        Self { name: name.into(), rate: r, samples, fm_deviation_hz: None, half_width_hz: hi + edge(r), refused: Refused::default() }
     }
 
     /// OOK: the carrier keyed by `pulses_us` (µs: mark, gap, mark, …), as a remote control sends a
@@ -134,13 +154,13 @@ impl Baseband {
             std::iter::repeat_n(i % 2 == 0, at(t) - from)
         });
         let samples = shaped(on, OOK_EDGE_S, OOK_RATE).into_iter().map(|e| Complex32::new(e, 0.0)).collect();
-        Self { name: name.into(), rate: OOK_RATE, samples, fm_deviation_hz: None, half_width_hz: OOK_RATE / 2.0, conducted_only: false }
+        Self { name: name.into(), rate: OOK_RATE, samples, fm_deviation_hz: None, half_width_hz: OOK_RATE / 2.0, refused: Refused::default() }
     }
 
     /// CW: the carrier keyed by `text` at `wpm`.
     pub fn cw(name: &str, text: &str, wpm: f64) -> Self {
         let samples = keyed(text, wpm, NARROW_RATE).into_iter().map(|e| Complex32::new(e, 0.0)).collect();
-        Self { name: name.into(), rate: NARROW_RATE, samples, fm_deviation_hz: None, half_width_hz: CW_HALF_WIDTH_HZ, conducted_only: false }
+        Self { name: name.into(), rate: NARROW_RATE, samples, fm_deviation_hz: None, half_width_hz: CW_HALF_WIDTH_HZ, refused: Refused::default() }
     }
 }
 

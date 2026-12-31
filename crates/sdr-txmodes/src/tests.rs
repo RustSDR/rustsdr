@@ -483,3 +483,45 @@ fn microphone_voice_streams_through_each_mode() {
     }
     assert!(!is_live("am:talk.wav") && !is_live("am:microphone.wav"));
 }
+
+/// The transmit gate walks TRANSMISSION.md's table, "What the HackRF can send": a signal of each row
+/// in conducted, SRD (433.92 MHz) and amateur mode (70 cm), allowed or refused as the table says.
+/// No signal of the LoRa/BLE row is built yet.
+#[test]
+fn the_gate_follows_the_table_per_mode() {
+    use sdr_session::transmit::{Mode, Plan, Transmitter};
+    let (wav, png) = (wav_file("table.wav", false), temp("table.png"));
+    image::GrayImage::from_fn(8, 8, |x, _| image::Luma([x as u8 * 32])).save(&png).unwrap();
+    let rows = [
+        ("carrier".to_string(), [true, true, true]),
+        ("file:own-recording.cs8".into(), [true, true, true]),
+        (format!("nfm:{wav}"), [true, true, true]),
+        ("usb:mic".into(), [true, true, true]),
+        ("wfm:mic".into(), [true, false, true]),
+        (format!("wfm:{wav}"), [true, false, true]),
+        ("cw:TEST".into(), [true, false, true]),
+        ("ft8:CQ N0CALL".into(), [true, false, true]),
+        ("aprs:N0CALL>APRS:test".into(), [true, false, true]),
+        ("repeat:2,1,pocsag:1234,HI".into(), [true, false, true]),
+        (format!("paint:{},1,10000", png.display()), [true, false, true]),
+        ("ook:pt2262,01F10FF0110F".into(), [true, true, false]),
+        ("dab".into(), [true, false, false]),
+    ];
+    let modes = [(Mode::Conducted, 433.92e6), (Mode::Srd { antenna_dbi: 0.0 }, 433.92e6), (Mode::Amateur { callsign: "N0CALL".into() }, 435e6)];
+    for (signal, want) in &rows {
+        // The callers' way: the parsed signal's own, else the table's for the kind (a recording, the microphone).
+        let refused = if signal.starts_with("file:") || is_live(signal) { refused(signal) } else { parse(signal).unwrap().refused() };
+        for ((mode, freq_hz), want) in modes.iter().zip(want) {
+            let mut gate = Transmitter::new();
+            gate.enable(Some(mode.clone()));
+            let plan = Plan { freq_hz: *freq_hz, rate: 2e6, width_hz: 100e3, gain_db: 0, amp: false, seconds: 1.0, refused };
+            let got = gate.check(&plan);
+            assert_eq!(got.is_ok(), *want, "{signal} in {} mode: {got:?}", mode.name());
+            if let Err(e) = got {
+                assert!(e.contains("conducted mode"), "{signal}: the refusal names where it may go: {e}");
+            }
+        }
+    }
+    std::fs::remove_file(wav).unwrap();
+    std::fs::remove_file(png).unwrap();
+}

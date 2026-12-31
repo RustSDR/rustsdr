@@ -69,8 +69,9 @@ sends today.
   a receiver on the same HackRF closes while it sends and reopens after at the same settings. Not in
   the browser build yet.
 - **Gate:** `sdr_session::transmit::Transmitter`, the one path to `open_tx`: the protected list
-  (`config/transmit-protected.json`, every mode), the three modes (broadcast test signals in
-  conducted mode only), the timeout, the duty cycle (`duty`
+  (`config/transmit-protected.json`, every mode), the three modes with the table above per signal
+  (`Plan::refused`: SRD refuses the amateur modes, wide FM and spectrum painting, amateur refuses
+  fixed-code frames, broadcast test signals go out in conducted mode only), the timeout, the duty cycle (`duty`
   in `config/transmit-bands.json`: 10 % at 433 and 869.5 MHz, 1 % at 868 MHz), the log, ON AIR and Stop.
   Power is estimated from the HackRF's documented maximum (15 dBm to 2.75 GHz, 5 dBm to 4 GHz, 0 dBm
   to 6 GHz at gain 47 with the amplifier) less 11 dB without the amplifier, so caps err low. Conducted
@@ -107,7 +108,7 @@ sends today.
     newest line is on top. Default 10 s and 200 kHz wide; at most 30 s and 500 kHz, since the
     whole picture is built before it is sent.
   - Broadcast test signals for RustSDR's own receivers, **conducted mode only** (the gate refuses
-    them in SRD and amateur mode, `Plan::conducted_only`): `dab[:LABEL]`, the DAB receiver tests'
+    them in SRD and amateur mode, `Plan::refused`): `dab[:LABEL]`, the DAB receiver tests'
     ensemble (an MP2 and a DAB+ service, labels, dynamic label, slideshow, programme guide) at
     2.048 MS/s, and `dvbt`, the DVB-T receiver tests' multiplex (two services; 8 MHz, 2k, QPSK,
     rate 1/2, guard 1/4) at the elementary rate, both built by the receivers' own `synth` modules.

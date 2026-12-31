@@ -1475,7 +1475,9 @@ with GAP_S seconds of silence after each; N 0 repeats it as a beacon until Ctrl-
 whole. `--mode conducted` (dummy load, a
 cable with at least 40 dB attenuation or a shielded box: any frequency outside the protected bands,
 gain at most 20 dB, amplifier off), `srd` (the licence-free segments; gain capped from the segment's
-power limit and `--antenna-dbi`, duty cycle counted) or `amateur` (with `--callsign`). Aviation,
+power limit and `--antenna-dbi`, duty cycle counted; the signal generator, narrow voice and `ook:` frames
+only, so the amateur modes, `wfm:` and `paint:` need `amateur` or `conducted`) or `amateur` (with
+`--callsign`; not `ook:`, which is for your own devices in `srd`). Aviation,
 marine, 406 MHz, GNSS and mobile-network bands are refused in every mode. `--gain` (default 0),
 `--seconds` (default 1, or the whole file or message) and `--timeout` (default 60 s). Without `--dry-run` it needs
 `--i-understand-this-transmits`; Ctrl-C stops at once.

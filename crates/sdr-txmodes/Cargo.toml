@@ -27,5 +27,7 @@ rustfft = "6"
 
 [dev-dependencies]
 sdr-plugin-api.workspace = true
+# The transmit gate, to test it against each signal kind.
+sdr-session = { path = "../sdr-session" }
 sdr-ch-radio = { path = "../../plugins/channels/radio" }
 serde_json.workspace = true

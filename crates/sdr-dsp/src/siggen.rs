@@ -2,7 +2,7 @@
 //! noise and modulated audio ([`Baseband`]) as IQ blocks at a given sample rate, never above a
 //! given peak level.
 
-pub use crate::modulate::Baseband;
+pub use crate::modulate::{Baseband, Refused};
 use crate::Resampler;
 use num_complex::Complex32;
 use std::f64::consts::TAU;
@@ -60,13 +60,18 @@ impl Signal {
         }
     }
 
+    /// The over-the-air transmit modes that may not send it; the signal generator's are sent in every mode.
+    pub fn refused(&self) -> Refused {
+        match self {
+            Signal::Baseband(b) => b.refused,
+            Signal::Repeat { signal, .. } => signal.refused(),
+            _ => Refused::default(),
+        }
+    }
+
     /// A broadcast test signal, which the transmit gate sends only into a cable or dummy load.
     pub fn conducted_only(&self) -> bool {
-        match self {
-            Signal::Baseband(b) => b.conducted_only,
-            Signal::Repeat { signal, .. } => signal.conducted_only(),
-            _ => false,
-        }
+        self.refused() == Refused::CONDUCTED_ONLY
     }
 
     /// How long the signal lasts, s; `None` for the endless test signals and a repeat until stopped.

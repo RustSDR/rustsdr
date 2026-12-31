@@ -53,10 +53,10 @@ pub(crate) struct SdrTx {
     log_tab: bool,
 }
 
-/// A signal's width, Hz, a message's own length, s, and whether it may go out conducted only; or
-/// why it cannot be sent.
+/// A signal's width, Hz, a message's own length, s, and the over-the-air modes that may not send
+/// it; or why it cannot be sent.
 #[cfg(not(target_arch = "wasm32"))]
-type Measured = Result<(f64, Option<f64>, bool), String>;
+type Measured = Result<(f64, Option<f64>, sdr_session::transmit::Refused), String>;
 
 impl Default for SdrTx {
     fn default() -> Self {
@@ -117,7 +117,7 @@ mod desktop {
     use sdr_core::{Complex32, DeviceInfo, Error};
     use sdr_txmodes::Generator;
     use sdr_plugin_api::{TxDevice, TxSettings};
-    use sdr_session::transmit::{End, Mode, Plan, Transmitter, TxLog, Verdict};
+    use sdr_session::transmit::{End, Mode, Plan, Refused, Transmitter, TxLog, Verdict};
     use std::io::Write;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -236,12 +236,12 @@ mod desktop {
     }
 
     /// The samples to send (ending with the message), the width they take around the centre, the
-    /// seconds to send, and whether it is a broadcast test signal (conducted mode only).
-    fn source(signal: &str, rate: f64, seconds: f64) -> Result<(Source, f64, f64, bool), String> {
+    /// seconds to send, and the over-the-air modes that may not send it.
+    fn source(signal: &str, rate: f64, seconds: f64) -> Result<(Source, f64, f64, Refused), String> {
         if sdr_txmodes::is_live(signal) {
             mic_width(signal, rate)?;
             let (src, width) = mic_source(signal, rate)?;
-            return Ok((src, width, seconds, false));
+            return Ok((src, width, seconds, sdr_txmodes::refused(signal)));
         }
         if let Some(path) = signal.strip_prefix("file:") {
             let mut rec = sdr_dev_file::FileDevices::default().recording(path).map_err(|e| e.to_string())?;
@@ -256,34 +256,34 @@ mod desktop {
                 pos += n as u64;
                 n
             };
-            return Ok((Box::new(src), rate, secs, false));
+            return Ok((Box::new(src), rate, secs, Refused::default()));
         }
         if let Some(path) = signal.strip_prefix("flow:") {
             let mut g = tx_graph(path, rate)?;
-            let (width, secs, conducted) = (g.width_hz, g.seconds.unwrap_or(seconds), g.conducted_only);
-            return Ok((Box::new(move |b: &mut [Complex32]| g.fill(b)), width, secs, conducted));
+            let (width, secs, refused) = (g.width_hz, g.seconds.unwrap_or(seconds), g.refused);
+            return Ok((Box::new(move |b: &mut [Complex32]| g.fill(b)), width, secs, refused));
         }
         let sig = sdr_txmodes::parse(signal)?;
-        let (width, conducted) = (2.0 * sig.half_width_hz(rate), sig.conducted_only());
+        let (width, refused) = (2.0 * sig.half_width_hz(rate), sig.refused());
         let seconds = sig.fit_s(seconds)?;
         let mut g = Generator::new(sig, rate, LEVEL)?;
-        Ok((Box::new(move |b: &mut [Complex32]| g.fill(b)), width, seconds, conducted))
+        Ok((Box::new(move |b: &mut [Complex32]| g.fill(b)), width, seconds, refused))
     }
 
     /// The width a signal takes and a message's length (a recording counts its whole band).
     fn measure(signal: &str, rate: f64) -> super::Measured {
         if signal.starts_with("file:") {
-            return Ok((rate, None, false));
+            return Ok((rate, None, Refused::default()));
         }
         if sdr_txmodes::is_live(signal) {
-            return Ok((mic_width(signal, rate)?, None, false));
+            return Ok((mic_width(signal, rate)?, None, sdr_txmodes::refused(signal)));
         }
         if let Some(path) = signal.strip_prefix("flow:") {
             let g = tx_graph(path, rate)?;
-            return Ok((g.width_hz, g.seconds, g.conducted_only));
+            return Ok((g.width_hz, g.seconds, g.refused));
         }
         let sig = sdr_txmodes::parse(signal)?;
-        let (w, d, c) = (2.0 * sig.half_width_hz(rate), sig.duration_s(), sig.conducted_only());
+        let (w, d, c) = (2.0 * sig.half_width_hz(rate), sig.duration_s(), sig.refused());
         Generator::new(sig, rate, LEVEL)?;
         Ok((w, d, c))
     }
@@ -356,8 +356,8 @@ mod desktop {
             let t = &self.sdr_tx;
             sdr_dev_hackrf::hackrf::actual_rate(t.rate)?;
             sdr_dev_hackrf::hackrf::check_frequency(t.freq_hz)?;
-            let (width_hz, len, conducted_only) = t.measured.as_ref().map_or(Err("not measured yet".to_string()), |(_, r)| r.clone())?;
-            Ok(Plan { freq_hz: t.freq_hz, rate: t.rate, width_hz, gain_db: t.gain_db, amp: t.amp, seconds: len.unwrap_or(t.seconds), conducted_only })
+            let (width_hz, len, refused) = t.measured.as_ref().map_or(Err("not measured yet".to_string()), |(_, r)| r.clone())?;
+            Ok(Plan { freq_hz: t.freq_hz, rate: t.rate, width_hz, gain_db: t.gain_db, amp: t.amp, seconds: len.unwrap_or(t.seconds), refused })
         }
 
         /// Keeps the gate's enable, mode and timeout in step with the tab; the gate's verdict on the
@@ -381,8 +381,8 @@ mod desktop {
 
         fn sdr_tx_send(&mut self) -> Result<(), String> {
             let mut plan = self.sdr_tx_plan()?;
-            let (mut src, width, seconds, conducted_only) = source(&self.sdr_tx.signal, plan.rate, plan.seconds)?;
-            (plan.width_hz, plan.seconds, plan.conducted_only) = (width, seconds, conducted_only);
+            let (mut src, width, seconds, refused) = source(&self.sdr_tx.signal, plan.rate, plan.seconds)?;
+            (plan.width_hz, plan.seconds, plan.refused) = (width, seconds, refused);
             let (tx, done) = std::sync::mpsc::channel();
             let ctx = self.ctx.clone();
             let what = format!("{} {} for {seconds:.1} s, gain {} dB", fmt_hz(plan.freq_hz), self.sdr_tx.signal, plan.gain_db);
@@ -678,7 +678,7 @@ mod desktop {
                 assert!(sdr_txmodes::parse(&example(x)).is_ok(), "{x}");
             }
             assert!(measure("bogus", 2e6).is_err());
-            assert_eq!(measure("tone:-100000", 2e6), Ok((200e3, None, false)));
+            assert_eq!(measure("tone:-100000", 2e6), Ok((200e3, None, Refused::default())));
             assert!(measure("tone:3000000", 2e6).is_err(), "outside the rate");
             assert!(measure("cw:TEST", 2e6).unwrap().1.is_some_and(|d| d > 1.0), "a message has a length");
             // A repeat: the message's width, and its length with the gaps, all of it before the gate.
@@ -692,13 +692,14 @@ mod desktop {
             let path = std::env::temp_dir().join(format!("rustsdr-tx-graph-{}.json", std::process::id()));
             let g = r#"{"blocks": [{"id": "sig", "kind": "tx_signal", "params": {"signal": "tone:-100000"}}, {"id": "tx", "kind": "radio_sink"}], "edges": [["sig", 0, "tx", 0]]}"#;
             std::fs::write(&path, g).unwrap();
-            assert_eq!(measure(&format!("flow:{}", path.display()), 2e6), Ok((200e3, None, false)));
+            assert_eq!(measure(&format!("flow:{}", path.display()), 2e6), Ok((200e3, None, Refused::default())));
             // Voice from the microphone: its mode's width without opening the sound card, no length of its own.
             assert!(k.iter().any(|x| x == "nfm:mic[,DEV]"), "{k:?}");
-            assert_eq!(measure("usb:mic", 2e6).map(|m| (m.1, m.2)), Ok((None, false)));
+            assert_eq!(measure("usb:mic", 2e6).map(|m| (m.1, m.2)), Ok((None, Refused::default())));
+            assert_eq!(measure("wfm:mic", 2e6).map(|m| m.2), Ok(Refused { srd: true, amateur: false }), "wide FM is not for SRD");
             assert!(measure("usb:mic", 2e6).unwrap().0 < 10e3 && measure("am:mic,5", 2e6).is_err());
             // A broadcast test signal is marked, so the gate sends it conducted only.
-            assert_eq!(measure("dvbt", 10e6).map(|m| m.2), Ok(true));
+            assert_eq!(measure("dvbt", 10e6).map(|m| m.2), Ok(Refused::CONDUCTED_ONLY));
             assert!(measure(&format!("flow:{}", path.display()), 4e6).unwrap_err().contains("sample rate"));
             _ = std::fs::remove_file(path);
         }

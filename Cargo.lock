@@ -6769,6 +6769,7 @@ dependencies = [
  "sdr-ch-sstv",
  "sdr-dsp",
  "sdr-plugin-api",
+ "sdr-session",
  "serde_json",
  "wspr",
 ]

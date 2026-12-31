@@ -6,7 +6,7 @@
 //! for its `Generator`, and knows the test signals too.
 
 use sdr_dsp::modulate::{self as m, Baseband, MPX_RATE, NARROW_RATE};
-pub use sdr_dsp::siggen::{Generator, Signal};
+pub use sdr_dsp::siggen::{Generator, Refused, Signal};
 
 /// Where the digital modes sit on USB: the RF frequency is the dial plus this.
 pub const AUDIO_HZ: f64 = 1500.0;
@@ -172,7 +172,7 @@ pub fn parse(s: &str) -> Result<Signal, String> {
             need(id.is_none(), "a broadcast test signal carries no CW identification")?;
             let b = if kind == "dab" { dab(s, args)? } else { dvbt(s) };
             // A period that repeats seamlessly, until Stop or the transmission's length.
-            return Ok(Signal::Repeat { signal: Box::new(Signal::Baseband(b)), times: 0, gap_s: 0.0 });
+            return Ok(Signal::Repeat { signal: Box::new(Signal::Baseband(Baseband { refused: refused(kind), ..b })), times: 0, gap_s: 0.0 });
         }
         "paint" => {
             need(id.is_none(), "a CW identification would not fit the picture; send one after it")?;
@@ -185,7 +185,20 @@ pub fn parse(s: &str) -> Result<Signal, String> {
         }
         _ => return Signal::parse(s).map_err(|_| format!("unknown signal {s}: use {HELP}")),
     };
-    Ok(Signal::Baseband(bb))
+    Ok(Signal::Baseband(Baseband { refused: refused(kind), ..bb }))
+}
+
+/// The over-the-air modes that may not send `signal` (its kind before the `:`, voice from the
+/// microphone too), from TRANSMISSION.md's table: SRD takes the signal generator, narrow voice and
+/// frames for your own devices; the amateur bands take everything but those frames; broadcast test
+/// signals go into a cable only.
+pub fn refused(signal: &str) -> Refused {
+    match signal.split_once(':').map_or(signal, |(kind, _)| kind) {
+        "wfm" | "cw" | "rtty" | "psk31" | "ft8" | "ft4" | "js8" | "wspr" | "sstv" | "aprs" | "pocsag" | "paint" => Refused { srd: true, amateur: false },
+        "ook" => Refused { srd: false, amateur: true },
+        "dab" | "dvbt" => Refused::CONDUCTED_ONLY,
+        _ => Refused::default(),
+    }
 }
 
 /// `dab[:LABEL]`: RustSDR's DAB test ensemble (the receiver tests' and the demo radio's: an MP2 and a
@@ -223,12 +236,11 @@ fn dvbt(name: &str) -> Baseband {
     broadcast(name, elementary_rate(8e6), iq)
 }
 
-/// A broadcast test signal at `rate`, its peak at full scale, for conducted mode only; its whole
-/// band counts as its width.
+/// A broadcast test signal at `rate`, its peak at full scale; its whole band counts as its width.
 fn broadcast(name: &str, rate: f64, mut iq: Vec<num_complex::Complex32>) -> Baseband {
     let peak = iq.iter().fold(1e-9f32, |p, s| p.max(s.norm()));
     iq.iter_mut().for_each(|s| *s /= peak);
-    Baseband { name: name.into(), rate, samples: iq.into(), fm_deviation_hz: None, half_width_hz: rate / 2.0, conducted_only: true }
+    Baseband { name: name.into(), rate, samples: iq.into(), fm_deviation_hz: None, half_width_hz: rate / 2.0, refused: Refused::default() }
 }
 
 /// `IMAGE[,SECONDS[,WIDTH]]`: the picture painted on a waterfall, WIDTH Hz wide (default
@@ -279,7 +291,7 @@ fn paint(name: &str, args: &str) -> Result<Baseband, String> {
     samples.truncate(total);
     let peak = samples.iter().fold(1e-9f32, |p, s| p.max(s.norm()));
     samples.iter_mut().for_each(|s| *s /= peak);
-    Ok(Baseband { name: name.into(), rate, samples: samples.into(), fm_deviation_hz: None, half_width_hz: rate / 2.0, conducted_only: false })
+    Ok(Baseband { name: name.into(), rate, samples: samples.into(), fm_deviation_hz: None, half_width_hz: rate / 2.0, refused: Refused::default() })
 }
 
 /// A fixed-code remote's frame from `pt2262,CODE` (12 symbols of 0, 1 and F), `ev1527,ID,BUTTON` (5

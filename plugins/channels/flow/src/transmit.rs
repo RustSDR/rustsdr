@@ -11,7 +11,7 @@ use crate::{BlockSpec, Buf, Flow, Graph};
 use num_complex::Complex32;
 use sdr_core::PluginEvent;
 use sdr_plugin_api::ChannelOutput;
-use sdr_txmodes::{Generator, Signal};
+use sdr_txmodes::{Generator, Refused, Signal};
 use serde_json::json;
 use std::collections::VecDeque;
 use std::f64::consts::TAU;
@@ -109,8 +109,8 @@ pub struct TxGraph {
     pub width_hz: f64,
     /// A message's own length, s; `None` for a graph that runs on (then the transmit length counts).
     pub seconds: Option<f64>,
-    /// A Transmit signal anywhere in it is a broadcast test signal: the gate sends it conducted only.
-    pub conducted_only: bool,
+    /// The over-the-air modes that may not send it: those that refuse any Transmit signal in it.
+    pub refused: Refused,
 }
 
 impl TxGraph {
@@ -136,8 +136,8 @@ impl TxGraph {
             }
             _ => (rate, None),
         };
-        let conducted_only = flow.flat.blocks.iter().filter(|b| b.kind == "tx_signal").map(signal).any(|s| s.is_ok_and(|s| s.conducted_only()));
-        Ok(Self { flow, feed, queue: VecDeque::new(), pace: Vec::new(), width_hz, seconds, conducted_only })
+        let refused = flow.flat.blocks.iter().filter(|b| b.kind == "tx_signal").filter_map(|b| signal(b).ok()).fold(Refused::default(), |r, s| r.or(s.refused()));
+        Ok(Self { flow, feed, queue: VecDeque::new(), pace: Vec::new(), width_hz, seconds, refused })
     }
 
     /// Fills `out` with what reaches the sink (each of I and Q held to ±1) and returns how many
@@ -209,7 +209,7 @@ mod tests {
         let mut gate = Transmitter::new();
         gate.enable(mode);
         let mut g = TxGraph::new(graph, RATE)?;
-        let plan = Plan { freq_hz, rate: RATE, width_hz: g.width_hz, gain_db: 0, amp: false, seconds: g.seconds.unwrap_or(0.05), conducted_only: g.conducted_only };
+        let plan = Plan { freq_hz, rate: RATE, width_hz: g.width_hz, gain_db: 0, amp: false, seconds: g.seconds.unwrap_or(0.05), refused: g.refused };
         let got = Arc::new(Mutex::new(Vec::new()));
         let radio = FakeRadio { info: DeviceInfo { driver: "fake".into(), id: String::new(), label: String::new() }, got: got.clone() };
         if clicked {
@@ -251,8 +251,8 @@ mod tests {
         }))
         .unwrap();
         let g = TxGraph::new(dab, WIDE).unwrap();
-        assert!(g.conducted_only && !TxGraph::new(tx("carrier"), RATE).unwrap().conducted_only);
-        let plan = Plan { freq_hz: 433.92e6, rate: WIDE, width_hz: g.width_hz, gain_db: 0, amp: false, seconds: 0.1, conducted_only: g.conducted_only };
+        assert!(g.refused == Refused::CONDUCTED_ONLY && TxGraph::new(tx("carrier"), RATE).unwrap().refused == Refused::default());
+        let plan = Plan { freq_hz: 433.92e6, rate: WIDE, width_hz: g.width_hz, gain_db: 0, amp: false, seconds: 0.1, refused: g.refused };
         let mut gate = Transmitter::new();
         gate.enable(Some(Mode::Srd { antenna_dbi: 0.0 }));
         assert!(gate.check(&plan).unwrap_err().contains("conducted"));
@@ -262,7 +262,7 @@ mod tests {
 
     #[test]
     fn sink_refuses_an_amateur_frequency_without_the_licence() {
-        let e = send(tx("cw:TEST"), 7.03e6, Some(Mode::Srd { antenna_dbi: 0.0 }), true).unwrap_err();
+        let e = send(tx("carrier"), 7.03e6, Some(Mode::Srd { antenna_dbi: 0.0 }), true).unwrap_err();
         assert!(e.contains("amateur licence"), "{e}");
         let e = send(tx("cw:TEST"), 7.03e6, Some(Mode::Amateur { callsign: String::new() }), true).unwrap_err();
         assert!(e.contains("callsign"), "{e}");
@@ -290,7 +290,7 @@ mod tests {
         let g = TxGraph::new(tx("cw:TEST"), RATE).unwrap();
         let sig = sdr_txmodes::parse("cw:TEST").unwrap();
         assert_eq!((g.width_hz, g.seconds), (2.0 * sig.half_width_hz(RATE), sig.duration_s()));
-        let got = send(tx("cw:TEST"), 433.92e6, Some(Mode::Srd { antenna_dbi: 0.0 }), true).unwrap();
+        let got = send(tx("cw:TEST"), 435e6, Some(Mode::Amateur { callsign: "N0CALL".into() }), true).unwrap();
         let mut want = vec![Complex32::default(); (sig.duration_s().unwrap() * RATE).round() as usize];
         let n = Generator::new(sig, RATE, 0.7).unwrap().fill(&mut want);
         assert!(n + 100 >= want.len() && got.len() == want.len(), "{n} {} {}", got.len(), want.len());
