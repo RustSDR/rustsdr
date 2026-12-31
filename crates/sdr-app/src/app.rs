@@ -2647,25 +2647,35 @@ impl App {
         if !theme::fold(ui, "Profiles", "Save how this receiver is set up (mode, filter, squelch, noise tools) under a name, and put it back in one click.") {
             return;
         }
-        let mut gone = None;
-        for (name, p) in &self.prefs.profiles {
-            ui.horizontal(|ui| {
-                if ui.button(name).on_hover_text(format!("Apply: {} {}", mode_info(p.mode).0, fmt_hz(p.bandwidth_hz))).clicked() {
-                    *s = RadioSettings { volume: s.volume, ..p.clone() };
-                }
-                if trash(ui).on_hover_text("Delete this profile").clicked() {
-                    gone = Some(name.clone());
-                }
-            });
-        }
-        if let Some(n) = gone {
-            self.prefs.profiles.remove(&n);
-        }
         // The name field opens on request, so the Listen tab has no text field until then.
         let id = egui::Id::unique("new profile name");
         let Some(mut name) = ui.data_mut(|d| d.get_temp::<String>(id)) else {
-            if ui.button("Save as profile…").on_hover_text("Save this receiver's settings under a name").clicked() {
-                ui.data_mut(|d| d.insert_temp(id, String::new()));
+            let mut gone = None;
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(!self.prefs.profiles.is_empty(), |ui| {
+                    ui.menu_button("📂  Load profile", |ui| {
+                        for (name, p) in &self.prefs.profiles {
+                            ui.horizontal(|ui| {
+                                if ui.button(name).on_hover_text(format!("Apply: {} {}", mode_info(p.mode).0, fmt_hz(p.bandwidth_hz))).clicked() {
+                                    *s = RadioSettings { volume: s.volume, ..p.clone() };
+                                    ui.close();
+                                }
+                                if trash(ui).on_hover_text("Delete this profile").clicked() {
+                                    gone = Some(name.clone());
+                                }
+                            });
+                        }
+                    })
+                    .response
+                    .on_hover_text("Put back a saved profile's settings")
+                    .on_disabled_hover_text("No profiles saved yet: save one first");
+                });
+                if ui.button("Save as profile…").on_hover_text("Save this receiver's settings under a name").clicked() {
+                    ui.data_mut(|d| d.insert_temp(id, String::new()));
+                }
+            });
+            if let Some(n) = gone {
+                self.prefs.profiles.remove(&n);
             }
             return;
         };
