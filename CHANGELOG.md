@@ -79,6 +79,8 @@ What changed for users, newest first. The git history has the detail.
   there is nothing to stop.
 
 ### Analysis
+- Flowgraph: an SDRangel remote sink block sends IQ to SDRangel's Remote input over UDP with
+  recovery blocks, so SDRangel rebuilds each frame despite lost datagrams.
 - Radio astronomy tab: a hydrogen-line spectrometer (frequency switching or a recorded reference,
   radial velocity, the local-standard-of-rest correction, CSV), a long spectrogram with Radio JOVE
   and VLF presets, and a Y-factor noise-figure meter with an ENR table.

@@ -6,7 +6,7 @@
 //! [`JT65`]: GF(64), p(x) = x^6 + x + 1 (0x43), roots from α^3 (WSJT-X's RS(63,12)).
 
 /// Exponent and log tables of GF(2^m), m ≤ 8.
-const fn tables(poly: u16, m: u32) -> ([u8; 512], [u8; 256]) {
+pub const fn tables(poly: u16, m: u32) -> ([u8; 512], [u8; 256]) {
     let n = (1 << m) - 1;
     let mut exp = [0u8; 512];
     let mut log = [0u8; 256];

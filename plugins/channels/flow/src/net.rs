@@ -11,25 +11,33 @@ type Made = Result<(Box<dyn Block>, f64), String>;
 pub fn make(spec: &BlockSpec, rate: f64) -> Made {
     let id = &spec.id;
     match spec.kind.as_str() {
-        "udp_sink" | "tcp_sink" | "zmq_pub_sink" => {
+        "udp_sink" | "tcp_sink" | "zmq_pub_sink" | "sdrangel_sink" => {
             let addr = spec.text("address").trim().to_string();
             if addr.is_empty() {
                 return Err(format!("{id}: give the address to send to, such as 127.0.0.1:5000"));
             }
-            Ok((sink(id, addr, &spec.kind)?, rate))
+            let mut framer = None;
+            if spec.kind == "sdrangel_sink" {
+                let (freq, fec) = (spec.num("freq_hz"), spec.num("fec"));
+                if !(0.0..=1e11).contains(&freq) || !(0.0..=crate::remote::MAX_FEC as f64).contains(&fec) || !(1.0..=u32::MAX as f64).contains(&rate) {
+                    return Err(format!("{id}: a frequency of 0–100 GHz and 0–{} recovery blocks", crate::remote::MAX_FEC));
+                }
+                framer = Some(crate::remote::Framer::new(freq as u64, rate as u32, fec as usize));
+            }
+            Ok((sink(id, addr, &spec.kind, framer)?, rate))
         }
         other => Err(format!("{id}: unknown block kind \"{other}\"")),
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-fn sink(id: &str, _: String, _: &str) -> Result<Box<dyn Block>, String> {
+fn sink(id: &str, _: String, _: &str, _: Option<crate::remote::Framer>) -> Result<Box<dyn Block>, String> {
     Err(format!("{id}: sockets work in the desktop app only; the browser cannot open them"))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn sink(id: &str, addr: String, kind: &str) -> Result<Box<dyn Block>, String> {
-    Ok(Box::new(native::NetSink::new(id.to_string(), addr, kind.to_string())))
+fn sink(id: &str, addr: String, kind: &str, framer: Option<crate::remote::Framer>) -> Result<Box<dyn Block>, String> {
+    Ok(Box::new(native::NetSink::new(id.to_string(), addr, kind.to_string(), framer)))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -64,11 +72,13 @@ mod native {
         failed: Arc<Mutex<Option<String>>>,
         stopped: bool,
         warned: bool,
+        /// SDRangel's Remote sink: samples into its frames, each frame's datagrams one message.
+        framer: Option<crate::remote::Framer>,
     }
 
     impl NetSink {
-        pub fn new(id: String, addr: String, kind: String) -> Self {
-            Self { id, addr, kind, tx: None, failed: Arc::default(), stopped: false, warned: false }
+        pub fn new(id: String, addr: String, kind: String, framer: Option<crate::remote::Framer>) -> Self {
+            Self { id, addr, kind, tx: None, failed: Arc::default(), stopped: false, warned: false, framer }
         }
 
         fn say(&self, text: &str, out: &mut ChannelOutput) {
@@ -87,10 +97,15 @@ mod native {
                 return;
             }
             let x = ins[0];
-            let mut msgs: Vec<Vec<u8>> = x.p.clone();
-            let flat: Vec<u8> = x.c.iter().flat_map(|z| [z.re, z.im]).chain(x.r.iter().copied()).flat_map(f32::to_le_bytes).chain(x.b.iter().copied()).collect();
-            if !flat.is_empty() {
-                msgs.push(flat);
+            let mut msgs: Vec<Vec<u8>> = Vec::new();
+            if let Some(f) = &mut self.framer {
+                f.push(&x.c, &mut msgs);
+            } else {
+                msgs = x.p.clone();
+                let flat: Vec<u8> = x.c.iter().flat_map(|z| [z.re, z.im]).chain(x.r.iter().copied()).flat_map(f32::to_le_bytes).chain(x.b.iter().copied()).collect();
+                if !flat.is_empty() {
+                    msgs.push(flat);
+                }
             }
             if msgs.is_empty() {
                 return;
@@ -99,7 +114,8 @@ mod native {
                 let (tx, rx) = channel(QUEUE);
                 let (addr, kind, failed) = (self.addr.clone(), self.kind.clone(), self.failed.clone());
                 std::thread::spawn(move || {
-                    let sent = if kind == "zmq_pub_sink" { publish(&addr, rx) } else { send(&addr, kind == "tcp_sink", rx).map_err(|e| e.to_string()) };
+                    let size = if kind == "sdrangel_sink" { crate::remote::UDP_SIZE } else { DATAGRAM };
+                    let sent = if kind == "zmq_pub_sink" { publish(&addr, rx) } else { send(&addr, kind == "tcp_sink", size, rx).map_err(|e| e.to_string()) };
                     if let Err(e) = sent
                         && let Ok(mut f) = failed.lock()
                     {
@@ -116,8 +132,9 @@ mod native {
         }
     }
 
-    /// Resolves the address, connects (TCP) and sends what comes until the sink is dropped.
-    fn send(addr: &str, tcp: bool, mut rx: Receiver<Vec<u8>>) -> std::io::Result<()> {
+    /// Resolves the address, connects (TCP) and sends what comes until the sink is dropped; over
+    /// UDP in datagrams of at most `size` bytes.
+    fn send(addr: &str, tcp: bool, size: usize, mut rx: Receiver<Vec<u8>>) -> std::io::Result<()> {
         let to = addr.to_socket_addrs()?.next().ok_or_else(|| std::io::Error::other("no such address"))?;
         if tcp {
             let mut s = TcpStream::connect_timeout(&to, Duration::from_secs(5))?;
@@ -128,7 +145,7 @@ mod native {
         } else {
             let s = UdpSocket::bind(if to.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" })?;
             while let Some(m) = rx.blocking_recv() {
-                for d in m.chunks(DATAGRAM) {
+                for d in m.chunks(size) {
                     s.send_to(d, to)?;
                 }
             }
@@ -185,6 +202,24 @@ mod native {
             for want in [&b"one"[..], b"three"] {
                 let n = rx.recv(&mut d).unwrap();
                 assert_eq!(&d[..n], want);
+            }
+        }
+
+        /// A frame of SDRangel's Remote sink protocol arrives as 512-byte datagrams, recovery blocks
+        /// after the 128 originals.
+        #[test]
+        fn sdrangel_sink_sends_remote_frames() {
+            let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+            rx.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let addr = rx.local_addr().unwrap().to_string();
+            assert!(make(&spec("sdrangel_sink", json!({ "address": addr, "fec": 129 })), 48e3).is_err());
+            let (mut b, _) = make(&spec("sdrangel_sink", json!({ "address": addr, "fec": 4, "freq_hz": 145e6 })), 48e3).unwrap();
+            let x = vec![Complex32::new(0.5, -0.5); 127 * 126];
+            b.work(&[], &[&cplx(&x)], &mut [], &mut ChannelOutput::default());
+            let mut d = [0u8; 2048];
+            for i in 0..132 {
+                let n = rx.recv(&mut d).unwrap();
+                assert_eq!((n, d[2] as usize), (512, i));
             }
         }
 

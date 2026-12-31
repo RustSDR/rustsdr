@@ -32,6 +32,9 @@ mod grc;
 mod impair;
 mod net;
 mod ofdm;
+// The browser builds the block's settings but cannot open sockets to send its frames.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+mod remote;
 mod script;
 mod sinks;
 mod stream;
