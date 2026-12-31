@@ -98,8 +98,10 @@ receiver's IQ to › Loopback*), to run more decoders on just that receiver in a
 Radios other computers share (desktop; start page › *More ways to connect* › *rtl_tcp, rsp_tcp, KiwiSDR or SDR++ Server*, or `--device`):
 `host:port` is an rtl_tcp server; `rsptcp://host:port` an SDRplay RSP shared with `rsp_tcp -E`
 (its extended mode: 16-bit samples, the RSP's own AGC and bias tee); `kiwi://host[:port]` one
-channel of a KiwiSDR (port 8073) as about 12 kHz of IQ, tunable up to 30 MHz (public Kiwis need no
-password; please keep sessions short, a Kiwi has few channels); `sdrpp://host[:port]` an SDR++
+channel of a KiwiSDR (port 8073) as about 12 kHz of IQ, tunable up to 30 MHz (a Kiwi behind a
+converter says its frequency offset, and RustSDR tunes in real frequencies with it; public Kiwis need no
+password, one that does takes it in the *KiwiSDR password* field under the address, kept with the
+secrets for that address; please keep sessions short, a Kiwi has few channels); `sdrpp://host[:port]` an SDR++
 started with `--server` (port 5259), whose radio, rate and gain are set on that computer.
 
 #### ATS-Mini pocket receiver

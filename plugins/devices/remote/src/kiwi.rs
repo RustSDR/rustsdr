@@ -8,14 +8,39 @@
 //! `too_busy`, `badp`, `down`), and `SND` with the samples: flags (u8), sequence (u32 LE),
 //! S-meter (u16 BE), in IQ mode 10 bytes of GPS time, then big-endian i16 I/Q pairs.
 //!
-//! No password: public KiwiSDRs need none. A Kiwi asks its users to be brief: it has few channels.
+//! Public KiwiSDRs need no password; for one that does, the password goes URL-encoded in `p=` (the
+//! Kiwi decodes it), set with [`set_password`] before connecting. A Kiwi behind a converter says its
+//! offset in the greeting (`freq_offset=<kHz>`); tuning takes it off, as the Kiwi's `freq=` is its
+//! own baseband frequency. A Kiwi asks its users to be brief: it has few channels.
 
 use sdr_core::Complex32;
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 pub const DEFAULT_PORT: u16 = 8073;
 
 /// `SND` flag: two channels (I and Q); IQ mode is never compressed.
 const STEREO: u8 = 0x08;
+
+/// Passwords by `host:port`, set by the app from its secrets; never logged or shown.
+static PASSWORDS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+/// The password for the KiwiSDR at `id` (`kiwi://HOST[:PORT]`); empty: none.
+pub fn set_password(id: &str, password: &str) {
+    let addr = crate::address(id, "kiwi", DEFAULT_PORT);
+    let mut p = PASSWORDS.lock().unwrap_or_else(|e| e.into_inner());
+    if password.is_empty() {
+        p.remove(&addr);
+    } else {
+        p.insert(addr, password.to_string());
+    }
+}
+
+/// The auth command, the password percent-encoded so a space or `%` survives the Kiwi's parsing.
+fn auth(password: &str) -> String {
+    let p: String = password.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    format!("SET auth t=kiwi p={p}")
+}
 
 /// What one server message says.
 #[derive(Debug, PartialEq)]
@@ -56,7 +81,7 @@ pub fn parse(m: &[u8]) -> Frame {
 pub fn refusal(name: &str, value: Option<&str>) -> Option<String> {
     Some(match name {
         "too_busy" => format!("all {} channels are in use", value.unwrap_or("its")),
-        "badp" if value != Some("0") => "it wants a password, or all channels without one are in use".into(),
+        "badp" if value != Some("0") => "it wants a password (type it under the address), or all channels without one are in use".into(),
         "down" => "it is down for now".into(),
         "redirect" => "it moved to another address".into(),
         _ => return None,
@@ -92,8 +117,10 @@ mod native {
         ws: WebSocket<TcpStream>,
         rate: f64,
         freq: f64,
-        /// Highest frequency it receives, Hz (`bandwidth`; 30 MHz on most).
+        /// Width it receives from its offset up, Hz (`bandwidth`; 30 MHz on most).
         top: f64,
+        /// The Kiwi's own frequency offset (a converter in front of it), Hz: real = its own + this.
+        offset: f64,
         pending: Vec<Complex32>,
         keepalive: Instant,
     }
@@ -105,8 +132,9 @@ mod native {
             let (ws, _) = tungstenite::client(format!("ws://{addr}/{n}/SND"), stream)
                 .map_err(|e| Error::Device(format!("{addr} is not a KiwiSDR ({e})")))?;
             let info = DeviceInfo { driver: "kiwi".into(), id: format!("kiwi://{addr}"), label: format!("KiwiSDR {addr}") };
-            let mut dev = Self { info, ws, rate: 0.0, freq: 10e6, top: 30e6, pending: Vec::new(), keepalive: Instant::now() };
-            dev.send("SET auth t=kiwi p=")?;
+            let mut dev = Self { info, ws, rate: 0.0, freq: 10e6, top: 30e6, offset: 0.0, pending: Vec::new(), keepalive: Instant::now() };
+            let password = PASSWORDS.lock().unwrap_or_else(|e| e.into_inner()).get(addr).cloned().unwrap_or_default();
+            dev.send(&auth(&password))?;
             // The rates come once the Kiwi took us; a refusal comes instead.
             let t0 = Instant::now();
             while dev.rate == 0.0 {
@@ -119,6 +147,7 @@ mod native {
                             ("audio_rate", Some(r)) => dev.send(&format!("SET AR OK in={} out=44100", r as u32))?,
                             ("sample_rate", Some(r)) if r > 0.0 => dev.rate = r,
                             ("bandwidth", Some(b)) if b > 0.0 => dev.top = b,
+                            ("freq_offset", Some(k)) if k.is_finite() => dev.offset = k * 1e3,
                             _ => {}
                         }
                     }
@@ -127,7 +156,7 @@ mod native {
             for cmd in ["SET squelch=0 max=0", "SET genattn=0", "SET gen=0 mix=-1", "SET agc=1 hang=0 thresh=-100 slope=6 decay=1000 manGain=50", "SET keepalive"] {
                 dev.send(cmd)?;
             }
-            dev.set_frequency(dev.freq)?;
+            dev.set_frequency(dev.offset + dev.freq)?;
             Ok(dev)
         }
 
@@ -170,12 +199,13 @@ mod native {
             self.freq
         }
         fn set_frequency(&mut self, hz: f64) -> Result<()> {
-            if !(0.0..=self.top).contains(&hz) {
-                return Err(Error::InvalidArgument(format!("a KiwiSDR receives 0–{} MHz", self.top / 1e6)));
+            let (lo, hi) = (self.offset, self.offset + self.top);
+            if !(lo..=hi).contains(&hz) {
+                return Err(Error::InvalidArgument(format!("this KiwiSDR receives {}", sdr_core::describe_ranges(&[(lo, hi)]))));
             }
             // The passband the Kiwi lets through: most of the IQ rate.
             let edge = (self.rate * 0.45).round() as i64;
-            self.send(&format!("SET mod=iq low_cut={} high_cut={edge} freq={:.3}", -edge, hz / 1e3))?;
+            self.send(&format!("SET mod=iq low_cut={} high_cut={edge} freq={:.3}", -edge, (hz - self.offset) / 1e3))?;
             self.freq = hz;
             Ok(())
         }
@@ -196,7 +226,7 @@ mod native {
             Ok(n)
         }
         fn frequency_ranges(&self) -> Vec<(f64, f64)> {
-            vec![(0.0, self.top)]
+            vec![(self.offset, self.offset + self.top)]
         }
     }
 }
@@ -259,8 +289,27 @@ mod tests {
         drop(dev);
         let got = server.join().unwrap();
         assert_eq!(got[0], "SET auth t=kiwi p=");
+        assert_eq!(auth("a b%c"), "SET auth t=kiwi p=a%20b%25c");
         assert!(got.contains(&"SET AR OK in=12000 out=44100".to_string()), "{got:?}");
         assert!(got.contains(&"SET mod=iq low_cut=-5401 high_cut=5401 freq=7074.000".to_string()), "{got:?}");
+    }
+
+    #[test]
+    fn a_password_and_the_kiwis_offset() {
+        // A Kiwi behind a 100 MHz up-converter: its own 0–30 MHz is 100–130 MHz on air.
+        let (addr, server) = serve("version_maj=1 freq_offset=100000.000 sample_rate=12000", vec![Complex32::default()]);
+        set_password(&format!("kiwi://{addr}/"), "s3cret pw");
+        let mut dev = open(addr).unwrap();
+        set_password(&format!("kiwi://{addr}"), "");
+        assert_eq!(dev.frequency_ranges(), vec![(100e6, 130e6)]);
+        assert_eq!(dev.frequency(), 110e6);
+        dev.set_frequency(107.074e6).unwrap();
+        assert!(dev.set_frequency(7.074e6).is_err());
+        drop(dev);
+        let got = server.join().unwrap();
+        assert_eq!(got[0], "SET auth t=kiwi p=s3cret%20pw");
+        assert!(got.contains(&"SET mod=iq low_cut=-5400 high_cut=5400 freq=7074.000".to_string()), "{got:?}");
+        assert!(PASSWORDS.lock().unwrap().is_empty());
     }
 
     #[test]

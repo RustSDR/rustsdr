@@ -1018,6 +1018,9 @@ impl App {
     }
 
     pub(crate) fn open_device(&mut self, driver: &str, id: String) {
+        if driver == "kiwi" {
+            sdr_dev_remote::kiwi::set_password(&id, self.ai_keys.get(&kiwi_secret(&id)).map_or("", String::as_str));
+        }
         self.rig.last_open = Some((driver.to_string(), id.clone()));
         self.rig.vfos_requested = false;
         self.rig.channels.clear();
@@ -3743,6 +3746,35 @@ impl App {
             ui.add_enabled(!self.net_addr.trim().is_empty(), egui::Button::new("Connect")).on_hover_text("Connect to the server and use its radio like a local one").on_disabled_hover_text("Type the server's address on the left first").clicked() || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
         })
         .inner
+            | self.kiwi_password_row(ui)
+    }
+
+    /// Under a `kiwi://` address: the password for a Kiwi that wants one, kept with the secrets
+    /// per Kiwi; true when Enter was pressed in it.
+    fn kiwi_password_row(&mut self, ui: &mut egui::Ui) -> bool {
+        let id = self.net_addr.trim();
+        if net_driver(id) != "kiwi" {
+            return false;
+        }
+        let key = kiwi_secret(id);
+        let mut pass = self.ai_keys.get(&key).cloned().unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("KiwiSDR password:").color(theme::TEXT_DIM));
+            let edit = theme::named(ui.add(egui::TextEdit::singleline(&mut pass).password(true).desired_width(180.0).hint_text("only if it asks for one")), "KiwiSDR password")
+                .on_hover_text("For a KiwiSDR that wants a password (public ones do not). Kept with the other secrets on this computer, for this address only.");
+            if edit.changed() {
+                if pass.is_empty() {
+                    self.ai_keys.remove(&key);
+                } else {
+                    self.ai_keys.insert(key, pass);
+                }
+                if self.save_secrets().is_err() {
+                    self.error("Could not save the KiwiSDR password");
+                }
+            }
+            edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+        })
+        .inner
     }
 
     /// The raw IQ stream row; true when Open (or Enter) was pressed.
@@ -5027,6 +5059,11 @@ impl eframe::App for App {
 /// to remember or restore for its kind.
 pub(crate) fn is_stream(driver: &str) -> bool {
     matches!(driver, "file" | sdr_dev_demo::DRIVER | sdr_dev_atsmini::DRIVER) || sdr_dev_rawiq::DRIVERS.contains(&driver) || sdr_dev_remote::DRIVERS.iter().any(|(d, _)| *d == driver)
+}
+
+/// Where a KiwiSDR's password is kept in the secrets: per `host:port`.
+fn kiwi_secret(id: &str) -> String {
+    format!("kiwi:{}", sdr_dev_remote::address(id, "kiwi", sdr_dev_remote::kiwi::DEFAULT_PORT))
 }
 
 /// The driver for an address typed in the network row: by its scheme, rtl_tcp without one.
