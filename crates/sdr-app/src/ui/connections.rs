@@ -29,6 +29,10 @@ impl App {
                 true => row("Audio over UDP", true, "sending", p.net.udp_target.clone()),
                 false => row("Audio over UDP", false, "off", ""),
             },
+            match super::network::TCP_AUDIO.lock().unwrap().as_ref() {
+                Some((b, _)) => row("Audio over TCP", true, format!("listening, {} connected", b.clients()), b.addr().to_string()),
+                None => row("Audio over TCP", false, "off", ""),
+            },
             match &self.mcp {
                 Some(m) => row("Assistants (MCP server)", true, "listening", m._http.addr.to_string()),
                 None => row("Assistants (MCP server)", false, "off", ""),

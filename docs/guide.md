@@ -315,6 +315,12 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
 - **IQ over UDP** (📡 Radio, desktop): sends the radio's raw IQ (cu8, cs16 or cf32, I first) as
   datagrams of up to 1400 bytes to the address typed, 127.0.0.1:7356 unless you type another,
   while the radio keeps running here.
+- **Audio over the network** (Settings › Network › Other programs, desktop): the sound you hear as
+  16-bit little-endian PCM at 48 kHz, also while it plays here. *Send audio to* sends UDP packets to an
+  address (127.0.0.1:7355, gqrx's default); *Serve audio on TCP port* streams it to every program that
+  connects (port 7355, this computer only unless *Let other computers connect*), as SDR++'s network
+  sink does; a program that falls behind loses audio. *Stereo* sends left and right interleaved
+  (WFM stereo stays stereo); off, one mono channel.
 - **Selected receiver's IQ** (📡 Radio, desktop): sends one receiver's own band, at its rate, to
   rtl_tcp programs on a port (they must be set to that rate; their commands are ignored), or as a
   loopback another tab opens (`loopback://NAME`). The receiver can be recorded at the same time.
@@ -520,7 +526,7 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   transmit and Send there, through the same gate, so a test longer than the timeout (60 s unless
   raised, at most 600 s) or the segment's duty cycle is refused.
 - **🌐 Connections** (☰ menu, desktop): one tab listing every network server and client RustSDR
-  can open, with its state and address: the rigctl server, UDP audio, the assistants (MCP)
+  can open, with its state and address: the rigctl server, UDP and TCP audio, the assistants (MCP)
   endpoint, GSMTAP to Wireshark, the transmit rig's rigctld, MAVLink telemetry and RTP video, the
   bench instrument, and radios over the network (rtl_tcp, rustsdr-node) in any source tab. It only
   shows what the features themselves have open; each is switched on where it lives. One-off

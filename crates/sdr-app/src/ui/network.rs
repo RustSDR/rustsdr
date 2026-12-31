@@ -1,5 +1,5 @@
 //! Remote control and audio for other programs: a gqrx-compatible rigctl server (gpredict,
-//! Hamlib clients, loggers) and UDP audio (decoders such as multimon-ng, fldigi, WSJT-X helpers);
+//! Hamlib clients, loggers) and UDP or TCP audio (decoders such as multimon-ng, fldigi, WSJT-X helpers);
 //! Settings › Network shows them in tabs with Home Assistant over MQTT (`ui::mqtt`) and the amateur
 //! radio networks.
 //! Desktop only. Both follow the radio tab in front.
@@ -20,6 +20,12 @@ pub(crate) struct NetPrefs {
     pub rigctl_port: u16,
     pub udp: bool,
     pub udp_target: String,
+    /// Network audio (UDP and TCP) as interleaved L,R instead of mono.
+    pub audio_stereo: bool,
+    /// Audio over TCP: a port each client gets the same 16-bit PCM on, this computer only unless `tcp_audio_lan`.
+    pub tcp_audio: bool,
+    pub tcp_audio_port: u16,
+    pub tcp_audio_lan: bool,
     /// Upload what the FT8/JS8 decoders hear to PSK Reporter, and WSPR decodes to WSPRnet (`ui::spots`).
     pub pskreporter: bool,
     pub wsprnet: bool,
@@ -51,6 +57,10 @@ impl Default for NetPrefs {
             rigctl_port: 7356,
             udp: false,
             udp_target: "127.0.0.1:7355".into(),
+            audio_stereo: false,
+            tcp_audio: false,
+            tcp_audio_port: 7355,
+            tcp_audio_lan: false,
             pskreporter: false,
             wsprnet: false,
             js8net: false,
@@ -88,6 +98,8 @@ pub(crate) enum NetTab {
 
 /// One UDP target for the whole app; every tab's sound sink sends through it.
 pub(crate) static UDP: Mutex<Option<sdr_audio::UdpAudio>> = Mutex::new(None);
+/// The TCP audio port (and whether it sends stereo), likewise for the whole app.
+pub(crate) static TCP_AUDIO: Mutex<Option<(sdr_ch_adsb::feed::Broadcast, bool)>> = Mutex::new(None);
 impl App {
     /// Tests: serve rigctl on this port (as the Settings switch does).
     pub fn serve_rigctl(&mut self, port: u16) {
@@ -150,7 +162,10 @@ impl App {
         let mut udp = UDP.lock().unwrap();
         if want.udp && udp.is_none() {
             match sdr_audio::UdpAudio::new(want.udp_target.trim()) {
-                Ok(u) => *udp = Some(u),
+                Ok(mut u) => {
+                    u.stereo = want.audio_stereo;
+                    *udp = Some(u);
+                }
                 Err(e) => {
                     drop(udp);
                     self.prefs.net.udp = false;
@@ -159,6 +174,19 @@ impl App {
             }
         } else if !want.udp {
             *udp = None;
+        } else if let Some(u) = udp.as_mut() {
+            u.stereo = want.audio_stereo;
+        }
+        let at = want.tcp_audio.then(|| std::net::SocketAddr::from((if want.tcp_audio_lan { std::net::Ipv4Addr::UNSPECIFIED } else { std::net::Ipv4Addr::LOCALHOST }, want.tcp_audio_port)));
+        let mut tcp = TCP_AUDIO.lock().unwrap();
+        let mut server = tcp.take().map(|(b, _)| b);
+        match Feed::serve(&mut server, at) {
+            Ok(()) => *tcp = server.map(|b| (b, want.audio_stereo)),
+            Err(e) => {
+                drop(tcp);
+                self.prefs.net.tcp_audio = false;
+                self.error(format!("TCP audio port {}: {e}", want.tcp_audio_port));
+            }
         }
     }
 
@@ -303,7 +331,7 @@ impl App {
         ui.label(RichText::new(status.0).small().color(status.1));
         }
 
-        if theme::fold(ui, "Audio over the network (UDP)", "Sends what you hear as 16-bit mono 48 kHz UDP packets, like gqrx, for decoder programs such as multimon-ng or fldigi.") {
+        if theme::fold(ui, "Audio over the network (UDP, TCP)", "Sends what you hear as 16-bit 48 kHz audio, mono or stereo, in UDP packets like gqrx or to TCP clients like SDR++, for decoder programs such as multimon-ng or fldigi.") {
         ui.horizontal(|ui| {
             changed |= ui
                 .checkbox(&mut self.prefs.net.udp, "Send audio to")
@@ -324,6 +352,28 @@ impl App {
                     .small()
                     .color(theme::GOOD),
             );
+        }
+        let net = &mut self.prefs.net;
+        ui.horizontal(|ui| {
+            changed |= ui
+                .checkbox(&mut net.tcp_audio, "Serve audio on TCP port")
+                .on_hover_text("Every program that connects to this port gets the sound you hear as a stream of raw 16-bit little-endian samples at 48 kHz, as SDR++'s network sink sends it. A program that falls behind loses audio, never holds up the radio.")
+                .changed();
+            ui.add_enabled(!net.tcp_audio, egui::DragValue::new(&mut net.tcp_audio_port).range(1024..=65535))
+                .on_hover_text("TCP port the audio is served on")
+                .on_disabled_hover_text("Turn it off to change the port");
+        });
+        changed |= ui
+            .add_enabled(!net.tcp_audio, egui::Checkbox::new(&mut net.tcp_audio_lan, "Let other computers connect"))
+            .on_hover_text("Off: only programs on this computer can connect to the TCP audio. On: any computer that can reach this one.")
+            .on_disabled_hover_text("Turn TCP audio off to change this")
+            .changed();
+        changed |= ui
+            .checkbox(&mut net.audio_stereo, "Stereo")
+            .on_hover_text("Sends left and right interleaved (L, R, L, R…), as gqrx and SDR++ do in stereo, over UDP and TCP; set the receiving program to two channels. Off: one mono channel, (L+R)/2.")
+            .changed();
+        if let Some((b, _)) = TCP_AUDIO.lock().unwrap().as_ref() {
+            ui.label(RichText::new(format!("Listening on {}: {} connected", b.addr(), b.clients())).small().color(theme::GOOD));
         }
         }
 
@@ -391,6 +441,29 @@ impl App {
         }
         if theme::fold(ui, "Share this radio (rtl_tcp)", "The Radio page's Share tab lends it to programs on your network. To use a radio another computer shares, add a source and open More ways to connect.") {
             ui.label(RichText::new("On the Radio page (the source button at the top): Share.").color(theme::TEXT_DIM));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn tcp_audio_reaches_each_client_as_interleaved_s16le() {
+        use std::io::Read;
+        let server = sdr_ch_adsb::feed::Broadcast::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let mut clients: Vec<_> = (0..2).map(|_| std::net::TcpStream::connect(server.addr()).unwrap()).collect();
+        let t0 = std::time::Instant::now();
+        while server.clients() < 2 {
+            assert!(t0.elapsed().as_secs() < 5, "clients not accepted");
+            std::thread::yield_now();
+        }
+        // What the sound sink sends (`engine::ring_sink`): the L,R mix as 16-bit PCM.
+        server.send(&sdr_audio::pcm16(&[1.0, -1.0, 0.5, 0.0], true));
+        server.send(&sdr_audio::pcm16(&[0.5, 0.5], false));
+        for c in &mut clients {
+            let mut buf = [0u8; 10];
+            c.read_exact(&mut buf).unwrap();
+            assert_eq!(buf, [0xff, 0x7f, 0x01, 0x80, 0xff, 0x3f, 0, 0, 0xff, 0x3f]);
         }
     }
 }

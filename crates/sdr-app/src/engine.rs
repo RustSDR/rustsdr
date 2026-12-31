@@ -44,6 +44,12 @@ fn ring_sink(mut p: Producer<f32>, master: Master) -> AudioSink {
         if let Some(udp) = crate::ui::network::UDP.lock().unwrap().as_mut() {
             udp.send_stereo(mix);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((tcp, stereo)) = crate::ui::network::TCP_AUDIO.lock().unwrap().as_ref()
+            && tcp.clients() > 0
+        {
+            tcp.send(&sdr_audio::pcm16(mix, *stereo));
+        }
         let g = f32::from_bits(master.load(std::sync::atomic::Ordering::Relaxed));
         mix.iter().take(p.slots() & !1).for_each(|&s| _ = p.push(s * g))
     })

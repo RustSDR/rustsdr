@@ -195,18 +195,30 @@ fn open_input(input: Option<&str>, stereo: bool) -> Result<(AudioIn, Consumer<f3
     Ok((AudioIn { _stream: stream }, consumer, rate as f64))
 }
 
-/// gqrx-compatible UDP audio: signed 16-bit little-endian mono, at whatever rate the samples are
-/// (48 kHz from the radio channel). Feed it one channel's audio or the mix.
+/// Signed 16-bit little-endian PCM of the engine's interleaved L,R mix: as it is in stereo, else
+/// mono (L+R)/2 (gqrx's format). What the UDP and TCP audio outputs send.
+pub fn pcm16(interleaved: &[f32], stereo: bool) -> Vec<u8> {
+    let s16 = |s: f32| ((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes();
+    if stereo {
+        interleaved.iter().flat_map(|&s| s16(s)).collect()
+    } else {
+        interleaved.as_chunks::<2>().0.iter().flat_map(|[l, r]| s16((l + r) / 2.0)).collect()
+    }
+}
+
+/// gqrx-compatible UDP audio: signed 16-bit little-endian, mono or interleaved stereo (SDR++), at
+/// whatever rate the samples are (48 kHz from the radio channel). Feed it one channel's audio or the mix.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct UdpAudio {
     socket: std::net::UdpSocket,
-    buf: Vec<u8>,
+    /// Send L and R interleaved instead of the mono mix.
+    pub stereo: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl UdpAudio {
-    /// Samples per datagram: 1 KiB of payload, well under any MTU.
-    const PACKET: usize = 512;
+    /// Bytes per datagram: 1 KiB of payload (whole stereo frames), well under any MTU.
+    const PACKET: usize = 1024;
 
     /// Sends to `target`, e.g. "127.0.0.1:7355".
     pub fn new(target: impl std::net::ToSocketAddrs) -> std::io::Result<Self> {
@@ -214,21 +226,13 @@ impl UdpAudio {
         let socket = std::net::UdpSocket::bind(if target.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" })?;
         socket.connect(target)?;
         socket.set_nonblocking(true)?;
-        Ok(Self { socket, buf: Vec::with_capacity(Self::PACKET * 2) })
+        Ok(Self { socket, stereo: false })
     }
 
-    /// Interleaved L,R (the engine's mix) sent as mono (L+R)/2, the gqrx format.
+    /// Interleaved L,R (the engine's mix), as [`pcm16`]. Never blocks; datagrams nobody receives are dropped.
     pub fn send_stereo(&mut self, interleaved: &[f32]) {
-        let mono: Vec<f32> = interleaved.as_chunks::<2>().0.iter().map(|[l, r]| (l + r) / 2.0).collect();
-        self.send(&mono);
-    }
-
-    /// Never blocks; datagrams nobody receives are dropped.
-    pub fn send(&mut self, samples: &[f32]) {
-        for chunk in samples.chunks(Self::PACKET) {
-            self.buf.clear();
-            self.buf.extend(chunk.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()));
-            let _ = self.socket.send(&self.buf);
+        for chunk in pcm16(interleaved, self.stereo).chunks(Self::PACKET) {
+            let _ = self.socket.send(chunk);
         }
     }
 }
@@ -272,9 +276,15 @@ mod tests {
     fn udp_sends_s16le() {
         let rx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let mut tx = super::UdpAudio::new(rx.local_addr().unwrap()).unwrap();
-        tx.send(&[0.0, 1.0, -1.0, 0.5]);
         let mut buf = [0u8; 64];
+        // Mono: each L,R pair as (L+R)/2.
+        tx.send_stereo(&[0.0, 0.0, 1.0, 1.0, -1.0, -1.0, 0.5, 0.5]);
         let n = rx.recv(&mut buf).unwrap();
         assert_eq!(&buf[..n], &[0, 0, 0xff, 0x7f, 0x01, 0x80, 0xff, 0x3f]);
+        // Stereo: L and R interleaved, as gqrx and SDR++ send it.
+        tx.stereo = true;
+        tx.send_stereo(&[1.0, -1.0, 0.5, 0.0]);
+        let n = rx.recv(&mut buf).unwrap();
+        assert_eq!(&buf[..n], &[0xff, 0x7f, 0x01, 0x80, 0xff, 0x3f, 0, 0]);
     }
 }
