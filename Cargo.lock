@@ -6764,6 +6764,8 @@ dependencies = [
  "sdr-ch-dvbt",
  "sdr-ch-fsk",
  "sdr-ch-ism",
+ "sdr-ch-lora",
+ "sdr-ch-packets",
  "sdr-ch-pager",
  "sdr-ch-psk",
  "sdr-ch-radio",

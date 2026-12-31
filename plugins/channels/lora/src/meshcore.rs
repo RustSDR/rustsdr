@@ -201,13 +201,29 @@ pub mod synth {
         p.extend(name.as_bytes());
         p
     }
+
+    /// Flooded group text on the channel `key`: `text` is "sender: message", as the apps send it.
+    pub fn group_text(key: &[u8; 16], timestamp: u32, text: &str) -> Vec<u8> {
+        use aes::cipher::{BlockCipherEncrypt, KeyInit};
+        let mut plain = timestamp.to_le_bytes().to_vec();
+        plain.push(0);
+        plain.extend(text.as_bytes());
+        plain.resize(plain.len().div_ceil(16) * 16, 0);
+        let aes = aes::Aes128::new(key.into());
+        for b in plain.as_chunks_mut::<16>().0 {
+            aes.encrypt_block(b.into());
+        }
+        let mut p = vec![5 << 2 | 1, 0x00, super::channel_hash(key)];
+        p.extend(super::mac(key, &plain));
+        p.extend(plain);
+        p
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::synth::advert;
     use super::*;
-    use aes::cipher::BlockCipherEncrypt;
 
     /// The well-known "Public" channel key, as a user would type it.
     const PUBLIC_KEY: [u8; 16] = [
@@ -227,18 +243,7 @@ mod tests {
     }
 
     pub fn group_text(text: &str) -> Vec<u8> {
-        let mut plain = 1_700_000_000u32.to_le_bytes().to_vec();
-        plain.push(0);
-        plain.extend(text.as_bytes());
-        plain.resize(plain.len().div_ceil(16) * 16, 0);
-        let aes = aes::Aes128::new(&PUBLIC_KEY.into());
-        for b in plain.as_chunks_mut::<16>().0 {
-            aes.encrypt_block(b.into());
-        }
-        let mut p = vec![5 << 2 | 1, 0x00, channel_hash(&PUBLIC_KEY)];
-        p.extend(mac(&PUBLIC_KEY, &plain));
-        p.extend(plain);
-        p
+        super::synth::group_text(&PUBLIC_KEY, 1_700_000_000, text)
     }
 
     #[test]

@@ -1470,7 +1470,15 @@ digital mode: `cw:TEXT[,WPM]`, `rtty:TEXT`, `psk31:TEXT`, `ft8:MESSAGE`, `ft4:ME
 `js8:CALL,TEXT`, `wspr:CALL,GRID,DBM`, `sstv:IMAGE[,MODE]`, `aprs:SOURCE>DEST:TEXT` or
 `pocsag:RIC,TEXT`; or a fixed-code frame for your own 433/868 MHz devices, sent N times as a
 remote does (default 10): `ook:pt2262,CODE[,N]` (12 symbols of 0, 1 and F), `ook:ev1527,ID,BUTTON[,N]`
-(5 hex digits and 1) or `ook:intertechno,HOUSE,UNIT,on|off[,N]` (A–P, 1–16); or `paint:IMAGE[,SECONDS[,WIDTH]]`, a PNG or JPEG painted on the waterfall (default
+(5 hex digits and 1) or `ook:intertechno,HOUSE,UNIT,on|off[,N]` (A–P, 1–16); or a frame for your own
+nodes and devices: `lora:PRESET,HEX` (a raw LoRa frame with a LoRa channel preset such as
+`ShortFast`), `meshtastic:CHANNEL,KEY,TEXT` and `meshcore:CHANNEL,KEY,TEXT` (text on a channel whose
+base64 key you hold, encrypted with it; `,preset=NAME` for another modem preset than LongFast or
+MeshCore EU/UK Narrow, `,from=` the sender: a Meshtastic node number such as `!a1b2c3d4`, a MeshCore
+name), `ble:37|38|39,NAME[,DATA]` (a non-connectable beacon with your name and, if given, hex
+manufacturer data, on that advertising channel: 2402, 2426 or 2480 MHz; `--rate` at least 4M),
+`ant:hr,DEVICE,BPM` (an ANT+ heart rate for your watch) or `ant:DEVICE,TYPE,PAGE` (any 8-byte page; 4M)
+and `nrf24:250k|1M|2M,ADDRESS,PAYLOAD` (an Enhanced ShockBurst frame, hex; 1M, 4M or 8M); or `paint:IMAGE[,SECONDS[,WIDTH]]`, a PNG or JPEG painted on the waterfall (default
 10 s, 200 kHz wide, at most 30 s and 500 kHz); or a test signal for RustSDR's own receivers, in
 `--mode conducted` only (the gate refuses it in `srd` and `amateur`): `dab[:LABEL]` (the DAB test ensemble,
 `--rate` at least 2.048M) or `dvbt` (the DVB-T test multiplex for an 8 MHz channel, `--rate` at least
@@ -1481,9 +1489,9 @@ with GAP_S seconds of silence after each; N 0 repeats it as a beacon until Ctrl-
 whole. `--mode conducted` (dummy load, a
 cable with at least 40 dB attenuation or a shielded box: any frequency outside the protected bands,
 gain at most 20 dB, amplifier off), `srd` (the licence-free segments; gain capped from the segment's
-power limit and `--antenna-dbi`, duty cycle counted; the signal generator, narrow voice and `ook:` frames
-only, so the amateur modes, `wfm:` and `paint:` need `amateur` or `conducted`) or `amateur` (with
-`--callsign`; not `ook:`, which is for your own devices in `srd`). Aviation,
+power limit and `--antenna-dbi`, duty cycle counted; the signal generator, narrow voice and frames for
+your own devices only, so the amateur modes, `wfm:` and `paint:` need `amateur` or `conducted`) or `amateur` (with
+`--callsign`; not `ook:` or the LoRa, BLE, ANT and nRF24 frames, which are for your own devices in `srd`). Aviation,
 marine, 406 MHz, GNSS and mobile-network bands are refused in every mode. `--gain` (default 0),
 `--seconds` (default 1, or the whole file or message) and `--timeout` (default 60 s). Without `--dry-run` it needs
 `--i-understand-this-transmits`; Ctrl-C stops at once.

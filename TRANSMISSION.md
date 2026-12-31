@@ -102,6 +102,16 @@ sends today.
     10): `ook:pt2262,CODE[,N]`, `ook:ev1527,ID,BUTTON[,N]` and `ook:intertechno,HOUSE,UNIT,on|off[,N]`
     (the code-wheel kind, which the ISM channel shows as *arc*). Fixed codes only; the SRD
     segment's power cap and duty cycle apply.
+  - Frames for your own nodes and devices, read back in the tests by the LoRa and packet channels;
+    SRD and conducted mode only: `lora:PRESET,HEX` (a raw frame at a LoRa channel preset's
+    spreading factor, bandwidth and sync word), `meshtastic:CHANNEL,KEY,TEXT` and
+    `meshcore:CHANNEL,KEY,TEXT` (text on a channel whose key you hold, encrypted with that key;
+    `,preset=` and `,from=` choose the modem preset and the sender), each at coding rate 4/5 with a
+    16-symbol preamble and band-limited to the LoRa bandwidth, which is its width;
+    `ble:CHANNEL,NAME[,DATA]` (a non-connectable advert from a random static address made from the
+    name), `ant:hr,DEVICE,BPM` and `ant:DEVICE,TYPE,PAGE` (ANT+ pages) and
+    `nrf24:RATE,ADDRESS,PAYLOAD` (Enhanced ShockBurst, no acknowledgement asked), GFSK built at four
+    samples a bit, that rate their width. One frame each; `repeat:` makes a beacon of it.
   - Spectrum painting, `paint:IMAGE[,SECONDS[,WIDTH]]`: each line of the picture is a set of tones,
     one per column, each as strong as its pixel on a 40 dB scale (black is off), repeated for its
     share of the time; the bottom line first, so the picture stands upright on a waterfall whose

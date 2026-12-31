@@ -32,6 +32,11 @@ What changed for users, newest first. The git history has the detail.
   `rustsdr/tracker`. A small page at `GET /api/track` draws the path and the battery over time.
 
 ### Transmit
+- Frames for your own nodes and devices in the SRD segments: `lora:PRESET,HEX`, Meshtastic and
+  MeshCore text on a channel whose key you hold (`meshtastic:CHANNEL,KEY,TEXT`,
+  `meshcore:CHANNEL,KEY,TEXT`), a BLE beacon of your own (`ble:CHANNEL,NAME[,DATA]`), an ANT+ heart
+  rate for your watch (`ant:hr,DEVICE,BPM`) and nRF24 frames (`nrf24:RATE,ADDRESS,PAYLOAD`), each
+  read back by RustSDR's own receivers; refused in amateur mode.
 - The transmit gate follows the per-mode table in TRANSMISSION.md: SRD mode refuses the amateur modes
   (CW, RTTY, PSK31, FT8, FT4, JS8, WSPR, SSTV, APRS, POCSAG), wide FM and spectrum painting, amateur
   mode refuses fixed-code frames for your own devices, and the refusal says which mode to use instead.

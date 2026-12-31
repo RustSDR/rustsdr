@@ -1,10 +1,12 @@
 //! Transmit signals from text, for the HackRF's transmit gate: voice from WAV files (AM, NFM, WFM,
 //! SSB) and the amateur digital modes built with the encoders already in the tree (CW, RTTY,
-//! PSK31, FT8/FT4, JS8, WSPR, SSTV, APRS, POCSAG), and fixed-code remote frames for your own
-//! devices (PT2262, EV1527, Intertechno), a picture painted on the waterfall, and DAB and DVB-T
+//! PSK31, FT8/FT4, JS8, WSPR, SSTV, APRS, POCSAG), fixed-code remote frames for your own
+//! devices (PT2262, EV1527, Intertechno), LoRa, Meshtastic, MeshCore, BLE, ANT and nRF24 frames for
+//! your own nodes and devices, a picture painted on the waterfall, and DAB and DVB-T
 //! test signals for RustSDR's own receivers through a cable. [`parse`] gives an `sdr_dsp::siggen::Signal`
 //! for its `Generator`, and knows the test signals too.
 
+use num_complex::Complex32;
 use sdr_dsp::modulate::{self as m, Baseband, MPX_RATE, NARROW_RATE};
 pub use sdr_dsp::siggen::{Generator, Refused, Signal};
 
@@ -39,7 +41,9 @@ pub const HELP: &str = "carrier, tone:HZ, two-tone:HZ,HZ, sweep:FROM,TO, chirp:F
 am:WAV, nfm:WAV[,DEV], wfm:WAV[,ps=NAME,pi=HEX], usb:WAV, lsb:WAV; am:mic, nfm:mic[,DEV], wfm:mic, usb:mic, lsb:mic; cw:TEXT[,WPM], rtty:TEXT, psk31:TEXT, \
 ft8:MESSAGE, ft4:MESSAGE, js8:CALL,TEXT, wspr:CALL,GRID,DBM, sstv:IMAGE[,MODE], \
 aprs:SOURCE>DEST[,PATH]:TEXT, pocsag:RIC,TEXT; ook:pt2262,CODE[,N], ook:ev1527,ID,BUTTON[,N], \
-ook:intertechno,HOUSE,UNIT,on|off[,N]; paint:IMAGE[,SECONDS[,WIDTH]]; dab[:LABEL], dvbt (conducted only); \
+ook:intertechno,HOUSE,UNIT,on|off[,N]; lora:PRESET,HEX, meshtastic:CHANNEL,KEY,TEXT[,preset=NAME][,from=NODE], \
+meshcore:CHANNEL,KEY,TEXT[,preset=NAME][,from=NAME], ble:37|38|39,NAME[,DATA], ant:hr,DEVICE,BPM, ant:DEVICE,TYPE,PAGE, \
+nrf24:250k|1M|2M,ADDRESS,PAYLOAD; paint:IMAGE[,SECONDS[,WIDTH]]; dab[:LABEL], dvbt (conducted only); \
 repeat:N,GAP_S,SIGNAL; add ,id=CALL to end with a CW identification";
 
 /// A signal from its text form ([`HELP`]). Files are read and the whole signal is built here.
@@ -174,6 +178,14 @@ pub fn parse(s: &str) -> Result<Signal, String> {
             // A period that repeats seamlessly, until Stop or the transmission's length.
             return Ok(Signal::Repeat { signal: Box::new(Signal::Baseband(Baseband { refused: refused(kind), ..b })), times: 0, gap_s: 0.0 });
         }
+        "lora" | "meshtastic" | "meshcore" => {
+            need(id.is_none(), "frames for your own devices carry no CW identification")?;
+            lora(s, kind, args)?
+        }
+        "ble" | "ant" | "nrf24" => {
+            need(id.is_none(), "frames for your own devices carry no CW identification")?;
+            gfsk(s, kind, args)?
+        }
         "paint" => {
             need(id.is_none(), "a CW identification would not fit the picture; send one after it")?;
             paint(s, args)?
@@ -195,7 +207,7 @@ pub fn parse(s: &str) -> Result<Signal, String> {
 pub fn refused(signal: &str) -> Refused {
     match signal.split_once(':').map_or(signal, |(kind, _)| kind) {
         "wfm" | "cw" | "rtty" | "psk31" | "ft8" | "ft4" | "js8" | "wspr" | "sstv" | "aprs" | "pocsag" | "paint" => Refused { srd: true, amateur: false },
-        "ook" => Refused { srd: false, amateur: true },
+        "ook" | "lora" | "meshtastic" | "meshcore" | "ble" | "ant" | "nrf24" => Refused { srd: false, amateur: true },
         "dab" | "dvbt" => Refused::CONDUCTED_ONLY,
         _ => Refused::default(),
     }
@@ -341,6 +353,157 @@ fn ook_frame(args: &str) -> Result<(Vec<u32>, usize), String> {
         _ => unreachable!("the field count was checked"),
     };
     Ok((frame, times))
+}
+
+/// A Meshtastic sender's node number unless `from=` names one.
+const MESHTASTIC_FROM: u32 = 0x5253_4452;
+
+/// `lora:PRESET,HEX` (a raw frame), `meshtastic:CHANNEL,KEY,TEXT` and `meshcore:CHANNEL,KEY,TEXT`
+/// (text on a channel you hold the base64 key of, encrypted with it; `preset=` picks another modem
+/// preset than LongFast or MeshCore EU/UK Narrow, `from=` the sender: a Meshtastic node number in
+/// hex, a MeshCore name): one frame at the preset's spreading factor and bandwidth, the network's
+/// sync word, coding rate 4/5, a 16-symbol preamble and a CRC, band-limited to the LoRa bandwidth.
+fn lora(name: &str, kind: &str, args: &str) -> Result<Baseband, String> {
+    use sdr_ch_lora::{PRESETS, SYNC_MESHCORE, SYNC_MESHTASTIC, meshcore, meshtastic, phy::synth::Tx};
+    let (args, opts) = options(args, &["preset", "from"]);
+    let opt = |k: &str| opts.iter().find(|o| o.0 == k).map(|o| o.1.trim());
+    let preset = |p: &str| {
+        let names = PRESETS.iter().map(|p| p.0).collect::<Vec<_>>().join(", ");
+        PRESETS.iter().find(|x| x.0.eq_ignore_ascii_case(p.trim())).ok_or(format!("{kind}: unknown LoRa preset {p}: {names}"))
+    };
+    let ((_, sf, bw, sync), payload) = match kind {
+        "lora" => {
+            let (p, hex) = args.split_once(',').ok_or("lora:PRESET,HEX")?;
+            (*preset(p)?, hex_bytes(hex).ok_or("lora: the frame is hex bytes")?)
+        }
+        _ => {
+            let mut f = args.splitn(3, ',');
+            let (Some(channel), Some(key), Some(text)) = (f.next(), f.next(), f.next()) else {
+                return Err(format!("{kind}:CHANNEL,KEY,TEXT"));
+            };
+            if text.trim().is_empty() {
+                return Err(format!("{kind}: no text"));
+            }
+            let clock = unix_time();
+            if kind == "meshtastic" {
+                let key = meshtastic::Key::parse(channel.trim(), key)?;
+                let from = match opt("from") {
+                    Some(n) => u32::from_str_radix(n.trim_start_matches('!'), 16).map_err(|_| "meshtastic: from= is a node number in hex, such as !a1b2c3d4")?,
+                    None => MESHTASTIC_FROM,
+                };
+                // A new packet ID each time: nodes drop an ID they have already seen from the sender.
+                let p = *preset(opt("preset").unwrap_or("LongFast"))?;
+                ((p.0, p.1, p.2, SYNC_MESHTASTIC), meshtastic::synth::packet_on(&key, from, clock.as_nanos() as u32 | 1, 1, text.as_bytes()))
+            } else {
+                let key = meshcore::Key::parse(channel.trim(), key)?;
+                let text = format!("{}: {text}", opt("from").unwrap_or("RustSDR"));
+                let p = *preset(opt("preset").unwrap_or("MeshCore EU/UK Narrow"))?;
+                ((p.0, p.1, p.2, SYNC_MESHCORE), meshcore::synth::group_text(&key.key, clock.as_secs() as u32, &text))
+            }
+        }
+    };
+    if payload.is_empty() || payload.len() > 255 {
+        return Err(format!("{kind}: a LoRa frame carries 1–255 bytes, this one {}", payload.len()));
+    }
+    let tx = Tx { sf, cr: 1, bw, sync_word: sync, preamble: 16, crc: true };
+    let rate = 2.0 * bw;
+    // The chirps' corners leak past ±bw/2: a filter just inside keeps the signal to the LoRa
+    // bandwidth, with silence either side for its ringing.
+    const TAPS: usize = 1023;
+    let pad = TAPS as f64 / rate;
+    let iq = tx.iq(&payload, rate, 0.0, pad, pad, f64::INFINITY, 1);
+    let corner = (bw / 2.0 - 5.5 * rate / TAPS as f64) / rate;
+    let taps: Vec<Complex32> = sdr_dsp::lowpass_taps(TAPS, corner).into_iter().map(|t| Complex32::new(t, 0.0)).collect();
+    let mut f = sdr_dsp::filter::FftFilter::new(&taps);
+    let mut out = Vec::new();
+    f.process(&iq, &mut out);
+    f.process(&vec![Complex32::default(); 4 * TAPS + 64], &mut out);
+    out.drain(..(TAPS - 1) / 2);
+    out.truncate(iq.len());
+    Ok(Baseband { half_width_hz: bw / 2.0, ..broadcast(name, rate, out) })
+}
+
+/// `ble:CHANNEL,NAME[,DATA]`: a non-connectable advert (ADV_NONCONN_IND) on advertising channel 37
+/// (2402 MHz), 38 (2426 MHz) or 39 (2480 MHz) with the flags, NAME and, when given, DATA (hex,
+/// manufacturer data: the company ID first, low byte first), from a random static address made
+/// from the name. `ant:hr,DEVICE,BPM`: an ANT+ heart-rate monitor's page 4; `ant:DEVICE,TYPE,PAGE`:
+/// any ANT+ page of 8 hex bytes from a device type. `nrf24:RATE,ADDRESS,PAYLOAD`: an Enhanced
+/// ShockBurst frame (no acknowledgement asked, CRC-16) to a 3–5 byte address. Each is GFSK at the
+/// protocol's bit rate and deviation, built at four samples a bit; that rate is its width.
+fn gfsk(name: &str, kind: &str, args: &str) -> Result<Baseband, String> {
+    use sdr_ch_packets::{ant, ble, nrf24};
+    let f: Vec<&str> = args.split(',').map(str::trim).collect();
+    let num = |v: &str, max: u32, what: &str| v.parse::<u32>().ok().filter(|n| (1..=max).contains(n)).ok_or(format!("{kind}: {what} is 1–{max}"));
+    let (freq, baud) = match (kind, &f[..]) {
+        ("ble", [ch, name, data @ ..]) if data.len() <= 1 => {
+            let ch: u8 = ch.parse().ok().filter(|c| (37..=39).contains(c)).ok_or("ble: the advertising channel is 37, 38 or 39")?;
+            let data = match data {
+                [d] => hex_bytes(d).ok_or("ble: the data is hex bytes")?,
+                _ => Vec::new(),
+            };
+            let mut ad = vec![2, 0x01, 0x06, name.len() as u8 + 1, 0x09];
+            ad.extend(name.as_bytes());
+            if !data.is_empty() {
+                ad.extend([data.len() as u8 + 1, 0xFF]);
+                ad.extend(&data);
+            }
+            if name.is_empty() || ad.len() > 31 {
+                return Err("ble: a name, and with the data at most 31 bytes of advert (about 26 for the name alone)".into());
+            }
+            // FNV-1a of the name; the top two bits set make it a random static address.
+            let h = name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+            let mut addr: [u8; 6] = h.to_le_bytes()[..6].try_into().expect("six bytes");
+            addr[5] |= 0xC0;
+            (ble::synth::freq(&ble::synth::bits(&ble::synth::adv(2, addr, true, &ad), ch), ble::BIT_RATE * 4.0), ble::BIT_RATE)
+        }
+        ("ant", ["hr", dev, bpm]) => {
+            let bpm = num(bpm, 255, "the heart rate")? as u8;
+            let frame = ant::synth::heart_rate(num(dev, 65535, "the device number")? as u16, 1, bpm);
+            (ant::synth::freq(&ant::synth::bits(&frame), ant::BIT_RATE * 4.0), ant::BIT_RATE)
+        }
+        ("ant", [dev, ty, page]) => {
+            let page: [u8; 8] = hex_bytes(page).and_then(|p| p.try_into().ok()).ok_or("ant: the page is 8 hex bytes")?;
+            let frame = ant::synth::frame(ant::ANT_PLUS_KEY, num(dev, 65535, "the device number")? as u16, num(ty, 255, "the device type")? as u8, 1, page);
+            (ant::synth::freq(&ant::synth::bits(&frame), ant::BIT_RATE * 4.0), ant::BIT_RATE)
+        }
+        ("nrf24", [preset, addr, payload]) => {
+            let &(preset, baud, _) = nrf24::RATES.iter().find(|r| r.0.eq_ignore_ascii_case(preset)).ok_or("nrf24: the rate is 250k, 1M or 2M")?;
+            let addr = hex_bytes(addr).filter(|a| (3..=5).contains(&a.len())).ok_or("nrf24: the address is 3–5 hex bytes")?;
+            let payload = hex_bytes(payload).filter(|p| p.len() <= 32).ok_or("nrf24: the payload is 0–32 hex bytes")?;
+            (nrf24::synth::freq(&nrf24::synth::bits(&addr, Some((0, true)), &payload, true), preset, 4.0 * baud), baud)
+        }
+        _ => return Err(format!("{kind}: use {}", HELP.split(", ").filter(|h| h.starts_with(kind)).collect::<Vec<_>>().join(" or "))),
+    };
+    let rate = 4.0 * baud;
+    Ok(broadcast(name, rate, sdr_ch_packets::phy::synth::iq(&freq, rate, 0.0)))
+}
+
+/// `KEY=VALUE` options among `keys` at the end of `args`, and what comes before them.
+fn options<'a>(mut args: &'a str, keys: &[&str]) -> (&'a str, Vec<(&'a str, &'a str)>) {
+    let mut opts = Vec::new();
+    while let Some((rest, opt)) = args.rsplit_once(',') {
+        match opt.trim().split_once('=') {
+            Some((k, v)) if keys.contains(&k) => opts.push((k, v)),
+            _ => break,
+        }
+        args = rest;
+    }
+    (args, opts)
+}
+
+/// Hex bytes, spaces allowed between them.
+fn hex_bytes(s: &str) -> Option<Vec<u8>> {
+    let s: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+    // An odd digit at the end has no pair: `get` gives None.
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+}
+
+/// Time since 1970 (zero in the browser, which has no clock here and never transmits).
+fn unix_time() -> std::time::Duration {
+    #[cfg(not(target_arch = "wasm32"))]
+    return std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    #[cfg(target_arch = "wasm32")]
+    std::time::Duration::ZERO
 }
 
 /// RDS's PI code and station name.

@@ -1,6 +1,6 @@
 [package]
 name = "sdr-txmodes"
-description = "Transmit signals from text: voice from WAV files, the amateur digital modes, fixed-code remote frames, spectrum painting and broadcast test signals, built with the encoders in the tree."
+description = "Transmit signals from text: voice from WAV files, the amateur digital modes, fixed-code remote frames, LoRa, Meshtastic, MeshCore, BLE, ANT and nRF24 frames for your own devices, spectrum painting and broadcast test signals, built with the encoders in the tree."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -20,6 +20,8 @@ sdr-ch-sstv = { path = "../../plugins/channels/sstv" }
 sdr-ch-ism = { path = "../../plugins/channels/ism" }
 sdr-ch-dab = { path = "../../plugins/channels/dab" }
 sdr-ch-dvbt = { path = "../../plugins/channels/dvbt" }
+sdr-ch-lora = { path = "../../plugins/channels/lora" }
+sdr-ch-packets = { path = "../../plugins/channels/packets" }
 hound = "3.5.1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 num-complex.workspace = true

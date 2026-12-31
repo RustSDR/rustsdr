@@ -35,7 +35,7 @@ pub type Keys = HashMap<[u8; 6], [u8; 16]>;
 
 pub const MIN_RATE: f64 = 4e6;
 pub const ACCESS_ADDRESS: u32 = 0x8E89_BED6;
-const BIT_RATE: f64 = 1e6;
+pub const BIT_RATE: f64 = 1e6;
 const DEV: f64 = 250e3;
 /// Every channel: 37–39 primary, 0–36 secondary (AUX_ADV_IND).
 const CHANNELS: [u8; 40] = {

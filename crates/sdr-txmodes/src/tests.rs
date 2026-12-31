@@ -359,6 +359,54 @@ fn fixed_code_frames_decode_as_the_ism_channel_reads_them() {
     }
 }
 
+/// LoRa, Meshtastic and MeshCore frames read back by the LoRa channel with the keys you hold; BLE,
+/// ANT+ and nRF24 frames by the packet channels.
+#[test]
+fn frames_for_your_own_nodes_and_devices_decode() {
+    const RATE: f64 = 1e6;
+    let lora = |signal: &str, settings: Value| {
+        let x = iq(signal, RATE);
+        // At least one 10 Hz analysis block, a short frame padded with silence.
+        let mut padded = x.clone();
+        padded.resize(x.len().max(RATE as usize / 10), Complex32::default());
+        check_width(signal, &padded, RATE);
+        receive(sdr_ch_lora::register, "lora", settings, RATE, &x).2
+    };
+    let ev = lora("lora:ShortFast,48 65 6C 6C 6F", json!({ "preset": "ShortFast" }));
+    let f = &ev.iter().find(|e| e.0 == "lora").expect("no LoRa frame").1;
+    assert_eq!((f["payload_len"].as_u64(), f["crc_ok"].as_bool()), (Some(5), Some(true)), "{f}");
+    let key = "c2VjcmV0X2tleV8xMjM0NQ==";
+    let ev = lora(&format!("meshtastic:Family,{key},hello, own node,from=!a1b2c3d4,preset=ShortFast"), json!({ "preset": "ShortFast", "meshtastic_keys": [["Family", key]] }));
+    let m = &ev.iter().find(|e| e.0 == "mesh").expect("no Meshtastic packet").1;
+    assert_eq!((m["kind"].as_str(), m["text"].as_str(), m["channel"].as_str()), (Some("text"), Some("hello, own node"), Some("Family")), "{m}");
+    let tag = sdr_ch_lora::meshcore::hashtag_key("#hill");
+    let ev = lora(&format!("meshcore:#hill,{tag},on the way,from=base"), json!({ "preset": "MeshCore EU/UK Narrow", "meshcore_keys": [["#hill", tag]] }));
+    let m = &ev.iter().find(|e| e.0 == "mesh").expect("no MeshCore packet").1;
+    assert_eq!((m["kind"].as_str(), m["from"].as_str(), m["text"].as_str()), (Some("text"), Some("base"), Some("on the way")), "{m}");
+
+    let packets = |signal: &str, id: &str, settings: Value| {
+        let rate = parse(signal).unwrap().half_width_hz(0.0) * 2.0;
+        // The packet receivers' discriminators want some noise around a burst.
+        let x = sdr_ch_packets::phy::synth::noisy(&iq(signal, rate), 2000, 0.05, 1);
+        let ev = receive(sdr_ch_packets::register, id, settings, rate, &x).2;
+        ev.into_iter().find(|e| e.0 == id).unwrap_or_else(|| panic!("{signal}: nothing decoded")).1
+    };
+    let p = packets("ble:38,Desk tag,FFFF0102", "ble_adv", Value::Null);
+    assert_eq!((p["summary"].as_str(), p["channel"].as_u64()), (Some("ADV_NONCONN_IND · \"Desk tag\" · company 0xFFFF"), Some(38)), "{p}");
+    let p = packets("ant:hr,4660,72", "ant", Value::Null);
+    assert_eq!((p["model"].as_str(), p["values"]["heart_rate_bpm"].as_f64()), (Some("heart rate monitor"), Some(72.0)), "{p}");
+    let p = packets("nrf24:2M,E7D3F03577,0011223344", "nrf24", json!({ "preset": "2M" }));
+    assert_eq!((p["address_bytes"].as_u64(), p["payload_bytes"].as_u64()), (Some(5), Some(5)), "{p}");
+
+    for bad in [
+        "lora:NoSuchPreset,00", "lora:ShortFast,0G", "lora:ShortFast,", "meshtastic:Family,!!,hi", "meshtastic:Family,AQ==", "meshtastic:Family,AQ==,hi,from=xyz",
+        "meshcore:x,AQ==,hi", "ble:40,tag", "ble:37,", "ble:37,a name far too long for one advertising packet", "ant:hr,0,72", "ant:1,120,00",
+        "nrf24:3M,E7D3F0,00", "nrf24:1M,E7D3,00", "lora:ShortFast,00,id=N0CALL",
+    ] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
+}
+
 #[test]
 fn a_painted_picture_shows_on_the_waterfall() {
     const RATE: f64 = 400_000.0;
@@ -486,7 +534,6 @@ fn microphone_voice_streams_through_each_mode() {
 
 /// The transmit gate walks TRANSMISSION.md's table, "What the HackRF can send": a signal of each row
 /// in conducted, SRD (433.92 MHz) and amateur mode (70 cm), allowed or refused as the table says.
-/// No signal of the LoRa/BLE row is built yet.
 #[test]
 fn the_gate_follows_the_table_per_mode() {
     use sdr_session::transmit::{Mode, Plan, Transmitter};
@@ -505,6 +552,8 @@ fn the_gate_follows_the_table_per_mode() {
         ("repeat:2,1,pocsag:1234,HI".into(), [true, false, true]),
         (format!("paint:{},1,10000", png.display()), [true, false, true]),
         ("ook:pt2262,01F10FF0110F".into(), [true, true, false]),
+        ("lora:ShortFast,00".into(), [true, true, false]),
+        ("ble:37,tag".into(), [true, true, false]),
         ("dab".into(), [true, false, false]),
     ];
     let modes = [(Mode::Conducted, 433.92e6), (Mode::Srd { antenna_dbi: 0.0 }, 433.92e6), (Mode::Amateur { callsign: "N0CALL".into() }, 435e6)];

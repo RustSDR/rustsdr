@@ -498,14 +498,19 @@ pub mod synth {
 
     /// A broadcast packet from `from` on the default LongFast channel carrying `portnum`/`payload`.
     pub fn packet(from: u32, id: u32, portnum: u64, payload: &[u8]) -> Vec<u8> {
+        packet_on(&Key::new("LongFast", DEFAULT_KEY.to_vec()), from, id, portnum, payload)
+    }
+
+    /// The same on the channel `key` (three hops, as the apps send).
+    pub fn packet_on(key: &Key, from: u32, id: u32, portnum: u64, payload: &[u8]) -> Vec<u8> {
         let mut data = pb_int(1, portnum);
         data.extend(pb_bytes(2, payload));
         let mut pkt = Vec::new();
         pkt.extend(u32::MAX.to_le_bytes());
         pkt.extend(from.to_le_bytes());
         pkt.extend(id.to_le_bytes());
-        pkt.extend([0x63, Key::new("LongFast", DEFAULT_KEY.to_vec()).hash, 0, 0]);
-        pkt.extend(crypt(&DEFAULT_KEY, id, from, &data));
+        pkt.extend([0x63, key.hash, 0, 0]);
+        pkt.extend(crypt(&key.key, id, from, &data));
         pkt
     }
 }
