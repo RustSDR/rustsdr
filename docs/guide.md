@@ -1456,7 +1456,8 @@ rustsdr packet-bbs --bbs 127.0.0.1:2323 --call OZ1ABC-1 --licence amateur --dial
 `--signal` is `carrier`, `tone:HZ`, `two-tone:HZ,HZ`, `sweep:FROM,TO` (1 s), `chirp:FROM,TO` (1 ms),
 `noise`, `file:PATH` (your own recording, at its own `--rate`) or `flow:PATH` (a flowgraph saved in
 the app, ending in Radio sink), voice from a WAV file (`am:`,
-`nfm:FILE[,DEV]`, `wfm:` (stereo files get stereo with the pilot), `usb:`, `lsb:`) or an amateur
+`nfm:FILE[,DEV]`, `wfm:FILE[,ps=NAME,pi=HEX]` (stereo files get stereo with the pilot; `ps=` and
+`pi=` add RDS with that station name and PI code), `usb:`, `lsb:`) or an amateur
 digital mode: `cw:TEXT[,WPM]`, `rtty:TEXT`, `psk31:TEXT`, `ft8:MESSAGE`, `ft4:MESSAGE`,
 `js8:CALL,TEXT`, `wspr:CALL,GRID,DBM`, `sstv:IMAGE[,MODE]`, `aprs:SOURCE>DEST:TEXT` or
 `pocsag:RIC,TEXT`. The SSB digital modes sit 1500 Hz above `--freq` (RTTY at 2210 Hz). `,id=CALL`

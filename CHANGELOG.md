@@ -32,6 +32,8 @@ What changed for users, newest first. The git history has the detail.
   `rustsdr/tracker`. A small page at `GET /api/track` draws the path and the battery over time.
 
 ### Transmit
+- RDS on broadcast FM: `wfm:FILE,ps=NAME,pi=HEX` adds the RDS subcarrier with your station name and
+  PI code, read back by RustSDR's own FM receiver.
 - Packet error rate test, sending side: *Send test packets…* fills the Transmit tab with N APRS or
   POCSAG packets (`repeat:N,GAP_S,SIGNAL`), sent only through the gate after a click on Send; the
   count starts when it goes on air.

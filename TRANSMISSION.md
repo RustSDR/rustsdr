@@ -84,7 +84,7 @@ sends today.
   the gate checks:
   - Voice from a WAV file: `am:` (3 kHz audio), `nfm:` (2.5 kHz deviation or `nfm:FILE,DEV`, 750 µs
     pre-emphasis, 3 kHz audio), `wfm:` (75 kHz, 50 µs; stereo with the 19 kHz pilot when the file is
-    stereo), `usb:` and `lsb:` (300–2700 Hz).
+    stereo; `,ps=NAME,pi=HEX` adds RDS at 57 kHz, the station name in groups 0A, band-limited to ±2.4 kHz), `usb:` and `lsb:` (300–2700 Hz).
   - `cw:TEXT[,WPM]` (the carrier keyed with 5 ms raised-cosine edges); on USB at 1500 Hz audio, so
     the RF is the dial plus that: `rtty:` (45.45 Bd, 170 Hz, at 2210 Hz), `psk31:`, `ft8:`, `ft4:`,
     `js8:CALL,TEXT`, `wspr:CALL,GRID,DBM` and `sstv:IMAGE[,MODE]` (Robot 36 unless named);

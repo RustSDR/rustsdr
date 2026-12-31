@@ -1009,9 +1009,9 @@ impl Rds {
     }
 }
 
-/// RDS subcarrier for test signals and a future FM transmitter: `groups` (blocks A, B, C/C', D;
+/// RDS subcarrier for test signals and the FM transmitter: `groups` (blocks A, B, C/C', D;
 /// C' is used when the B-block says version B) differentially and biphase coded on 57 kHz.
-// shortcut: rectangular chips, no IEC 62106 spectrum shaping; shape before using it on air.
+// Rectangular chips, no IEC 62106 shaping: the transmitter (`modulate::Baseband::wfm`) band-limits them.
 pub fn modulate(groups: &[[u16; 4]], rate: f64, amplitude: f32) -> Vec<f32> {
     let mut bits = Vec::new();
     for g in groups {

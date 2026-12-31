@@ -71,27 +71,38 @@ impl Baseband {
     }
 
     /// Broadcast FM, 75 kHz deviation and 50 µs pre-emphasis, audio at [`MPX_RATE`]: mono, or stereo
-    /// with the 19 kHz pilot when there is a right channel.
-    pub fn wfm(name: &str, left: &[f32], right: Option<&[f32]>) -> Self {
+    /// with the 19 kHz pilot when there is a right channel; with `rds` (PI, station name) an RDS
+    /// subcarrier at 57 kHz, 5 % of the deviation, carrying the name in groups 0A.
+    pub fn wfm(name: &str, left: &[f32], right: Option<&[f32]>, rds: Option<(u16, [u8; 8])>) -> Self {
         const DEV: f64 = 75e3;
         const AUDIO: f64 = 15e3;
-        let Some(right) = right else {
-            return Self::fm(name, left, MPX_RATE, DEV, AUDIO, 50e-6);
+        let rds = rds.map(|(pi, ps)| rds_subcarrier(pi, &ps, left.len()));
+        let (programme, top) = match (right, &rds) {
+            (None, None) => return Self::fm(name, left, MPX_RATE, DEV, AUDIO, 50e-6),
+            (None, Some(_)) => (normalise(band(left, MPX_RATE, AUDIO, 50e-6)), AUDIO),
+            (Some(right), _) => {
+                let (l, r) = (band(left, MPX_RATE, AUDIO, 50e-6), band(right, MPX_RATE, AUDIO, 50e-6));
+                let peak = l.iter().chain(&r).fold(1e-9f32, |p, s| p.max(s.abs()));
+                // 90 % programme (sum plus the 38 kHz difference) and a 10 % pilot: never above full deviation.
+                let mpx = l
+                    .iter()
+                    .zip(&r)
+                    .enumerate()
+                    .map(|(i, (l, r))| {
+                        let th = TAU * 19e3 * i as f64 / MPX_RATE;
+                        let (l, r) = (l / peak, r / peak);
+                        0.9 * ((l + r) / 2.0 + (l - r) / 2.0 * (2.0 * th).sin() as f32) + 0.1 * th.sin() as f32
+                    })
+                    .collect();
+                (mpx, 38e3 + AUDIO)
+            }
         };
-        let (l, r) = (band(left, MPX_RATE, AUDIO, 50e-6), band(right, MPX_RATE, AUDIO, 50e-6));
-        let peak = l.iter().chain(&r).fold(1e-9f32, |p, s| p.max(s.abs()));
-        // 90 % programme (sum plus the 38 kHz difference) and a 10 % pilot: never above full deviation.
-        let mpx = l
-            .iter()
-            .zip(&r)
-            .enumerate()
-            .map(|(i, (l, r))| {
-                let th = TAU * 19e3 * i as f64 / MPX_RATE;
-                let (l, r) = (l / peak, r / peak);
-                0.9 * ((l + r) / 2.0 + (l - r) / 2.0 * (2.0 * th).sin() as f32) + 0.1 * th.sin() as f32
-            })
-            .collect();
-        Self::fm_of(name, mpx, MPX_RATE, DEV, 38e3 + AUDIO)
+        let Some(rds) = rds else {
+            return Self::fm_of(name, programme, MPX_RATE, DEV, top);
+        };
+        // The programme gives up the 5 % the subcarrier takes.
+        let mpx = programme.iter().zip(&rds).map(|(p, r)| 0.95 * p + 0.05 * r).collect();
+        Self::fm_of(name, mpx, MPX_RATE, DEV, RDS_HZ + RDS_HALF_HZ)
     }
 
     /// SSB: `audio` at [`NARROW_RATE`] between `lo` and `hi` Hz, above the carrier (USB) or below it.
@@ -109,6 +120,25 @@ impl Baseband {
         let samples = keyed(text, wpm, NARROW_RATE).into_iter().map(|e| Complex32::new(e, 0.0)).collect();
         Self { name: name.into(), rate: NARROW_RATE, samples, fm_deviation_hz: None, half_width_hz: CW_HALF_WIDTH_HZ }
     }
+}
+
+/// RDS: the subcarrier, and the half-width its biphase data is held to (IEC 62106: 2.4 kHz).
+const RDS_HZ: f64 = 57e3;
+const RDS_HALF_HZ: f64 = 2.4e3;
+
+/// `n` samples at [`MPX_RATE`] of an RDS subcarrier (peak about 1) sending groups 0A with `pi` and
+/// the station name `ps` over and over, band-limited to 57 ± 2.4 kHz.
+fn rds_subcarrier(pi: u16, ps: &[u8; 8], n: usize) -> Vec<f32> {
+    // 104 bits a group at 1187.5 bit/s; one group more than the length, for the filter's tail.
+    let groups = (n as f64 / MPX_RATE * 1187.5 / 104.0).ceil() as usize + 1;
+    // Block B: group 0A, segment 0–3; block C: no alternative frequencies.
+    let g: Vec<[u16; 4]> = (0..4u16).cycle().take(groups).map(|s| [pi, s, 0xE0CD, u16::from_be_bytes([ps[2 * s as usize], ps[2 * s as usize + 1]])]).collect();
+    let chips = crate::rds::modulate(&g, MPX_RATE, 1.0);
+    let taps = bandpass_taps(TAPS, (RDS_HZ - RDS_HALF_HZ) / MPX_RATE, (RDS_HZ + RDS_HALF_HZ) / MPX_RATE);
+    // One-sided taps keep the positive half of the real signal: twice its real part is all of it.
+    let mut x: Vec<f32> = filter(&chips, &taps).iter().map(|c| 2.0 * c.re).collect();
+    x.resize(n, 0.0);
+    normalise(x)
 }
 
 /// The key-down envelope (0–1) of `text` at `wpm`, each edge a [`CW_EDGE_S`] raised cosine.

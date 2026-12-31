@@ -38,7 +38,7 @@ pub struct TransmitSdrArgs {
     #[arg(long, default_value_t = 0.0)]
     pub antenna_dbi: f64,
     /// carrier, tone:HZ, two-tone:HZ,HZ, sweep:FROM,TO, chirp:FROM,TO, noise; voice from a WAV
-    /// (am:WAV, nfm:WAV[,DEV], wfm:WAV, usb:WAV, lsb:WAV); cw:TEXT[,WPM], rtty:TEXT, psk31:TEXT,
+    /// (am:WAV, nfm:WAV[,DEV], wfm:WAV[,ps=NAME,pi=HEX], usb:WAV, lsb:WAV); cw:TEXT[,WPM], rtty:TEXT, psk31:TEXT,
     /// ft8:MESSAGE, ft4:MESSAGE, js8:CALL,TEXT, wspr:CALL,GRID,DBM, sstv:IMAGE[,MODE],
     /// aprs:SOURCE>DEST:TEXT, pocsag:RIC,TEXT (add ,id=CALL for a CW identification at the end);
     /// file:PATH (your own recording, at its own sample rate) or flow:PATH (a flowgraph saved in

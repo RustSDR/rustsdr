@@ -24,7 +24,7 @@ const GAP_MAX_S: f64 = 3600.0;
 
 /// The signals [`parse`] knows, for help texts and errors.
 pub const HELP: &str = "carrier, tone:HZ, two-tone:HZ,HZ, sweep:FROM,TO, chirp:FROM,TO, noise; \
-am:WAV, nfm:WAV[,DEV], wfm:WAV, usb:WAV, lsb:WAV; cw:TEXT[,WPM], rtty:TEXT, psk31:TEXT, \
+am:WAV, nfm:WAV[,DEV], wfm:WAV[,ps=NAME,pi=HEX], usb:WAV, lsb:WAV; cw:TEXT[,WPM], rtty:TEXT, psk31:TEXT, \
 ft8:MESSAGE, ft4:MESSAGE, js8:CALL,TEXT, wspr:CALL,GRID,DBM, sstv:IMAGE[,MODE], \
 aprs:SOURCE>DEST[,PATH]:TEXT, pocsag:RIC,TEXT; repeat:N,GAP_S,SIGNAL; add ,id=CALL to end with a CW identification";
 
@@ -55,9 +55,10 @@ pub fn parse(s: &str) -> Result<Signal, String> {
             }
         }
         "wfm" => {
-            let (l, r) = wav(args, MPX_RATE)?;
+            let (file, rds) = rds_options(args)?;
+            let (l, r) = wav(file, MPX_RATE)?;
             let (l, r) = (with_id(l, id, 800.0, MPX_RATE), r.map(|r| with_id(r, id, 800.0, MPX_RATE)));
-            Baseband::wfm(s, &l, r.as_deref())
+            Baseband::wfm(s, &l, r.as_deref(), rds)
         }
         "cw" => {
             let (text, wpm) = match args.rsplit_once(',').map(|(t, w)| (t, w.trim().parse::<f64>())) {
@@ -153,6 +154,37 @@ pub fn parse(s: &str) -> Result<Signal, String> {
         _ => return Signal::parse(s).map_err(|_| format!("unknown signal {s}: use {HELP}")),
     };
     Ok(Signal::Baseband(bb))
+}
+
+/// RDS's PI code and station name.
+type Rds = (u16, [u8; 8]);
+
+/// `FILE[,ps=NAME,pi=HEX]`: the file, and the RDS PI code and station name (8 characters, padded
+/// with spaces) when both are given.
+fn rds_options(args: &str) -> Result<(&str, Option<Rds>), String> {
+    let (mut file, mut ps, mut pi) = (args, None, None);
+    while let Some((rest, opt)) = file.rsplit_once(',') {
+        match opt.trim().split_once('=') {
+            Some(("ps", v)) => ps = Some(v),
+            Some(("pi", v)) => pi = Some(v),
+            _ => break,
+        }
+        file = rest;
+    }
+    let rds = match (ps, pi) {
+        (None, None) => None,
+        (Some(ps), Some(pi)) => {
+            let pi = u16::from_str_radix(pi.trim().trim_start_matches("0x"), 16).map_err(|_| format!("wfm: the PI code is 4 hex digits: {pi}"))?;
+            if ps.len() > 8 || !ps.bytes().all(|b| (0x20..0x7F).contains(&b)) {
+                return Err(format!("wfm: the station name is at most 8 plain characters: {ps}"));
+            }
+            let mut name = [b' '; 8];
+            name[..ps.len()].copy_from_slice(ps.as_bytes());
+            Some((pi, name))
+        }
+        _ => return Err("wfm: RDS needs both ps=NAME and pi=HEX".into()),
+    };
+    Ok((file, rds))
 }
 
 /// `N,GAP_S,SIGNAL`: a message (its own `,id=` included) N times, GAP_S of silence after each.

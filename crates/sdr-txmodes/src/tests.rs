@@ -135,6 +135,25 @@ fn wfm_stereo_keeps_left_and_right_apart() {
 }
 
 #[test]
+fn wfm_rds_names_the_station() {
+    const RATE: f64 = 1_000_000.0;
+    let mono = wav_file("rds.wav", false);
+    let signal = format!("wfm:{mono},ps=RUSTSDR,pi=9201");
+    let x = iq(&signal, RATE);
+    check_width(&signal, &x, RATE);
+    let mut narrow = Vec::new();
+    sdr_dsp::Decimator::new(4).process(&x, &mut narrow);
+    let (audio, _, ev) = receive(sdr_ch_radio::register, "radio", json!({ "mode": "Wfm", "bandwidth_hz": 200_000.0, "deemphasis_us": 50.0 }), RATE / 4.0, &narrow);
+    let rds = &ev.iter().rev().find(|e| e.0 == "rds").expect("no RDS").1;
+    assert_eq!((rds["pi"].as_str(), rds["ps"].as_str()), (Some("9201"), Some("RUSTSDR ")), "{rds}");
+    assert!(tone(&audio[..audio.len() * 3 / 4], 1000.0) > 0.05, "the programme is still there");
+    for bad in ["ps=TOOLONGNAME,pi=1234", "ps=X", "pi=1234", "ps=X,pi=XYZW"] {
+        assert!(parse(&format!("wfm:{mono},{bad}")).is_err(), "{bad}");
+    }
+    std::fs::remove_file(mono).unwrap();
+}
+
+#[test]
 fn cw_with_its_speed_decodes() {
     const RATE: f64 = 250_000.0;
     let fast = iq("cw:EEEEE TTTTT PARIS,60", 48_000.0);
