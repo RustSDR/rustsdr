@@ -3342,6 +3342,15 @@ impl App {
                     }
                     ui.end_row();
                 }
+                if let Some(mut on) = s["compression"].as_bool() {
+                    let tip = "The SDR++ Server packs its samples with zstd before sending them: less network traffic (for a slow link or Wi-Fi), a little more work for both computers.";
+                    ui.label("Network").on_hover_text(tip);
+                    if ui.checkbox(&mut on, "Compressed samples").on_hover_text(tip).changed() {
+                        s["compression"] = on.into();
+                        changed = true;
+                    }
+                    ui.end_row();
+                }
                 if let Some(d) = s["decimation"].as_u64() {
                     ui.label("Corrections").on_hover_text("Fixes for what the radio's converter gets wrong. They work on every radio and are kept per kind of radio.");
                     ui.vertical(|ui| {

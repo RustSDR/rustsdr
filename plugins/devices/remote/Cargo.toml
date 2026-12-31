@@ -10,6 +10,9 @@ license.workspace = true
 [dependencies]
 sdr-core.workspace = true
 sdr-plugin-api.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+# Pure-Rust zstd, for an SDR++ Server's compressed samples.
+ruzstd = "0.8"

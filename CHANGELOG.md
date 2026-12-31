@@ -378,6 +378,8 @@ What changed for users, newest first. The git history has the detail.
 ### Radios
 - KiwiSDR: a password for a Kiwi that wants one (typed under the address, kept with the secrets for
   that Kiwi), and a Kiwi behind a converter is tuned in real frequencies from the offset it reports.
+- SDR++ Server: zstd-compressed samples for a slow link (*Compressed samples* in the radio settings),
+  read with the pure-Rust ruzstd.
 - The demo radio now has a signal for every decoder that can be synthesised at its sample rate: added
   a NOAA Weather Radio SAME/EAS alert (a Required Weekly Test) on 162.550 MHz for the weather-and-
   emergency-alerts decoder, and the shortwave Buzzer (UVB-76) on 4625 kHz for its radio preset. (DJI

@@ -5,6 +5,8 @@
 //! (header included). Commands carry a u32 command and its data. On connect the server sends the
 //! sample rate (an f64), or "disconnect" when another client has it. Baseband packets carry a u16
 //! compression (0), a u16 sample type (0 = i8, 1 = i16, 2 = f32), an f32 scale, then I/Q pairs.
+//! With compression asked for (the device setting `compression`), the server sends that same
+//! payload as one zstd frame in a compressed baseband packet instead.
 //!
 //! The server's own source settings (which radio, its gain) stay with the server: they travel as
 //! SDR++'s UI draw lists, which this client does not speak. It sets the frequency and receives.
@@ -77,6 +79,15 @@ pub mod proto {
         Ok(())
     }
 
+    /// The baseband payload inside a compressed packet (one zstd frame).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn decompress(p: &[u8]) -> Result<Vec<u8>, String> {
+        use std::io::Read;
+        let mut out = Vec::new();
+        ruzstd::decoding::StreamingDecoder::new(p).map_err(|e| e.to_string())?.read_to_end(&mut out).map_err(|e| e.to_string())?;
+        Ok(out)
+    }
+
     /// A baseband payload of `samples` as i16 (what the client asks for), for tests and fakes.
     pub fn baseband_i16(samples: &[Complex32], scale: f32) -> Vec<u8> {
         let mut p = vec![0, 0, SAMPLE_I16, 0];
@@ -109,6 +120,8 @@ mod native {
         /// Received samples not yet read.
         pending: Vec<Complex32>,
         payload: Vec<u8>,
+        /// The server sends its samples zstd-compressed: less traffic, more work on both ends.
+        compression: bool,
     }
 
     impl SdrPp {
@@ -116,7 +129,7 @@ mod native {
             let stream = crate::connect_tcp("SDR++ Server", addr)?;
             let writer = stream.try_clone().map_err(|e| Error::Device(e.to_string()))?;
             let info = DeviceInfo { driver: "sdrpp".into(), id: format!("sdrpp://{addr}"), label: format!("SDR++ Server {addr}") };
-            let mut dev = Self { info, reader: BufReader::with_capacity(256 * 1024, stream), writer, rate: 0.0, freq: 0.0, pending: Vec::new(), payload: Vec::new() };
+            let mut dev = Self { info, reader: BufReader::with_capacity(256 * 1024, stream), writer, rate: 0.0, freq: 0.0, pending: Vec::new(), payload: Vec::new(), compression: false };
             // The server greets with its sample rate, or turns us away.
             match dev.packet()? {
                 (proto::COMMAND, Some(proto::SET_SAMPLERATE)) => dev.take_rate()?,
@@ -190,7 +203,9 @@ mod native {
                     (proto::BASEBAND, _) => proto::baseband(&self.payload, &mut self.pending).map_err(|e| Error::Device(format!("{}: {e}", self.info.label)))?,
                     (proto::COMMAND, Some(proto::SET_SAMPLERATE)) => self.take_rate()?,
                     (proto::COMMAND, Some(proto::DISCONNECT)) => return Err(Error::Device(format!("{} closed the connection", self.info.label))),
-                    (proto::BASEBAND_COMPRESSED, _) => return Err(Error::Device(format!("{} sends compressed samples, which this client cannot read", self.info.label))),
+                    (proto::BASEBAND_COMPRESSED, _) => proto::decompress(&self.payload)
+                        .and_then(|p| proto::baseband(&p, &mut self.pending))
+                        .map_err(|e| Error::Device(format!("{}: compressed samples: {e}", self.info.label)))?,
                     // Acknowledgements and the server's error codes (an unknown command) change nothing here.
                     _ => {}
                 }
@@ -199,6 +214,18 @@ mod native {
             buf[..n].copy_from_slice(&self.pending[..n]);
             self.pending.drain(..n);
             Ok(n)
+        }
+        fn settings(&self) -> serde_json::Value {
+            serde_json::json!({ "compression": self.compression })
+        }
+        fn set_settings(&mut self, settings: serde_json::Value) -> Result<()> {
+            if let Some(on) = settings.get("compression").and_then(|v| v.as_bool())
+                && on != self.compression
+            {
+                self.send(proto::SET_COMPRESSION, &[on as u8])?;
+                self.compression = on;
+            }
+            Ok(())
         }
     }
 }
@@ -268,6 +295,31 @@ mod tests {
         assert_eq!(names, [proto::SET_SAMPLE_TYPE, proto::SET_COMPRESSION, proto::SET_FREQUENCY, proto::START, proto::SET_FREQUENCY, proto::STOP]);
         assert_eq!(cmds[0].1, [proto::SAMPLE_I16]);
         assert_eq!(cmds[4].1, 7.1e6f64.to_le_bytes());
+    }
+
+    #[test]
+    fn reads_compressed_samples() {
+        let sent = [Complex32::new(0.5, -0.25), Complex32::new(-1.0, 0.125)];
+        let (addr, server) = serve(move |mut s| {
+            s.write_all(&proto::command(proto::SET_SAMPLERATE, &768e3f64.to_le_bytes())).unwrap();
+            let zstd = ruzstd::encoding::compress_to_vec(&proto::baseband_i16(&sent, 1.0)[..], ruzstd::encoding::CompressionLevel::Fastest);
+            s.write_all(&proto::packet(proto::BASEBAND_COMPRESSED, &zstd)).unwrap();
+            s.write_all(&proto::packet(proto::BASEBAND_COMPRESSED, b"not zstd")).unwrap();
+            commands(&mut s)
+        });
+        let mut dev = open(addr).unwrap();
+        assert_eq!(dev.settings()["compression"], false);
+        dev.set_settings(serde_json::json!({ "compression": true, "converter_hz": 0 })).unwrap();
+        assert_eq!(dev.settings()["compression"], true);
+        let mut buf = [Complex32::default(); 4];
+        assert_eq!(dev.read(&mut buf).unwrap(), 2);
+        for (got, want) in buf.iter().zip(sent) {
+            assert!((got - want).norm() < 1e-3, "{got} {want}");
+        }
+        assert!(dev.read(&mut buf).unwrap_err().to_string().contains("compressed samples"));
+        drop(dev);
+        let cmds = server.join().unwrap();
+        assert!(cmds.contains(&(proto::SET_COMPRESSION, vec![1])), "{cmds:?}");
     }
 
     #[test]
