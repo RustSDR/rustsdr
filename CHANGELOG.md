@@ -158,6 +158,9 @@ What changed for users, newest first. The git history has the detail.
   issued and the sending station, plus the end of message; the three copies of a burst show once.
 
 ### Decoders improved
+- LoRa: when packets are heard but their headers cannot be read, the card says the radio is most
+  likely off frequency (a dongle without a TCXO is often 20–50 ppm out, a third of MeshCore's
+  62.5 kHz channel) and offers Calibrate.
 - Amateur digital TV: DVB-S2 16APSK and 32APSK are received, in short and normal frames, with the
   rings measured from the signal itself.
 - Amateur digital TV: DVB-S2 signals with several input streams list the streams and decode the one
@@ -392,6 +395,10 @@ What changed for users, newest first. The git history has the detail.
   WAV's auxi chunk or from kHz or MHz in an HDSDR file name.
 
 ### App
+- Gain in the source menu: the radio's gain (with Automatic) is right under the source button in the
+  top bar, besides the Radio page.
+- A radio opened for the first time opens Calibrate once, so its frequency error is measured
+  against FM stations before narrow signals are missed.
 - Conversation hunter: another source tab's radio can listen to each conversation while this one
   keeps sweeping.
 - Callsign lookup: right-click a decoded FT8, JS8, WSPR, APRS, PSK, RTTY, FreeDV or skimmer line

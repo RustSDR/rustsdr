@@ -1372,6 +1372,15 @@ impl App {
                 self.rig.sample_rates = sample_rates;
                 self.rig.frequency_ranges = frequency_ranges;
                 self.rig.dev_settings = settings;
+                // A radio seen for the first time: its frequency error is unknown, so offer to measure it once.
+                if self.rig.dev_settings["ppm"].is_i64()
+                    && self.rig.device.as_ref().is_some_and(|d| !is_stream(&d.driver))
+                    && let Some(key) = crate::ui::calibrate::dongle_key(self)
+                    && !self.prefs.calibrations.contains_key(&key)
+                    && self.prefs.calibrate_offered.insert(key)
+                {
+                    self.rig.calibrate.open = true;
+                }
             }
             Event::DeviceClosed => {
                 self.rig.input = None;
@@ -2095,6 +2104,15 @@ impl App {
                 if ui.button("📡  Radio and sources…").on_hover_text("The open sources, the radio's gain, view width and correction, and sharing it on the network.").clicked() {
                     self.go_to("radio");
                     ui.close();
+                }
+                // Gain is the setting changed most: right here, not three clicks away.
+                let mut s = self.rig.dev_settings.clone();
+                if ["gains_db", "lna_db", "vga_db", "amp", "lna"].iter().any(|k| !s[*k].is_null()) {
+                    ui.separator();
+                    if self.gain_grid(ui, &mut s, "menu-gain") {
+                        self.rig.dev_settings = s.clone();
+                        self.rig.engine.send(Command::SetDeviceSettings(s));
+                    }
                 }
                 ui.separator();
                 if ui.button("📁  Open a recording…").on_hover_text("Play back an IQ file (.wav, .cu8, .cs16, .cf32…) in this tab instead of a live radio.").clicked() {
@@ -3137,17 +3155,11 @@ impl App {
         }
     }
 
-    fn receiver_section(&mut self, ui: &mut egui::Ui) {
-        if self.rig.dev_settings["atsmini"].is_object() {
-            self.atsmini_section(ui);
-        }
-        let mut s = self.rig.dev_settings.clone();
-        let mut hand_ppm = None;
+    /// The radio's gain controls (one table, separate stages, preamps), shown wherever gain is set.
+    /// Edits `s`; true when something changed.
+    fn gain_grid(&mut self, ui: &mut egui::Ui, s: &mut serde_json::Value, id: &str) -> bool {
         let mut changed = false;
-        // The two things people change: how loud the radio hears, and how wide the view is.
-        let has_gain = ["gains_db", "lna_db", "vga_db", "amp", "lna"].iter().any(|k| !s[*k].is_null());
-        if !has_gain || theme::fold(ui, "Gain", GAIN_TIP) {
-        egui::Grid::new("receiver-gain").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+        egui::Grid::new(id).num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
             if let Some(gains) = s["gains_db"].as_array().map(|g| g.iter().filter_map(|v| v.as_f64()).collect::<Vec<_>>()).filter(|g| !g.is_empty()) {
                 ui.label("Gain").on_hover_text(GAIN_TIP);
                 ui.vertical(|ui| {
@@ -3224,6 +3236,20 @@ impl App {
                 ui.end_row();
             }
         });
+        changed
+    }
+
+    fn receiver_section(&mut self, ui: &mut egui::Ui) {
+        if self.rig.dev_settings["atsmini"].is_object() {
+            self.atsmini_section(ui);
+        }
+        let mut s = self.rig.dev_settings.clone();
+        let mut hand_ppm = None;
+        let mut changed = false;
+        // The two things people change: how loud the radio hears, and how wide the view is.
+        let has_gain = ["gains_db", "lna_db", "vga_db", "amp", "lna"].iter().any(|k| !s[*k].is_null());
+        if !has_gain || theme::fold(ui, "Gain", GAIN_TIP) {
+            changed |= self.gain_grid(ui, &mut s, "receiver-gain");
         }
         if !self.rig.sample_rates.is_empty() && theme::fold(ui, "View width", VIEW_WIDTH_TIP) {
             egui::ComboBox::from_id_salt("rate").width(ui.available_width().min(260.0)).selected_text(crate::ui::nodes::rate_label(&self.rig, self.rig.rate)).show_ui(ui, |ui| {
@@ -4386,6 +4412,8 @@ pub(crate) struct Prefs {
     radios: std::collections::HashMap<String, RadioPrefs>,
     /// Frequency correction per dongle ("driver:id"), applied whenever that dongle opens.
     pub(crate) calibrations: std::collections::HashMap<String, crate::ui::calibrate::Calibration>,
+    /// Dongles already offered a calibration when first opened, so the offer comes once.
+    pub(crate) calibrate_offered: std::collections::BTreeSet<String>,
     /// Trunked systems' channel tables (channel number → downlink Hz), by system key.
     pub(crate) trunk_tables: std::collections::BTreeMap<String, std::collections::BTreeMap<u16, f64>>,
     pub(crate) ai: sdr_ai::Config,
