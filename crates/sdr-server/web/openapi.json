@@ -3,7 +3,7 @@
   "info": {
     "title": "RustSDR web receiver API",
     "version": "1",
-    "description": "The HTTP and WebSocket API of `rustsdr serve`: the same one the web page and `rustsdr remote` use. With a token, send it as `Authorization: Bearer <token>` or as `?token=<token>`. Without a token the server only lets in requests from this machine (a loopback Host and Origin). Remote users may tune and listen; opening devices or files and switching antenna power stay with the operator, and a `--read-only` server refuses every change.",
+    "description": "The HTTP and WebSocket API of `rustsdr serve`: the same one the web page and `rustsdr remote` use. With a token, send it as `Authorization: Bearer <token>` or as `?token=<token>`. Without a token the server only lets in requests from this machine (a loopback Host and Origin). Remote users may tune and listen; opening devices or files and switching antenna power stay with the operator, and a `--read-only` server refuses every change. Reverse API: started with `--reverse-api URL`, the server POSTs each change to that URL as the same JSON the WebSocket carries (`{\"FrequencyChanged\":{\"hz\":101200000.0}}`, `{\"Plugin\":{\"source\":1,\"kind\":\"ism\",\"payload\":{…}}}`): tuning, sample rate, start and stop, receivers added, moved, changed and removed, and decoder messages, without meters. `--reverse-api-events` limits it to the event names or decoder kinds listed. User-Agent `RustSDR`, a 2 s timeout, and events are dropped while the target is slow, so the radio never waits.",
     "license": { "name": "AGPL-3.0-only", "url": "https://www.gnu.org/licenses/agpl-3.0.html" }
   },
   "security": [{ "bearer": [] }, { "query": [] }],

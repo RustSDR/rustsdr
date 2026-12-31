@@ -6617,6 +6617,7 @@ dependencies = [
  "image",
  "lewton",
  "rcgen",
+ "reqwest",
  "rustls",
  "rustls-native-certs",
  "sdr-audio",

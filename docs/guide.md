@@ -1593,6 +1593,14 @@ server, only this machine gets in. The commands allowed remotely are those of th
 sample rate, start and stop, receivers and their settings, FFT size, and gain; a `--read-only`
 server refuses every change, and antenna power, devices and files stay with the operator.
 
+**Reverse API:** `--reverse-api http://127.0.0.1:9000/rustsdr` makes the server POST each change to
+that URL as JSON, the same JSON the `/ws` WebSocket carries: tuning, sample rate, start and stop,
+receivers added, moved, changed (mode, bandwidth, …) and removed, and every decoder message, but
+not meters such as levels. `--reverse-api-events FrequencyChanged,ChannelSettings,ism` sends only
+the event names or decoder kinds listed. It is off unless you give a URL and sends only there, as
+User-Agent `RustSDR` with a 2 s timeout; while the target is slow, events are dropped rather than
+holding up the radio.
+
 ## Radios on Raspberry Pis (`rustsdr-node`)
 
 Run `rustsdr-node` on a Pi (or any computer) with radios plugged in, and use them from RustSDR on

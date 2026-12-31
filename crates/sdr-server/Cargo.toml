@@ -96,6 +96,7 @@ clap = { version = "4.6.10", features = ["derive", "env"] }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
 axum = { version = "0.8.9", features = ["ws"] }
 getrandom = "0.4.4"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
 hound = "3.5.1"
 rustls = "0.23"
 rustls-native-certs = "0.8"

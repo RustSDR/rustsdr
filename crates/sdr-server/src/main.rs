@@ -13,6 +13,7 @@ mod packet_bbs;
 mod position;
 mod radioid;
 mod remote;
+mod reverse;
 mod rtltcp;
 mod satfix;
 mod sigid;

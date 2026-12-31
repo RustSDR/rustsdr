@@ -79,6 +79,14 @@ pub struct WebArgs {
     /// MQTT password, if the broker needs one.
     #[arg(long, value_name = "PASS", requires = "mqtt")]
     pub mqtt_pass: Option<String>,
+    /// Reverse API: POST each change (tuning, receivers, decoder messages; no meters) as JSON to this
+    /// URL, the same JSON the WebSocket carries. Nothing is sent without it.
+    #[arg(long, value_name = "URL", value_parser = crate::reverse::url)]
+    pub reverse_api: Option<String>,
+    /// Send only these to the reverse API: event names (FrequencyChanged, ChannelSettings, …) or
+    /// decoder kinds (ism, aprs, …), comma-separated.
+    #[arg(long, value_name = "LIST", value_delimiter = ',', requires = "reverse_api")]
+    pub reverse_api_events: Vec<String>,
 }
 
 /// A slippy-map tile URL template: http(s), with {z}, {x} and {y}, and nothing that could break out of a URL.
@@ -190,7 +198,17 @@ pub async fn serve(src: SourceArgs, radio: RadioArgs, interop: InteropArgs, args
     let rigctl = interop.start_rigctl(&opened, cmd_tx.clone())?;
     let rig = rigctl.as_ref().map(|(rig, _)| rig.clone());
     let feed = interop.start_feed()?;
+    let reverse = match &args.reverse_api {
+        Some(url) => {
+            eprintln!("Reverse API: changes are POSTed to {url}");
+            Some(crate::reverse::Reverse::start(url.clone(), args.reverse_api_events.clone())?)
+        }
+        None => None,
+    };
     let tick = move |e: &Event| {
+        if let Some(r) = &reverse {
+            r.send(e);
+        }
         if let Some(rig) = &rig {
             rig.lock().unwrap().update(e);
         }

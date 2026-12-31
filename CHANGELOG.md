@@ -416,6 +416,8 @@ What changed for users, newest first. The git history has the detail.
   WAV's auxi chunk or from kHz or MHz in an HDSDR file name.
 
 ### App
+- Reverse API for `rustsdr serve`: `--reverse-api URL` POSTs each tuning, receiver and decoder
+  change to your URL as JSON (`--reverse-api-events` to choose which); off unless you set it.
 - Audio over the network in stereo (left and right interleaved, as gqrx and SDR++ send it), and over
   TCP: a port that streams the same 16-bit audio to every program that connects (Settings › Network).
 - MeshCore hashtag channels: type `#name` in Decryption keys with no key, and its messages are read.
