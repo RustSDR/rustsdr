@@ -115,7 +115,9 @@ Tips:
 - The node warns in its log when someone connects from a public internet address.
 - **WebSocket:** `--ws 7374` also serves the node protocol over a WebSocket on that port, for a
   reverse proxy that adds HTTPS in front of the node (Caddy, nginx), or a client that can only use
-  HTTP. The same pairing code applies. RustSDR itself still connects over TCP.
+  HTTP. The same pairing code applies. To connect RustSDR through it, type `ws://roof-pi.local:7374`
+  (the port given to `--ws`; 7374 if left out) under *More ways to connect*. The browser build cannot
+  yet.
 - The node takes at most 32 connections at once. A client must send its pairing proof within 10 s,
   in a frame of at most 4 KiB, or it is dropped. A client that stops reading is dropped too.
 

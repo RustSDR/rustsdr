@@ -1,7 +1,8 @@
 //! Radios on other machines: a Raspberry Pi (or any computer) running `rustsdr-node` shares its
 //! RTL-SDR/HackRF over the network, and this plugin makes it look like a local device. Nodes on the
 //! local network are found over mDNS; others (Tailscale, another subnet) by address.
-//! Device id: `node://host:port/<device id on the node>`.
+//! Device id: `node://host:port/<device id on the node>`; `node://ws://host:port/…` reaches the
+//! node through its WebSocket port (`rustsdr-node --ws PORT`, 7374 if not given) instead.
 //!
 //! Pairing: each node has a code it prints on first start. The app hands codes to [`set_key`]; the
 //! code never crosses the network (see [`proto::mac`]). Opening a node without a known code fails
@@ -114,26 +115,34 @@ pub fn health(device_id: &str) -> Option<Health> {
     HEALTH.lock().unwrap().get(device_id).cloned()
 }
 
-/// `node://host:port/dev` → (`host:port`, `dev`). The port defaults to 7373.
+/// The WebSocket port a `ws://` address without one goes to.
+const DEFAULT_WS_PORT: u16 = 7374;
+
+/// `node://host:port/dev` → (`host:port`, `dev`). The port defaults to 7373; `ws://host` keeps its
+/// prefix and defaults to 7374.
 pub fn parse_id(id: &str) -> (String, String) {
     let rest = id.strip_prefix("node://").unwrap_or(id);
+    let (ws, rest) = rest.strip_prefix(WS).map_or(("", rest), |r| (WS, r));
     // An IPv6 host is bracketed, so the first '/' after it ends the address.
     let end = rest.find(']').unwrap_or(0);
     match rest[end..].find('/') {
-        Some(i) => (address(&rest[..end + i]), rest[end + i + 1..].to_string()),
-        None => (address(rest), String::new()),
+        Some(i) => (address(&format!("{ws}{}", &rest[..end + i])), rest[end + i + 1..].to_string()),
+        None => (address(&format!("{ws}{rest}")), String::new()),
     }
 }
 
+const WS: &str = "ws://";
+
 fn address(a: &str) -> String {
     let a = a.trim().trim_end_matches('/');
+    let (ws, a) = a.strip_prefix(WS).map_or(("", a), |r| (WS, r));
     let has_port = a
         .rsplit_once(':')
         .is_some_and(|(h, p)| p.parse::<u16>().is_ok() && (!h.contains(':') || h.ends_with(']')));
     if has_port {
-        a.to_string()
+        format!("{ws}{a}")
     } else {
-        format!("{a}:{}", proto::DEFAULT_PORT)
+        format!("{ws}{a}:{}", if ws.is_empty() { proto::DEFAULT_PORT } else { DEFAULT_WS_PORT })
     }
 }
 
@@ -243,8 +252,17 @@ mod native {
         move |e| Error::Device(format!("rustsdr-node {addr}: {e}"))
     }
 
-    fn connect_stream(addr: &str, timeout: Duration) -> Result<TcpStream> {
-        let s = addr
+    /// A connection to a node: the socket (for timeouts) and the protocol's byte stream both ways,
+    /// plain TCP or, for a `ws://` address, inside WebSocket messages.
+    struct Link {
+        s: TcpStream,
+        r: Box<dyn io::Read + Send>,
+        w: Box<dyn io::Write + Send>,
+    }
+
+    fn connect_stream(addr: &str, timeout: Duration) -> Result<Link> {
+        let (ws, host) = addr.strip_prefix(WS).map_or((false, addr), |h| (true, h));
+        let mut s = host
             .to_socket_addrs()
             .map_err(io_err(addr))?
             .find_map(|a| TcpStream::connect_timeout(&a, timeout).ok())
@@ -252,7 +270,14 @@ mod native {
         s.set_nodelay(true).map_err(io_err(addr))?;
         s.set_read_timeout(Some(timeout.max(Duration::from_secs(5))))
             .map_err(io_err(addr))?;
-        Ok(s)
+        if ws {
+            crate::ws::connect(&mut s, host).map_err(io_err(addr))?;
+        }
+        let clone = || s.try_clone().map_err(io_err(addr));
+        if !ws {
+            return Ok(Link { r: Box::new(clone()?), w: Box::new(clone()?), s });
+        }
+        Ok(Link { r: Box::new(crate::ws::Reader::new(clone()?)), w: Box::new(crate::ws::Writer::new(clone()?, true)), s })
     }
 
     fn hello(s: &mut impl io::Read, addr: &str) -> Result<Hello> {
@@ -267,9 +292,9 @@ mod native {
     }
 
     /// Connects, proves the pairing code and asks for `dev` (a radio id, or [`proto::FEED`]).
-    fn handshake(addr: &str, dev: &str) -> Result<(TcpStream, Hello, Reply)> {
+    fn handshake(addr: &str, dev: &str) -> Result<(Link, Hello, Reply)> {
         let mut s = connect_stream(addr, Duration::from_secs(3))?;
-        let h = hello(&mut s, addr)?;
+        let h = hello(&mut s.r, addr)?;
         let who = format!("{}\t{}", h.node_id, h.name);
         let code = {
             let keys = KEYS.lock().unwrap();
@@ -277,7 +302,7 @@ mod native {
         }
         .ok_or_else(|| Error::Device(format!("{PAIRING}{who}")))?;
         proto::write_json(
-            &mut s,
+            &mut s.w,
             proto::AUTH,
             &Auth {
                 mac: proto::mac(&code, &h.nonce),
@@ -285,7 +310,7 @@ mod native {
             },
         )
         .map_err(io_err(addr))?;
-        let (_, p) = proto::read_frame(&mut s).map_err(io_err(addr))?;
+        let (_, p) = proto::read_frame(&mut s.r).map_err(io_err(addr))?;
         let r: Reply = proto::parse(&p).map_err(io_err(addr))?;
         if r.error.as_deref() == Some("wrong pairing code") {
             return Err(Error::Device(format!("{WRONG_CODE}{who}")));
@@ -320,9 +345,9 @@ mod native {
             return Ok(());
         }
         // The node sends a status frame every few seconds, so silence means the link is gone.
-        s.set_read_timeout(Some(Duration::from_secs(60)))
+        s.s.set_read_timeout(Some(Duration::from_secs(60)))
             .map_err(io_err(addr))?;
-        let mut r = BufReader::new(s);
+        let mut r = BufReader::new(s.r);
         loop {
             let (kind, p) = proto::read_frame(&mut r).map_err(io_err(addr))?;
             if kind == proto::EVENT
@@ -348,7 +373,7 @@ mod native {
             .map(|addr| {
                 std::thread::spawn(move || {
                     let mut s = connect_stream(&addr, Duration::from_millis(700)).ok()?;
-                    let h = hello(&mut s, &addr).ok()?;
+                    let h = hello(&mut s.r, &addr).ok()?;
                     if !h.feeds.is_empty() {
                         follow(addr.clone());
                     }
@@ -384,7 +409,7 @@ mod native {
     }
 
     struct Conn {
-        writer: TcpStream,
+        writer: Box<dyn io::Write + Send>,
         frames: Receiver<Incoming>,
     }
 
@@ -433,12 +458,12 @@ mod native {
                     r.error.unwrap_or_else(|| "refused".into())
                 )));
             };
-            let writer = s.try_clone().map_err(io_err(addr))?;
+            let (writer, reader) = (s.w, s.r);
             // Bounded: if the app falls behind, TCP pushes back and the node drops (and counts) blocks.
             let (tx, frames) = mpsc::sync_channel(64);
             let key = format!("node://{addr}/{}", state.info.id);
             std::thread::spawn(move || {
-                let mut r = BufReader::with_capacity(1 << 20, s);
+                let mut r = BufReader::with_capacity(1 << 20, reader);
                 // Every frame passes here in order, so this is where gaps in `seq` are counted.
                 let mut next_seq = None;
                 let why = loop {
@@ -684,6 +709,14 @@ mod tests {
         assert_eq!(
             parse_id("100.64.0.7:7373/demo"),
             ("100.64.0.7:7373".into(), "demo".into())
+        );
+        assert_eq!(
+            parse_id("node://ws://pi.local/demo"),
+            ("ws://pi.local:7374".into(), "demo".into())
+        );
+        assert_eq!(
+            parse_id("node://ws://[fd7a::1]:8080"),
+            ("ws://[fd7a::1]:8080".into(), String::new())
         );
     }
 

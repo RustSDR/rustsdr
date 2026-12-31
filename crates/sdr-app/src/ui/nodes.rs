@@ -154,7 +154,7 @@ impl App {
     pub(crate) fn node_row(&mut self, ui: &mut egui::Ui, label: &str) {
         ui.horizontal(|ui| {
             ui.label(RichText::new(label).color(theme::TEXT_DIM));
-            let edit = ui.add(egui::TextEdit::singleline(&mut self.node_addr).desired_width(ui.available_width() - 80.0).hint_text("pi.local or 100.x.y.z")).on_hover_text("Address of a computer running rustsdr-node, e.g. roof-pi.local, 192.168.1.20 or a Tailscale name. Pis on this network appear under Your radios by themselves. Press Enter to connect.");
+            let edit = ui.add(egui::TextEdit::singleline(&mut self.node_addr).desired_width(ui.available_width() - 80.0).hint_text("pi.local or 100.x.y.z")).on_hover_text("Address of a computer running rustsdr-node, e.g. roof-pi.local, 192.168.1.20 or a Tailscale name; ws://roof-pi.local:7374 goes through its WebSocket port (rustsdr-node --ws 7374) where only HTTP gets through. Pis on this network appear under Your radios by themselves. Press Enter to connect.");
             if ui.add_enabled(!self.node_addr.trim().is_empty(), egui::Button::new("Connect")).on_hover_text("Connect to that rustsdr-node and use its first free radio in this tab").on_disabled_hover_text("Type the Pi's address on the left first").clicked() || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                 let addr = self.node_addr.trim().to_string();
                 sdr_dev_node::remember(&addr);

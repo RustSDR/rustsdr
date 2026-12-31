@@ -1407,6 +1407,29 @@ mod tests {
         assert_eq!(&head, b"HTTP/1.1 400");
     }
 
+    /// The app's own client through the WebSocket bridge: listed, paired, tuned and streaming.
+    #[test]
+    fn app_opens_a_node_over_its_websocket_port() {
+        let addr = serve(node("n6", "Attic Pi", "JJJJ-KKKK", &[]));
+        let ws = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ws_addr = ws.local_addr().unwrap();
+        std::thread::spawn(move || ws_bridge(ws, addr));
+        sdr_dev_node::set_key("n6", "jjjjkkkk");
+        sdr_dev_node::remember(&format!("ws://{ws_addr}"));
+        let id = format!("node://ws://{ws_addr}/demo");
+        assert!(sdr_dev_node::NodePlugin.enumerate().iter().any(|d| d.id == id && d.label.starts_with("Attic Pi · ")));
+        let mut dev = sdr_dev_node::NodePlugin.open(&DeviceInfo { driver: "node".into(), id: id.clone(), label: String::new() }).expect("opens over WebSocket");
+        assert_eq!(dev.info().id, id);
+        dev.set_frequency(101.0e6).unwrap();
+        assert_eq!(dev.frequency(), 101.0e6);
+        let mut buf = vec![Complex32::default(); 10_000];
+        let (mut got, t) = (0, Instant::now());
+        while got < buf.len() && t.elapsed() < Duration::from_secs(10) {
+            got += dev.read(&mut buf[got..]).unwrap();
+        }
+        assert_eq!(got, buf.len());
+    }
+
     /// Decoders on the node, and a paired app that finds the node following what they decode.
     #[test]
     fn app_follows_decoders_on_the_node() {

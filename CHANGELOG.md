@@ -392,6 +392,8 @@ What changed for users, newest first. The git history has the detail.
   Jeep tyres already read on the Citroën sensor's alternate pressure (ported from rtl_433, GPL-2.0-or-later).
 
 ### Radios
+- Raspberry Pi nodes over their WebSocket port: type `ws://pi.local:7374` (the port given to
+  `rustsdr-node --ws`) to reach a node where only HTTP gets through. Desktop only.
 - KiwiSDR: a password for a Kiwi that wants one (typed under the address, kept with the secrets for
   that Kiwi), and a Kiwi behind a converter is tuned in real frequencies from the offset it reports.
 - SDR++ Server: zstd-compressed samples for a slow link (*Compressed samples* in the radio settings),
