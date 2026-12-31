@@ -330,7 +330,7 @@ impl App {
             for line in [
                 "Channel name: exactly as in the app; capitals matter. A Meshtastic default channel is named after its preset (LongFast, MediumFast, …).",
                 "Meshtastic key: the PSK from the app's channel settings, in base64. AQ== is the published default; a full key is 16 or 32 bytes.",
-                "MeshCore key: 16 bytes, in base64 or hex (32 hex digits).",
+                "MeshCore key: 16 bytes, in base64 or hex (32 hex digits). A hashtag channel needs no key: type its name with the # (e.g. #test) and leave the key empty.",
                 "Hex keys are accepted for both and saved as base64.",
                 "Meshtastic Europe: 869.525 MHz, LongFast (SF11, 250 kHz). Some areas run MediumFast on the same frequency: add the MediumFast channel and pick that preset on the decoder card.",
                 "Meshtastic 433 MHz: 433.875 MHz. Meshtastic US: 906.875 MHz.",
@@ -416,7 +416,11 @@ impl App {
         });
         let net = t["mesh:net"].clone();
         let channel = t.entry("mesh:channel".into()).or_default().trim().to_string();
-        let key = mesh_b64(t.entry("mesh:key".into()).or_default());
+        let mut key = mesh_b64(t.entry("mesh:key".into()).or_default());
+        // A MeshCore hashtag channel's key is derived from its name.
+        if net == "meshcore" && channel.starts_with('#') && key.is_empty() {
+            key = sdr_ch_lora::meshcore::hashtag_key(&channel);
+        }
         let ok = if channel.is_empty() || key.is_empty() {
             Err(String::new())
         } else if net == "meshtastic" {
@@ -426,7 +430,7 @@ impl App {
         };
         ui.horizontal(|ui| {
             theme::named(ui.add(egui::TextEdit::singleline(t.get_mut("mesh:channel").unwrap()).hint_text("channel name").desired_width(140.0)), "Mesh channel name");
-            theme::named(ui.add(egui::TextEdit::singleline(t.get_mut("mesh:key").unwrap()).password(true).hint_text("key, base64 or hex").desired_width(240.0)), "Mesh channel key");
+            theme::named(ui.add(egui::TextEdit::singleline(t.get_mut("mesh:key").unwrap()).password(true).hint_text("key, base64 or hex (none for a #channel)").desired_width(240.0)), "Mesh channel key");
             if theme::named(ui.add_enabled(ok.is_ok(), egui::Button::new("Save")), "Save mesh channel key").clicked() {
                 self.ai_keys.insert(format!("{net}:{channel}"), key.clone());
                 t.remove("mesh:channel");

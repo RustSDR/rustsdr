@@ -49,6 +49,12 @@ const TYPES: [&str; 16] = [
 ];
 const ROUTES: [&str; 4] = ["transport_flood", "flood", "direct", "transport_direct"];
 
+/// A hashtag channel's key, in base64: anyone who knows the name (with its `#`) can join, so the
+/// key is the first 16 bytes of SHA-256 of the name as typed (meshcore_py `set_channel`, MIT).
+pub fn hashtag_key(name: &str) -> String {
+    base64::engine::general_purpose::STANDARD.encode(&Sha256::digest(name.as_bytes())[..16])
+}
+
 /// Channel hash: first byte of SHA-256 of the key.
 pub fn channel_hash(key: &[u8]) -> u8 {
     Sha256::digest(key)[0]
@@ -207,6 +213,14 @@ mod tests {
     const PUBLIC_KEY: [u8; 16] = [
         0x8b, 0x33, 0x87, 0xe9, 0xc5, 0xcd, 0xea, 0x6a, 0xc9, 0xe5, 0xed, 0xba, 0xa1, 0x15, 0xcd, 0x72,
     ];
+
+    /// The `#` is part of what is hashed, and the key reads back as a channel key.
+    #[test]
+    fn hashtag_channel_key() {
+        assert_eq!(hashtag_key("#test"), "nNj88ipHMztZHZaiuEi3Pw==");
+        assert_ne!(hashtag_key("#test"), hashtag_key("test"));
+        assert!(Key::parse("#test", &hashtag_key("#test")).is_ok());
+    }
 
     fn public() -> Vec<Key> {
         vec![Key::parse("Public", "izOH6cXN6mrJ5e26oRXNcg==").unwrap()]

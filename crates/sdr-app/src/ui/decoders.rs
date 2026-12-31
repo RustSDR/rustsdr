@@ -2513,10 +2513,9 @@ impl App {
                 st.log.push_front((now, format!("{from:<10} {text}"), p));
             }
             "mesh" => {
-                let from = p["from"]
-                    .as_str()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| p["from"].to_string());
+                // A MeshCore message names no sender until it is read: it is listed, not counted as a station.
+                let sender = p["from"].as_str().map(str::to_string).or_else(|| p["from"].as_u64().map(|n| n.to_string()));
+                let from = sender.clone().unwrap_or_else(|| "?".into());
                 let name = p["name"]
                     .as_str()
                     .filter(|n| !n.is_empty())
@@ -2525,15 +2524,14 @@ impl App {
                 let what = p["text"]
                     .as_str()
                     .map(|t| format!("“{t}”"))
-                    .unwrap_or_else(|| p["kind"].as_str().unwrap_or("?").to_string());
-                let line = format!(
-                    "{} {from}{name} > {}: {what}",
-                    p["network"].as_str().unwrap_or(""),
-                    p["to"]
-                        .as_str()
-                        .map(str::to_string)
-                        .unwrap_or_else(|| p["to"].to_string())
-                );
+                    .unwrap_or_else(|| mesh_unreadable(&p).unwrap_or_else(|| p["kind"].as_str().unwrap_or("?").to_string()));
+                let to = p["to"].as_str().map_or_else(|| p.get("channel").and_then(|c| c.as_str()).unwrap_or("?").to_string(), str::to_string);
+                let line = format!("{} {from}{name} > {to}: {what}", p["network"].as_str().unwrap_or(""));
+                let Some(from) = sender else {
+                    st.log.push_front((now, line, p));
+                    st.log.truncate(LOG_MAX);
+                    return;
+                };
                 let s = st.stations.entry(from.clone()).or_insert_with(|| Station::new(format!("{from}{name}"), "mesh", now));
                 s.count += 1;
                 s.seen = now;
@@ -4756,8 +4754,32 @@ fn same_notice(p: &Value) -> Option<String> {
     (p["type"] == "alert").then(|| p["summary"].as_str()).flatten().map(|s| format!("EAS alert: {s}"))
 }
 
+/// Why a mesh message cannot be read, in words: direct messages are end-to-end encrypted between
+/// two nodes, and a channel message needs that channel's key.
+fn mesh_unreadable(p: &serde_json::Value) -> Option<String> {
+    let direct = "direct message: end-to-end encrypted, only the two nodes can read it";
+    match (p["network"].as_str()?, p["kind"].as_str()?) {
+        ("meshcore", "txt_msg") => Some(direct.into()),
+        ("meshtastic", "encrypted") if p["to"] != "broadcast" => Some(direct.into()),
+        (_, "encrypted") => Some(format!("channel message on channel hash {}: none of your saved keys fits it", p["channel_hash"])),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// Direct messages and channels without a key say why they cannot be read; read ones say nothing.
+    #[test]
+    fn mesh_unreadable_says_why() {
+        use serde_json::json;
+        let why = |p| super::mesh_unreadable(&p).unwrap_or_default();
+        assert!(why(json!({"network": "meshcore", "kind": "txt_msg"})).starts_with("direct message"));
+        assert!(why(json!({"network": "meshtastic", "kind": "encrypted", "to": "Node #2"})).starts_with("direct message"));
+        assert!(why(json!({"network": "meshcore", "kind": "encrypted", "channel_hash": 216})).contains("216"));
+        assert!(why(json!({"network": "meshtastic", "kind": "encrypted", "to": "broadcast", "channel_hash": 8})).contains("channel hash 8"));
+        assert_eq!(why(json!({"network": "meshcore", "kind": "advert"})), "");
+    }
+
     /// Three channels starting on different lines: the composite covers the lines all three have,
     /// each pixel from its own line.
     /// A decoded SAME/EAS alert becomes a notice; the end-of-message does not.

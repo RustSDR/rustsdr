@@ -607,7 +607,10 @@ mod tests {
             .enumerate()
             .map(|(n, b)| sdr_core::iq::decode_cu8(*b) * Complex32::from_polar(1.0, (step * n as f64 % std::f64::consts::TAU) as f32))
             .collect();
-        let set = json!({ "preset": preset, "meshcore_keys": [["Public", "izOH6cXN6mrJ5e26oRXNcg=="]], "meshtastic_keys": [["LongFast", "AQ=="]], "rf_hz": var("RUSTSDR_LORA_RF").map(|v| v.parse::<f64>().unwrap()) });
+        // More MeshCore channels as RUSTSDR_LORA_MC_KEYS="name=base64;name=base64".
+        let mut mc = vec![json!(["Public", "izOH6cXN6mrJ5e26oRXNcg=="])];
+        mc.extend(var("RUSTSDR_LORA_MC_KEYS").iter().flat_map(|v| v.split(';')).filter_map(|p| p.split_once('=')).map(|(n, k)| json!([n, k])));
+        let set = json!({ "preset": preset, "meshcore_keys": mc, "meshtastic_keys": [["LongFast", "AQ=="]], "rf_hz": var("RUSTSDR_LORA_RF").map(|v| v.parse::<f64>().unwrap()) });
         for e in run(set, rate, &iq) {
             println!("{} {}", e.kind, e.payload);
         }

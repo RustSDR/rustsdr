@@ -4378,7 +4378,7 @@ fn meshtastic_reads_with_the_public_channel_key() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness(Some("demo"));
     h.state_mut().run_decoder(Some("lora"));
-    let heard = (0..4).any(|_| wait_until(&mut h, |h| h.query_all_by_label_contains(": encrypted").next().is_some()));
+    let heard = (0..4).any(|_| wait_until(&mut h, |h| h.query_all_by_label_contains("none of your saved keys fits it").next().is_some()));
     assert!(heard, "no encrypted Meshtastic packet heard");
     assert!(h.query_by_label_contains("No mesh channel keys yet").is_some(), "no hint about keys");
     assert!(h.query_by_label_contains("LoRa packets on this preset").is_some(), "no count of packets heard");

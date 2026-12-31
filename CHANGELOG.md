@@ -396,6 +396,9 @@ What changed for users, newest first. The git history has the detail.
   WAV's auxi chunk or from kHz or MHz in an HDSDR file name.
 
 ### App
+- MeshCore hashtag channels: type `#name` in Decryption keys with no key, and its messages are read.
+  Messages that cannot be read say why: a direct message only its two nodes can read, or a channel
+  (by its hash) none of your keys fits.
 - Gain first in Tune: the radio's gain (with Automatic) is the top section of the Tune tab,
   besides the Radio page.
 - A radio opened for the first time opens Calibrate once, so its frequency error is measured

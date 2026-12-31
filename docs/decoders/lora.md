@@ -42,7 +42,7 @@ RustSDR decrypts only with keys you type in; it has none built in, not even the 
 {"meshtastic_keys": [["LongFast", "AQ=="]], "meshcore_keys": [["Public", "izOH6cXN6mrJ5e26oRXNcg=="]]}
 ```
 
-Each entry is a channel name and its key in base64, as the Meshtastic and MeshCore apps show it. In 🔑 Decryption keys a key may also be typed in hex (16 or 32 bytes); it is saved as base64. That window also has one-click buttons for the public LongFast, MediumFast and MeshCore channels, and a short guide to key formats and frequencies. `AQ==` is Meshtastic's published default key; name the channel after the preset it runs on (LongFast, MediumFast, …). The MeshCore value above is the published key of its *Public* channel. Without a key, messages show as encrypted.
+Each entry is a channel name and its key in base64, as the Meshtastic and MeshCore apps show it. In 🔑 Decryption keys a key may also be typed in hex (16 or 32 bytes); it is saved as base64. That window also has one-click buttons for the public LongFast, MediumFast and MeshCore channels, and a short guide to key formats and frequencies. `AQ==` is Meshtastic's published default key; name the channel after the preset it runs on (LongFast, MediumFast, …). The MeshCore value above is the published key of its *Public* channel. A MeshCore hashtag channel (a name starting with `#`) needs no key: type its name with the `#` and leave the key empty, and the key is made from the name as the MeshCore apps do. Without a key, a channel message shows its channel hash and that none of your keys fits it. Direct messages between two nodes (MeshCore, and Meshtastic's public-key messages) are end-to-end encrypted: no channel key reads them, and the list says so.
 
 ## Scan
 
