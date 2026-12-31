@@ -95,6 +95,11 @@ sends today.
     10): `ook:pt2262,CODE[,N]`, `ook:ev1527,ID,BUTTON[,N]` and `ook:intertechno,HOUSE,UNIT,on|off[,N]`
     (the code-wheel kind, which the ISM channel shows as *arc*). Fixed codes only; the SRD
     segment's power cap and duty cycle apply.
+  - Spectrum painting, `paint:IMAGE[,SECONDS[,WIDTH]]`: each line of the picture is a set of tones,
+    one per column, each as strong as its pixel on a 40 dB scale (black is off), repeated for its
+    share of the time; the bottom line first, so the picture stands upright on a waterfall whose
+    newest line is on top. Default 10 s and 200 kHz wide; at most 30 s and 500 kHz, since the
+    whole picture is built before it is sent.
   - `,id=CALL` at the end of any of them adds a CW identification after the signal (an 800 Hz tone
     on voice, inside the passband on the digital modes; `DE CALL` on CW).
   - FT8, FT4, JS8 and WSPR start with the protocol's offset into the slot: send them on a slot

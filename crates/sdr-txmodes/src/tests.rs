@@ -355,3 +355,35 @@ fn fixed_code_frames_decode_as_the_ism_channel_reads_them() {
         assert!(parse(bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn a_painted_picture_shows_on_the_waterfall() {
+    const RATE: f64 = 400_000.0;
+    // Top half: left white, right black; bottom half the other way round.
+    let png = temp("paint.png");
+    image::GrayImage::from_fn(32, 16, |x, y| image::Luma([if (x < 16) == (y < 8) { 255 } else { 0 }])).save(&png).unwrap();
+    let signal = format!("paint:{},2,100000", png.display());
+    let x = iq(&signal, RATE);
+    check_width(&signal, &x, RATE);
+    assert!((x.len() as f64 / RATE - 2.0).abs() < 0.01);
+    // One waterfall line: power left and right of the centre, over ±5–45 kHz.
+    let n = 4096;
+    let fft = FftPlanner::new().plan_fft_forward(n);
+    let sides = |at: f64| {
+        let start = (at * RATE) as usize;
+        let mut b = x[start..start + n].to_vec();
+        fft.process(&mut b);
+        let hz = |k: usize| if k < n / 2 { k as f64 } else { k as f64 - n as f64 } * RATE / n as f64;
+        let band = |lo: f64, hi: f64| (0..n).filter(|&k| (lo..hi).contains(&hz(k))).map(|k| b[k].norm_sqr() as f64).sum::<f64>();
+        (band(-45e3, -5e3), band(5e3, 45e3))
+    };
+    // The bottom line goes first: left dark, right bright; then the top: left bright, right dark.
+    let (l, r) = sides(0.3);
+    assert!(r > 1000.0 * l, "first half: left {l:.3e}, right {r:.3e}");
+    let (l, r) = sides(1.6);
+    assert!(l > 1000.0 * r, "second half: left {l:.3e}, right {r:.3e}");
+    for bad in [format!("paint:{},0.5", png.display()), format!("paint:{},5,9000000", png.display()), "paint:/nonexistent.png".into()] {
+        assert!(parse(&bad).is_err(), "{bad}");
+    }
+    std::fs::remove_file(png).unwrap();
+}

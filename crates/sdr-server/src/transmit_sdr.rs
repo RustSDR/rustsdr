@@ -42,7 +42,8 @@ pub struct TransmitSdrArgs {
     /// ft8:MESSAGE, ft4:MESSAGE, js8:CALL,TEXT, wspr:CALL,GRID,DBM, sstv:IMAGE[,MODE],
     /// aprs:SOURCE>DEST:TEXT, pocsag:RIC,TEXT (add ,id=CALL for a CW identification at the end);
     /// ook:pt2262,CODE[,N], ook:ev1527,ID,BUTTON[,N], ook:intertechno,HOUSE,UNIT,on|off[,N] (your
-    /// own devices' fixed codes); repeat:N,GAP_S,SIGNAL (N 0: until Ctrl-C or the timeout);
+    /// own devices' fixed codes); paint:IMAGE[,SECONDS[,WIDTH]] (a picture on the waterfall);
+    /// repeat:N,GAP_S,SIGNAL (N 0: until Ctrl-C or the timeout);
     /// file:PATH (your own recording, at its own sample rate) or flow:PATH (a flowgraph saved in
     /// the app, ending in Radio sink). Offsets in Hz from the centre.
     #[arg(long)]

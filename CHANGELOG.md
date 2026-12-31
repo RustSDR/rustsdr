@@ -32,6 +32,7 @@ What changed for users, newest first. The git history has the detail.
   `rustsdr/tracker`. A small page at `GET /api/track` draws the path and the battery over time.
 
 ### Transmit
+- Spectrum painting: `paint:IMAGE[,SECONDS[,WIDTH]]` paints a picture on the waterfall.
 - Fixed-code remote frames for your own sockets and switches: `ook:pt2262,CODE`, `ook:ev1527,ID,BUTTON`
   and `ook:intertechno,HOUSE,UNIT,on|off`, repeated as a remote sends them and read back by the ISM
   channel.

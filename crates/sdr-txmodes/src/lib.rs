@@ -1,7 +1,7 @@
 //! Transmit signals from text, for the HackRF's transmit gate: voice from WAV files (AM, NFM, WFM,
 //! SSB) and the amateur digital modes built with the encoders already in the tree (CW, RTTY,
 //! PSK31, FT8/FT4, JS8, WSPR, SSTV, APRS, POCSAG), and fixed-code remote frames for your own
-//! devices (PT2262, EV1527, Intertechno). [`parse`] gives an `sdr_dsp::siggen::Signal`
+//! devices (PT2262, EV1527, Intertechno), and a picture painted on the waterfall. [`parse`] gives an `sdr_dsp::siggen::Signal`
 //! for its `Generator`, and knows the test signals too.
 
 use sdr_dsp::modulate::{self as m, Baseband, MPX_RATE, NARROW_RATE};
@@ -19,6 +19,12 @@ const SSB_HI: f64 = 2700.0;
 const SPEECH_HZ: f64 = 3000.0;
 /// Speed of CW, and of the CW identification.
 const WPM: f64 = 20.0;
+/// Spectrum painting: how wide and how long unless told, and the most of each (a picture is built
+/// whole, so these bound its memory).
+const PAINT_WIDTH_HZ: f64 = 200e3;
+const PAINT_S: f64 = 10.0;
+const PAINT_MAX_HZ: f64 = 500e3;
+const PAINT_MAX_S: f64 = 30.0;
 /// A fixed-code remote's clock (one short pulse, µs), and how many frames one press sends.
 const OOK_T_US: u32 = 350;
 const OOK_REPEATS: usize = 10;
@@ -31,7 +37,7 @@ pub const HELP: &str = "carrier, tone:HZ, two-tone:HZ,HZ, sweep:FROM,TO, chirp:F
 am:WAV, nfm:WAV[,DEV], wfm:WAV[,ps=NAME,pi=HEX], usb:WAV, lsb:WAV; cw:TEXT[,WPM], rtty:TEXT, psk31:TEXT, \
 ft8:MESSAGE, ft4:MESSAGE, js8:CALL,TEXT, wspr:CALL,GRID,DBM, sstv:IMAGE[,MODE], \
 aprs:SOURCE>DEST[,PATH]:TEXT, pocsag:RIC,TEXT; ook:pt2262,CODE[,N], ook:ev1527,ID,BUTTON[,N], \
-ook:intertechno,HOUSE,UNIT,on|off[,N]; repeat:N,GAP_S,SIGNAL; add ,id=CALL to end with a CW identification";
+ook:intertechno,HOUSE,UNIT,on|off[,N]; paint:IMAGE[,SECONDS[,WIDTH]]; repeat:N,GAP_S,SIGNAL; add ,id=CALL to end with a CW identification";
 
 /// A signal from its text form ([`HELP`]). Files are read and the whole signal is built here.
 pub fn parse(s: &str) -> Result<Signal, String> {
@@ -156,6 +162,10 @@ pub fn parse(s: &str) -> Result<Signal, String> {
             let nrz = (0..(bits.len() as f64 * per) as usize).map(|i| if bits[(i as f64 / per) as usize] { -1.0 } else { 1.0 }).collect();
             Baseband::fm(s, &with_id(nrz, id, 800.0, NARROW_RATE), NARROW_RATE, 4500.0, 1800.0, 0.0)
         }
+        "paint" => {
+            need(id.is_none(), "a CW identification would not fit the picture; send one after it")?;
+            paint(s, args)?
+        }
         "ook" => {
             need(id.is_none(), "frames for your own devices carry no CW identification")?;
             let (frame, times) = ook_frame(args)?;
@@ -164,6 +174,57 @@ pub fn parse(s: &str) -> Result<Signal, String> {
         _ => return Signal::parse(s).map_err(|_| format!("unknown signal {s}: use {HELP}")),
     };
     Ok(Signal::Baseband(bb))
+}
+
+/// `IMAGE[,SECONDS[,WIDTH]]`: the picture painted on a waterfall, WIDTH Hz wide (default
+/// [`PAINT_WIDTH_HZ`]) over SECONDS (default [`PAINT_S`]). Each line of it is a set of tones, one per
+/// column, each as strong as its pixel on a 40 dB scale (black is off); the bottom line goes first,
+/// as waterfalls put the newest line on top.
+fn paint(name: &str, args: &str) -> Result<Baseband, String> {
+    // Bins per line; the picture spans PAINT_FILL of the working rate, flat in the resampler's passband.
+    const N: usize = 1024;
+    const PAINT_FILL: f64 = 0.6;
+    let (mut file, mut nums) = (args, Vec::new());
+    while nums.len() < 2 {
+        let Some((f, n)) = file.rsplit_once(',') else { break };
+        let Ok(v) = n.trim().parse::<f64>() else { break };
+        nums.insert(0, v);
+        file = f;
+    }
+    let secs = nums.first().copied().unwrap_or(PAINT_S);
+    let width = nums.get(1).copied().unwrap_or(PAINT_WIDTH_HZ);
+    if !(1.0..=PAINT_MAX_S).contains(&secs) || !(1e3..=PAINT_MAX_HZ).contains(&width) {
+        return Err(format!("paint: 1–{PAINT_MAX_S} s and 1000–{PAINT_MAX_HZ} Hz wide"));
+    }
+    let img = image::open(file.trim()).map_err(|e| format!("{file}: {e}"))?.to_luma8();
+    let (iw, ih) = (img.width() as usize, img.height() as usize);
+    let rate = width / PAINT_FILL;
+    let used = (N as f64 * PAINT_FILL) as usize;
+    let total = (secs * rate) as usize;
+    let lines = total.div_ceil(N);
+    let ifft = rustfft::FftPlanner::new().plan_fft_inverse(N);
+    let (mut samples, mut line, mut row) = (Vec::with_capacity(lines * N), Vec::new(), usize::MAX);
+    for k in 0..lines {
+        let r = ih - 1 - k * ih / lines;
+        if r != row {
+            row = r;
+            line = vec![num_complex::Complex32::default(); N];
+            for j in 0..used {
+                let v = img.get_pixel((j * iw / used) as u32, r as u32).0[0];
+                let amp = if v == 0 { 0.0 } else { 10f32.powf(2.0 * (f32::from(v) / 255.0 - 1.0)) };
+                // Newman's phases keep the many tones' sum from peaking.
+                let phase = std::f64::consts::PI * (j * j) as f64 / used as f64;
+                line[(j as isize - used as isize / 2).rem_euclid(N as isize) as usize] = num_complex::Complex32::from_polar(amp, phase as f32);
+            }
+            ifft.process(&mut line);
+        }
+        // The same line again and again: its tones stay single lines on the waterfall.
+        samples.extend_from_slice(&line);
+    }
+    samples.truncate(total);
+    let peak = samples.iter().fold(1e-9f32, |p, s| p.max(s.norm()));
+    samples.iter_mut().for_each(|s| *s /= peak);
+    Ok(Baseband { name: name.into(), rate, samples: samples.into(), fm_deviation_hz: None, half_width_hz: rate / 2.0 })
 }
 
 /// A fixed-code remote's frame from `pt2262,CODE` (12 symbols of 0, 1 and F), `ev1527,ID,BUTTON` (5

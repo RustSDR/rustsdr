@@ -20,10 +20,10 @@ sdr-ch-sstv = { path = "../../plugins/channels/sstv" }
 sdr-ch-ism = { path = "../../plugins/channels/ism" }
 hound = "3.5.1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+num-complex.workspace = true
+rustfft = "6"
 
 [dev-dependencies]
 sdr-plugin-api.workspace = true
 sdr-ch-radio = { path = "../../plugins/channels/radio" }
 serde_json.workspace = true
-num-complex.workspace = true
-rustfft = "6"
