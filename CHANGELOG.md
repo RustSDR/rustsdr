@@ -418,6 +418,8 @@ What changed for users, newest first. The git history has the detail.
   WAV's auxi chunk or from kHz or MHz in an HDSDR file name.
 
 ### App
+- One sound output per receiver: 🔊 Sound › *Selected receiver plays through* plays a receiver on its
+  own speakers or headphones instead of the main mix. Desktop only.
 - Reverse API for `rustsdr serve`: `--reverse-api URL` POSTs each tuning, receiver and decoder
   change to your URL as JSON (`--reverse-api-events` to choose which); off unless you set it.
 - Audio over the network in stereo (left and right interleaved, as gqrx and SDR++ send it), and over

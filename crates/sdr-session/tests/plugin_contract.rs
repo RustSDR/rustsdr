@@ -381,6 +381,33 @@ fn channel_tap_gets_only_its_channel_and_the_mix_is_unchanged() {
 }
 
 #[test]
+fn a_channel_with_its_own_output_leaves_the_mix() {
+    let mut s = session();
+    s.handle(Command::AddChannel { plugin: "power".into(), offset_hz: TONE_HZ, settings: json!({}) });
+    s.handle(Command::AddChannel { plugin: "power".into(), offset_hz: 0.0, settings: json!({}) });
+    let mut engine = Engine::from_session(s);
+    let (mix, own) = (std::sync::Arc::new(std::sync::Mutex::new(Vec::new())), std::sync::Arc::new(std::sync::Mutex::new(Vec::new())));
+    let (m, o) = (mix.clone(), own.clone());
+    engine.set_audio(Box::new(move |f| m.lock().unwrap().extend_from_slice(f)));
+    engine.set_channel_output(1, Some(Box::new(move |f| o.lock().unwrap().extend_from_slice(f))));
+    engine.step(0.05);
+    {
+        // Channel 1 (on the tone) plays alone on its own output, as stereo frames; the mix has only channel 2 (silent).
+        let (mix, own) = (mix.lock().unwrap(), own.lock().unwrap());
+        assert!(own.len().abs_diff(5000) <= 4, "{}", own.len());
+        assert!((own[own.len() - 2] - 1.0).abs() < 1e-3 && own[own.len() - 2] == own[own.len() - 1]);
+        assert!(mix.len().abs_diff(5000) <= 4 && mix[mix.len() - 1].abs() < 1e-2, "{:?}", &mix[mix.len() - 2..]);
+    }
+    // Back in the mix.
+    engine.set_channel_output(1, None);
+    let before = own.lock().unwrap().len();
+    engine.step(0.05);
+    assert_eq!(own.lock().unwrap().len(), before);
+    let mix = mix.lock().unwrap();
+    assert!((mix[mix.len() - 1] - 1.0).abs() < 1e-2);
+}
+
+#[test]
 fn channels_recorder_gets_every_channel_and_a_player_plays_without_a_radio() {
     let mut s = session();
     s.handle(Command::AddChannel { plugin: "power".into(), offset_hz: TONE_HZ, settings: json!({}) });

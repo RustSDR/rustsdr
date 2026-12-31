@@ -3506,6 +3506,21 @@ fn scan_a_channel_list_on_the_demo() {
 
 /// ⏺ Record in the status bar: the sound you hear and the raw radio (IQ), each to a WAV in the
 /// recordings folder (a temp folder here) while the radio keeps running.
+/// The Sound tab offers each receiver its own sound output, the main one by default; choosing
+/// the main one again changes nothing.
+#[test]
+fn receiver_sound_output_picker() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    side_tab(&mut h, "🔊 Sound");
+    assert!(wait_until(&mut h, |h| h.query_by_label("Selected receiver plays through").is_some()), "no output picker");
+    h.get_by_value("Main output").click();
+    run_for(&mut h, 200);
+    h.get_by_label("Main output").click();
+    run_for(&mut h, 200);
+    assert!(h.state().rig_outputs().is_empty());
+}
+
 #[test]
 fn record_sound_and_iq_on_the_demo() {
     use egui_kittest::kittest::Queryable;

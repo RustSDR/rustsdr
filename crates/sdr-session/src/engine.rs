@@ -31,11 +31,26 @@ pub type ChannelsSink = Box<dyn FnMut(&[ChannelAudio]) + Send>;
 /// returns false once it has finished.
 pub type AudioSource = Box<dyn FnMut(&mut [f32]) -> bool + Send>;
 
+/// Adds one channel's block to `mix` (interleaved stereo; a mono channel goes to both sides).
+fn add(mix: &mut Vec<f32>, ch: &ChannelAudio) {
+    let len = if ch.stereo { ch.samples.len() } else { 2 * ch.samples.len() };
+    if mix.len() < len {
+        mix.resize(len, 0.0);
+    }
+    if ch.stereo {
+        mix.iter_mut().zip(&ch.samples).for_each(|(m, s)| *m += s);
+    } else {
+        mix.as_chunks_mut::<2>().0.iter_mut().zip(&ch.samples).for_each(|([l, r], s)| (*l, *r) = (*l + s, *r + s));
+    }
+}
+
 /// Drives a `Session` in real time and mixes all channel audio into one sink.
 pub struct Engine {
     session: Session,
     audio: Option<AudioSink>,
     taps: Vec<(u32, ChannelTap)>,
+    /// Receivers that play through their own sound output instead of the mix.
+    outputs: Vec<(u32, AudioSink, Vec<f32>)>,
     /// Also gets the mix that goes to the speakers (recording what you hear).
     recorder: Option<AudioSink>,
     /// Gets each channel's audio (recording receivers to separate files).
@@ -60,7 +75,7 @@ impl Engine {
 
     /// Wraps a session that is already set up (device opened, channels added).
     pub fn from_session(session: Session) -> Self {
-        Self { session, audio: None, taps: Vec::new(), recorder: None, channels_rec: None, player: None, owed: 0.0, play_owed: 0.0, mix: Vec::new(), tx: Arc::default(), tx_rx: None }
+        Self { session, audio: None, taps: Vec::new(), outputs: Vec::new(), recorder: None, channels_rec: None, player: None, owed: 0.0, play_owed: 0.0, mix: Vec::new(), tx: Arc::default(), tx_rx: None }
     }
 
     pub fn handle(&mut self, cmd: Command) {
@@ -76,6 +91,15 @@ impl Engine {
         self.taps.retain(|(i, _)| *i != id);
         if let Some(t) = tap {
             self.taps.push((id, t));
+        }
+    }
+
+    /// Plays channel `id` through `sink` (interleaved stereo at [`AUDIO_RATE`]) instead of the
+    /// mix; `None` puts it back in the mix.
+    pub fn set_channel_output(&mut self, id: u32, sink: Option<AudioSink>) {
+        self.outputs.retain(|(i, ..)| *i != id);
+        if let Some(s) = sink {
+            self.outputs.push((id, s, Vec::new()));
         }
     }
 
@@ -168,14 +192,14 @@ impl Engine {
                 let out = self.session.pump(block);
                 self.mix.clear();
                 for ch in &out {
-                    let len = if ch.stereo { ch.samples.len() } else { 2 * ch.samples.len() };
-                    if self.mix.len() < len {
-                        self.mix.resize(len, 0.0);
-                    }
-                    if ch.stereo {
-                        self.mix.iter_mut().zip(&ch.samples).for_each(|(m, s)| *m += s);
-                    } else {
-                        self.mix.as_chunks_mut::<2>().0.iter_mut().zip(&ch.samples).for_each(|([l, r], s)| (*l, *r) = (*l + s, *r + s));
+                    match self.outputs.iter_mut().find(|(i, ..)| *i == ch.id) {
+                        Some((_, sink, buf)) => {
+                            buf.clear();
+                            add(buf, ch);
+                            buf.iter_mut().for_each(|s| *s = s.clamp(-1.0, 1.0));
+                            sink(buf);
+                        }
+                        None => add(&mut self.mix, ch),
                     }
                 }
                 if let Some(p) = &mut self.player {

@@ -218,6 +218,12 @@ alarms, device and watch alerts, JS8 messages for you, errors. All are off by de
 through* gives them a sound card of their own (JS8Call's notification audio device), e.g. the
 computer's speaker while the radio's sound goes to headphones.
 
+🔊 Sound › Volume › *Selected receiver plays through* gives a receiver a sound output of its own
+(as SDR++ does per VFO), e.g. one station in the headphones and another on the speakers. *Main
+output* (the default) mixes it with the other receivers on the output chosen under 🎧. A receiver on
+its own output is not in *Sound (what you hear)* recordings or the network audio streams, which
+carry the main mix. The choice lasts until the receiver is removed or RustSDR closes. Desktop only.
+
 Settings › Window has a light and a night (red) theme next to the dark one, a scale for everything on
 screen, the receiver colours, the mouse wheel tuning instead of zooming, and every key (gqrx's by
 default: F11 full screen, F type a frequency, Z zero offset, R record, Delete clear the waterfall, A/N/W/S

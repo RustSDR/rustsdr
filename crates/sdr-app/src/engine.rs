@@ -38,7 +38,8 @@ type Master = std::sync::Arc<std::sync::atomic::AtomicU32>;
 
 /// Sound-card sink (interleaved stereo): a full ring means we are ahead of the sound card, so the
 /// excess is dropped, whole frames only.
-fn ring_sink(mut p: Producer<f32>, master: Master) -> AudioSink {
+fn ring_sink(p: Producer<f32>, master: Master) -> AudioSink {
+    let mut ring = speaker(p, master);
     Box::new(move |mix| {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(udp) = crate::ui::network::UDP.lock().unwrap().as_mut() {
@@ -50,6 +51,14 @@ fn ring_sink(mut p: Producer<f32>, master: Master) -> AudioSink {
         {
             tcp.send(&sdr_audio::pcm16(mix, *stereo));
         }
+        ring(mix)
+    })
+}
+
+/// The ring only, at the tab's master volume: a receiver's own sound output (the network streams
+/// carry the tab's mix).
+fn speaker(mut p: Producer<f32>, master: Master) -> AudioSink {
+    Box::new(move |mix| {
         let g = f32::from_bits(master.load(std::sync::atomic::Ordering::Relaxed));
         mix.iter().take(p.slots() & !1).for_each(|&s| _ = p.push(s * g))
     })
@@ -259,6 +268,7 @@ enum Web {
 enum Msg {
     Cmd(Command),
     Audio(Producer<f32>, Master),
+    Output(u32, Option<Producer<f32>>, Master),
     Tap(u32, Option<sdr_session::ChannelTap>),
     Job(Box<dyn RadioJob>),
     History(Option<std::sync::Arc<std::sync::Mutex<sdr_session::history::IqHistory>>>),
@@ -307,6 +317,7 @@ impl EngineHandle {
                         match cmd_rx.try_recv() {
                             Ok(Msg::Cmd(c)) => loans.cmd(&mut engine, c),
                             Ok(Msg::Audio(p, m)) => engine.set_audio(ring_sink(p, m)),
+                            Ok(Msg::Output(id, p, m)) => engine.set_channel_output(id, p.map(|p| speaker(p, m))),
                             Ok(Msg::Tap(id, tap)) => engine.set_channel_tap(id, tap),
                             Ok(Msg::History(h)) => engine.session_mut().set_history(h),
                             Ok(Msg::IqTap(name, t)) => engine.session_mut().set_iq_tap(name, t),
@@ -389,6 +400,11 @@ impl EngineHandle {
 
     pub fn set_audio(&mut self, p: Producer<f32>) {
         _ = self.tx.send(Msg::Audio(p, self.master.clone()));
+    }
+
+    /// Plays receiver `id` through its own sound output instead of the tab's (None: the tab's again).
+    pub fn set_channel_output(&mut self, id: u32, p: Option<Producer<f32>>) {
+        _ = self.tx.send(Msg::Output(id, p, self.master.clone()));
     }
 
     /// Also sends channel `id`'s own audio to `tap` (speech-to-text); `None` removes it.

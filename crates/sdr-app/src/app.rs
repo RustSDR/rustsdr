@@ -185,6 +185,9 @@ pub(crate) struct Rig {
     pub(crate) chan_out: Option<crate::ui::share::ChanOut>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) stt: crate::ui::transcribe::RigStt,
+    /// Receivers that play through their own sound output: (its name, the open output).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) outputs: std::collections::BTreeMap<u32, (String, sdr_audio::AudioOut)>,
     pub(crate) activity: crate::ui::activity::Activity,
     /// The Survey tab: room sweep, a place's normal, the band monitor, this computer.
     pub(crate) sweep: crate::ui::sweep::RoomSweep,
@@ -288,6 +291,8 @@ impl Rig {
             chan_out: None,
             #[cfg(not(target_arch = "wasm32"))]
             stt: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            outputs: Default::default(),
             activity: Default::default(),
             sweep: Default::default(),
             calibrate: Default::default(),
@@ -982,6 +987,13 @@ impl App {
         self.on_decoded(kind, payload, None);
     }
 
+    /// Receivers playing through their own sound output: (receiver, output name).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[doc(hidden)]
+    pub fn rig_outputs(&self) -> Vec<(u32, String)> {
+        self.rig.outputs.iter().map(|(id, o)| (*id, o.0.clone())).collect()
+    }
+
     #[doc(hidden)]
     pub fn centre_and_offset(&self) -> (f64, f64) {
         (self.rig.center_hz, self.selected_channel().map_or(f64::NAN, |c| c.offset_hz))
@@ -1262,6 +1274,25 @@ impl App {
         }
     }
 
+    /// Plays receiver `id` through the sound output `output` on its own (None: through the tab's
+    /// output, mixed with the other receivers).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn set_receiver_output(&mut self, id: u32, output: Option<String>) {
+        self.rig.outputs.remove(&id);
+        let started = output.map(|name| sdr_audio::start(sdr_ch_radio::AUDIO_RATE as u32, 0.5, Some(&name)).map(|(out, p)| (name, out, p)));
+        match started {
+            Some(Ok((name, out, p))) => {
+                self.rig.outputs.insert(id, (name, out));
+                self.rig.engine.set_channel_output(id, Some(p));
+            }
+            None => self.rig.engine.set_channel_output(id, None),
+            Some(Err(e)) => {
+                self.rig.engine.set_channel_output(id, None);
+                self.error(format!("No sound output: {e}"));
+            }
+        }
+    }
+
     fn apply(&mut self, mut ev: Event) {
         // A device's stable ID is taken out first: it is for Home Assistant and the device row's
         // key only, never shown, logged or handed on.
@@ -1315,6 +1346,12 @@ impl App {
             self.igate_event(&p.kind, &p.payload);
             #[cfg(not(target_arch = "wasm32"))]
             self.sondehub_event(&p.kind, &p.payload);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Event::ChannelRemoved { id } = ev
+            && self.rig.outputs.remove(&id).is_some()
+        {
+            self.rig.engine.set_channel_output(id, None);
         }
         match ev {
             Event::InputLevel { peak_dbfs, clipped } => {
@@ -2372,6 +2409,31 @@ impl App {
                     self.rig.engine.set_master(if muted { 0.0 } else { v });
                 }
             });
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(id) = self.rig.selected {
+                let current = self.rig.outputs.get(&id).map(|o| o.0.clone());
+                let mut pick = None;
+                ui.horizontal(|ui| {
+                    ui.label("Selected receiver plays through");
+                    egui::ComboBox::from_id_salt("receiver output")
+                        .selected_text(current.as_deref().unwrap_or("Main output"))
+                        .show_ui(ui, |ui| {
+                            if ui.selectable_label(current.is_none(), "Main output").on_hover_text("With the other receivers, through the sound output chosen under 🎧").clicked() {
+                                pick = Some(None);
+                            }
+                            for name in sdr_audio::outputs() {
+                                if ui.selectable_label(current.as_deref() == Some(&name), &name).on_hover_text("Only this receiver, on this device").clicked() {
+                                    pick = Some(Some(name));
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text("Each receiver can play through its own speakers or headphones, e.g. one station on the left headset and another on the speakers. Main output: together with the other receivers.");
+                });
+                if let Some(o) = pick.filter(|o| *o != current) {
+                    self.set_receiver_output(id, o);
+                }
+            }
 
         }
         // What is heard: on its own Station tab for broadcast FM, at the top of Sound otherwise
