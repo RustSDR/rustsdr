@@ -8,7 +8,7 @@ use sdr_dev_node::proto::{self, Auth, Cmd, Format, Hello, NodeDevice, Reply, Sta
 use sdr_plugin_api::Registry;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufWriter, Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError, TrySendError};
@@ -962,7 +962,7 @@ fn serve_client(node: &Node, mut s: TcpStream) -> Result<(), String> {
     };
     eprintln!("{peer} opened {}", info.label);
     node.streams.lock().unwrap().insert(info.id.clone(), Vec::new());
-    let r = stream(node, dev, s);
+    let r = stream(node, dev, s, auth.udp_port.map(|p| SocketAddr::new(peer.ip(), p)));
     eprintln!(
         "{peer} closed {} ({})",
         info.label,
@@ -1004,8 +1004,9 @@ fn listen_along(node: &Node, id: &str, s: TcpStream, owner: &str) -> Result<(), 
 
 /// The device side of one connection: commands in, IQ and status out. The device is read on this
 /// thread and never waits for the network: when the link is slower than the radio, blocks are
-/// dropped and counted (the client sees the sequence gap).
-fn stream(node: &Node, mut dev: Box<dyn Device>, s: TcpStream) -> Result<(), String> {
+/// dropped and counted (the client sees the sequence gap). With `udp` the samples go there as
+/// datagrams instead, numbered by sample so the client can fill what is lost.
+fn stream(node: &Node, mut dev: Box<dyn Device>, s: TcpStream, udp: Option<SocketAddr>) -> Result<(), String> {
     let id = dev.info().id.clone();
     let native = Some(dev.sample_rates())
         .filter(|r| !r.is_empty())
@@ -1041,6 +1042,16 @@ fn stream(node: &Node, mut dev: Box<dyn Device>, s: TcpStream) -> Result<(), Str
     };
 
     let sent = Arc::new(AtomicU64::new(0));
+    // Non-blocking: a full send buffer drops the datagram rather than stall the radio.
+    let udp = match udp {
+        Some(to) => {
+            let u = UdpSocket::bind(SocketAddr::new(s.local_addr().map_err(|e| e.to_string())?.ip(), 0)).map_err(|e| e.to_string())?;
+            u.set_nonblocking(true).map_err(|e| e.to_string())?;
+            Some((u, to))
+        }
+        None => None,
+    };
+    let (mut sample_no, mut dgram) = (0u64, Vec::new());
     let (out, out_rx) = mpsc::sync_channel::<(u8, Vec<u8>)>(32);
     let mut w = BufWriter::with_capacity(1 << 16, s.try_clone().map_err(|e| e.to_string())?);
     let counter = sent.clone();
@@ -1155,10 +1166,22 @@ fn stream(node: &Node, mut dev: Box<dyn Device>, s: TcpStream) -> Result<(), Str
         );
         seq += 1;
         node.fan_out(&id, proto::IQ, &payload, || state(&*dev, factor, generation));
-        match out.try_send((proto::IQ, std::mem::take(&mut payload))) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) => dropped += 1,
-            Err(TrySendError::Disconnected(_)) => break,
+        if let Some((u, to)) = &udp {
+            let format = Format::for_decimation(factor);
+            for c in samples.chunks((proto::DATAGRAM - 13) / format.bytes()) {
+                proto::encode_iq(generation, sample_no, format, c, &mut dgram);
+                sample_no += c.len() as u64;
+                match u.send_to(&dgram, to) {
+                    Ok(n) => _ = sent.fetch_add(n as u64, Ordering::Relaxed),
+                    Err(_) => dropped += 1,
+                }
+            }
+        } else {
+            match out.try_send((proto::IQ, std::mem::take(&mut payload))) {
+                Ok(()) => {}
+                Err(TrySendError::Full(_)) => dropped += 1,
+                Err(TrySendError::Disconnected(_)) => break,
+            }
         }
         if last_status.0.elapsed() >= Duration::from_secs(2) {
             let total = sent.load(Ordering::Relaxed);
@@ -1391,7 +1414,7 @@ mod tests {
         let (kind, p) = proto::read_frame(&mut r).unwrap();
         let hello: Hello = proto::parse(&p).unwrap();
         assert_eq!((kind, hello.name.as_str()), (proto::HELLO, "WS Pi"));
-        let auth = Auth { mac: proto::mac("GGGGHHHH", &hello.nonce), device: String::new() };
+        let auth = Auth { mac: proto::mac("GGGGHHHH", &hello.nonce), device: String::new(), udp_port: None };
         proto::write_json(&mut w, proto::AUTH, &auth).unwrap();
         let (kind, p) = proto::read_frame(&mut r).unwrap();
         let reply: Reply = proto::parse(&p).unwrap();
@@ -1405,6 +1428,30 @@ mod tests {
         let mut head = [0u8; 12];
         plain.read_exact(&mut head).unwrap();
         assert_eq!(&head, b"HTTP/1.1 400");
+    }
+
+    /// Samples as UDP datagrams beside the TCP connection: tuned over TCP, streaming over UDP with
+    /// nothing lost on loopback, and the radio freed when the client leaves.
+    #[test]
+    fn app_takes_samples_over_udp() {
+        let addr = serve(node("n7", "Shed Pi", "LLLL-MMMM", &[]));
+        sdr_dev_node::set_key("n7", "llllmmmm");
+        let id = format!("node://udp://{addr}/demo");
+        let mut dev = sdr_dev_node::NodePlugin.open(&DeviceInfo { driver: "node".into(), id: id.clone(), label: String::new() }).expect("opens over UDP");
+        dev.set_sample_rate(300_000.0).unwrap();
+        dev.set_frequency(102.0e6).unwrap();
+        let mut buf = vec![Complex32::default(); 30_000];
+        let (mut got, t) = (0, Instant::now());
+        while got < buf.len() && t.elapsed() < Duration::from_secs(10) {
+            got += dev.read(&mut buf[got..]).unwrap();
+        }
+        assert_eq!(got, buf.len());
+        assert!(buf.iter().map(|s| s.norm_sqr()).sum::<f32>() > 1e-3, "silent");
+        let h = sdr_dev_node::health(&dev.info().id).unwrap();
+        assert!(h.connected && h.lost_samples == 0 && h.warning().is_none(), "{h:?}");
+        drop(dev);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(open(addr).is_ok(), "released");
     }
 
     /// The app's own client through the WebSocket bridge: listed, paired, tuned and streaming.

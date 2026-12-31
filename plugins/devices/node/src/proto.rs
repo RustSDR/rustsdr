@@ -123,6 +123,10 @@ pub struct Auth {
     pub mac: String,
     /// Device id on the node to open (empty: the first free one).
     pub device: String,
+    /// The client's UDP port: IQ comes as datagrams to it (from the TCP peer's address) instead of
+    /// on the connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udp_port: Option<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -242,6 +246,42 @@ pub fn decode_iq(p: &[u8], out: &mut Vec<Complex32>) -> Option<(u32, u64)> {
         _ => return None,
     }
     Some((generation, seq))
+}
+
+/// Most bytes of an IQ datagram: inside one Ethernet frame, so a lost piece loses only itself.
+pub const DATAGRAM: usize = 1400;
+
+/// The IQ datagrams of one connection back in order. Over UDP `seq` is the number of the
+/// datagram's first sample in the connection's stream, so a datagram that skips ahead is
+/// preceded by zeros for the samples lost (timing holds) and counted in `lost`; a late or repeated
+/// one is dropped.
+#[derive(Debug, Default)]
+pub struct Gaps {
+    at: Option<(u32, u64)>,
+    /// Samples lost on the way, filled with zeros.
+    pub lost: u64,
+}
+
+impl Gaps {
+    /// Longest gap filled: beyond it (a node restart, a bad datagram) the stream starts afresh.
+    const MAX_FILL: u64 = 1 << 22;
+
+    /// The generation and samples of datagram `p`, after the zeros for any gap before it.
+    pub fn put(&mut self, p: &[u8]) -> Option<(u32, Vec<Complex32>)> {
+        let mut samples = Vec::new();
+        let (g, seq) = decode_iq(p, &mut samples)?;
+        let next = match self.at {
+            Some((ag, next)) if ag == g => next,
+            _ => seq,
+        };
+        let gap = seq.checked_sub(next)?;
+        let fill = if gap > Self::MAX_FILL { 0 } else { gap as usize };
+        self.lost += gap;
+        self.at = Some((g, seq + samples.len() as u64));
+        let mut out = vec![Complex32::default(); fill];
+        out.append(&mut samples);
+        Some((g, out))
+    }
 }
 
 /// HMAC-SHA256 (RFC 2104).
@@ -425,6 +465,41 @@ mod tests {
         write_frame(&mut big, AUTH, &[b' '; 4097]).unwrap();
         assert!(read_frame_max(&mut big.as_slice(), 4096).is_err());
         assert!(read_frame_max(&mut big.as_slice(), 4097).is_ok());
+    }
+
+    /// Datagrams lost and one arriving late: zeros where the lost ones were, the total unchanged.
+    #[test]
+    fn udp_gaps_become_zeros() {
+        let block: Vec<Complex32> = (0..1000).map(|i| Complex32::new(0.5, (i % 7) as f32 / 10.0)).collect();
+        let dgrams: Vec<Vec<u8>> = block
+            .chunks(100)
+            .enumerate()
+            .map(|(k, c)| {
+                let mut p = Vec::new();
+                encode_iq(3, 5000 + 100 * k as u64, Format::Cs16, c, &mut p);
+                p
+            })
+            .collect();
+        let mut gaps = Gaps::default();
+        let mut out = Vec::new();
+        // Datagrams 2 and 6 never arrive; 4 comes again after 5.
+        for k in [0, 1, 3, 4, 5, 4, 7, 8, 9] {
+            if let Some((g, s)) = gaps.put(&dgrams[k]) {
+                assert_eq!(g, 3);
+                out.extend(s);
+            }
+        }
+        assert_eq!((out.len(), gaps.lost), (1000, 200));
+        for (i, (a, b)) in out.iter().zip(&block).enumerate() {
+            let want = if (200..300).contains(&i) || (600..700).contains(&i) { Complex32::default() } else { *b };
+            assert!((a - want).norm() < 1e-3, "{i}: {a} {want}");
+        }
+        // A new generation starts its own count; garbage is ignored.
+        let mut p = Vec::new();
+        encode_iq(4, 0, Format::Cs8, &block[..10], &mut p);
+        assert_eq!(gaps.put(&p).map(|(g, s)| (g, s.len())), Some((4, 10)));
+        assert!(gaps.put(&[1, 2, 3]).is_none());
+        assert_eq!(gaps.lost, 200);
     }
 
     #[test]

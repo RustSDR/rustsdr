@@ -84,7 +84,7 @@ Each of you decodes and listens to your own receivers within that band.
 A dot on each Pi's tab shows how it is doing. Hover over the dot for details.
 - **Green:** all well.
 - **Amber:**
-  - blocks lost (the network is too slow);
+  - blocks lost (the network is too slow), or over UDP samples lost on the way;
   - the Pi is hot (80 °C or more);
   - the power supply is too weak.
 - **Red:** disconnected. RustSDR keeps retrying and picks up where it was.
@@ -118,6 +118,11 @@ Tips:
   HTTP. The same pairing code applies. To connect RustSDR through it, type `ws://roof-pi.local:7374`
   (the port given to `--ws`; 7374 if left out) under *More ways to connect*. The browser build cannot
   yet.
+- **UDP:** type `udp://roof-pi.local` to have the samples sent as UDP datagrams to your computer
+  while tuning and status stay on the TCP connection. A lost datagram does not hold up the rest:
+  RustSDR fills it with silence of the same length, so timing holds, and the dot's tooltip counts
+  the samples lost. The Pi must be able to reach your computer on UDP (no NAT in between: the same
+  network, Tailscale or WireGuard). A second computer listening along gets TCP.
 - The node takes at most 32 connections at once. A client must send its pairing proof within 10 s,
   in a frame of at most 4 KiB, or it is dropped. A client that stops reading is dropped too.
 

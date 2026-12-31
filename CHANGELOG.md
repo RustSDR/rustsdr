@@ -401,6 +401,9 @@ What changed for users, newest first. The git history has the detail.
   Jeep tyres already read on the Citroën sensor's alternate pressure (ported from rtl_433, GPL-2.0-or-later).
 
 ### Radios
+- Raspberry Pi nodes over UDP: type `udp://pi.local` to take the samples as datagrams beside the TCP
+  connection; a lost datagram becomes silence of the same length, so timing holds, and the tab's
+  status dot counts the samples lost. Desktop only.
 - Raspberry Pi nodes over their WebSocket port: type `ws://pi.local:7374` (the port given to
   `rustsdr-node --ws`) to reach a node where only HTTP gets through. Desktop only.
 - KiwiSDR: a password for a Kiwi that wants one (typed under the address, kept with the secrets for

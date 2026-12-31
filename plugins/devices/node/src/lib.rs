@@ -2,7 +2,8 @@
 //! RTL-SDR/HackRF over the network, and this plugin makes it look like a local device. Nodes on the
 //! local network are found over mDNS; others (Tailscale, another subnet) by address.
 //! Device id: `node://host:port/<device id on the node>`; `node://ws://host:port/…` reaches the
-//! node through its WebSocket port (`rustsdr-node --ws PORT`, 7374 if not given) instead.
+//! node through its WebSocket port (`rustsdr-node --ws PORT`, 7374 if not given) instead, and
+//! `node://udp://host:port/…` takes the samples as UDP datagrams beside the TCP connection.
 //!
 //! Pairing: each node has a code it prints on first start. The app hands codes to [`set_key`]; the
 //! code never crosses the network (see [`proto::mac`]). Opening a node without a known code fails
@@ -76,6 +77,8 @@ pub struct Health {
     pub status: proto::Status,
     /// IQ frames that never arrived (dropped by the node or lost on the way).
     pub lost: u64,
+    /// Over UDP: samples lost on the way, filled with silence.
+    pub lost_samples: u64,
     /// Network use per offered rate, Mbit/s, for labelling the rate menu.
     pub rates_mbps: Vec<(f64, f64)>,
 }
@@ -92,6 +95,11 @@ impl Health {
             Some(format!(
                 "The Pi is hot ({:.0} °C) and will slow down: add cooling.",
                 s.temp_c.unwrap_or_default()
+            ))
+        } else if self.lost_samples > 0 {
+            Some(format!(
+                "{} samples lost on the way over UDP and filled with silence: the network drops packets. Pick a lower sample rate or use TCP.",
+                self.lost_samples
             ))
         } else if self.lost > 0 || s.dropped > 0 {
             Some(format!(
@@ -119,10 +127,10 @@ pub fn health(device_id: &str) -> Option<Health> {
 const DEFAULT_WS_PORT: u16 = 7374;
 
 /// `node://host:port/dev` → (`host:port`, `dev`). The port defaults to 7373; `ws://host` keeps its
-/// prefix and defaults to 7374.
+/// prefix and defaults to 7374; `udp://host` keeps its prefix and the TCP port 7373.
 pub fn parse_id(id: &str) -> (String, String) {
     let rest = id.strip_prefix("node://").unwrap_or(id);
-    let (ws, rest) = rest.strip_prefix(WS).map_or(("", rest), |r| (WS, r));
+    let (ws, rest) = scheme(rest);
     // An IPv6 host is bracketed, so the first '/' after it ends the address.
     let end = rest.find(']').unwrap_or(0);
     match rest[end..].find('/') {
@@ -132,17 +140,23 @@ pub fn parse_id(id: &str) -> (String, String) {
 }
 
 const WS: &str = "ws://";
+const UDP: &str = "udp://";
+
+/// The `ws://` or `udp://` prefix of an address (or none), and the rest.
+fn scheme(a: &str) -> (&'static str, &str) {
+    [WS, UDP].into_iter().find_map(|p| a.strip_prefix(p).map(|r| (p, r))).unwrap_or(("", a))
+}
 
 fn address(a: &str) -> String {
     let a = a.trim().trim_end_matches('/');
-    let (ws, a) = a.strip_prefix(WS).map_or(("", a), |r| (WS, r));
+    let (ws, a) = scheme(a);
     let has_port = a
         .rsplit_once(':')
         .is_some_and(|(h, p)| p.parse::<u16>().is_ok() && (!h.contains(':') || h.ends_with(']')));
     if has_port {
         format!("{ws}{a}")
     } else {
-        format!("{ws}{a}:{}", if ws.is_empty() { proto::DEFAULT_PORT } else { DEFAULT_WS_PORT })
+        format!("{ws}{a}:{}", if ws == WS { DEFAULT_WS_PORT } else { proto::DEFAULT_PORT })
     }
 }
 
@@ -191,7 +205,9 @@ mod native {
     use sdr_core::Complex32;
     use serde_json::Value;
     use std::io::{self, BufReader};
-    use std::net::{TcpStream, ToSocketAddrs};
+    use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
     use std::time::{Duration, Instant};
 
@@ -258,10 +274,12 @@ mod native {
         s: TcpStream,
         r: Box<dyn io::Read + Send>,
         w: Box<dyn io::Write + Send>,
+        /// For a `udp://` address, the socket the samples come to.
+        udp: Option<UdpSocket>,
     }
 
     fn connect_stream(addr: &str, timeout: Duration) -> Result<Link> {
-        let (ws, host) = addr.strip_prefix(WS).map_or((false, addr), |h| (true, h));
+        let (ws, host) = addr.strip_prefix(WS).map_or((false, addr.strip_prefix(UDP).unwrap_or(addr)), |h| (true, h));
         let mut s = host
             .to_socket_addrs()
             .map_err(io_err(addr))?
@@ -275,9 +293,9 @@ mod native {
         }
         let clone = || s.try_clone().map_err(io_err(addr));
         if !ws {
-            return Ok(Link { r: Box::new(clone()?), w: Box::new(clone()?), s });
+            return Ok(Link { r: Box::new(clone()?), w: Box::new(clone()?), s, udp: None });
         }
-        Ok(Link { r: Box::new(crate::ws::Reader::new(clone()?)), w: Box::new(crate::ws::Writer::new(clone()?, true)), s })
+        Ok(Link { r: Box::new(crate::ws::Reader::new(clone()?)), w: Box::new(crate::ws::Writer::new(clone()?, true)), s, udp: None })
     }
 
     fn hello(s: &mut impl io::Read, addr: &str) -> Result<Hello> {
@@ -301,12 +319,18 @@ mod native {
             keys.get(&h.node_id).or(keys.get("*")).cloned()
         }
         .ok_or_else(|| Error::Device(format!("{PAIRING}{who}")))?;
+        if addr.starts_with(UDP) && dev != proto::FEED {
+            let local = s.s.local_addr().map_err(io_err(addr))?;
+            s.udp = Some(UdpSocket::bind((local.ip(), 0)).map_err(io_err(addr))?);
+        }
+        let udp_port = s.udp.as_ref().and_then(|u| u.local_addr().ok()).map(|a| a.port());
         proto::write_json(
             &mut s.w,
             proto::AUTH,
             &Auth {
                 mac: proto::mac(&code, &h.nonce),
                 device: dev.into(),
+                udp_port,
             },
         )
         .map_err(io_err(addr))?;
@@ -462,7 +486,34 @@ mod native {
             // Bounded: if the app falls behind, TCP pushes back and the node drops (and counts) blocks.
             let (tx, frames) = mpsc::sync_channel(64);
             let key = format!("node://{addr}/{}", state.info.id);
+            let tcp_done = Arc::new(AtomicBool::new(false));
+            if let Some(udp) = s.udp {
+                let (node, tx, key, done) = (s.s.peer_addr().map_err(io_err(addr))?.ip(), tx.clone(), key.clone(), tcp_done.clone());
+                udp.set_read_timeout(Some(Duration::from_secs(1))).map_err(io_err(addr))?;
+                std::thread::spawn(move || {
+                    let (mut buf, mut gaps) = (vec![0u8; 65536], proto::Gaps::default());
+                    while !done.load(Ordering::Relaxed) {
+                        // Only datagrams from the node's own address count.
+                        let Ok((n, from)) = udp.recv_from(&mut buf) else { continue };
+                        let Some((g, samples)) = gaps.put(&buf[..n]).filter(|_| from.ip() == node) else { continue };
+                        if let Some(h) = HEALTH.lock().unwrap().get_mut(&key) {
+                            h.lost_samples = gaps.lost;
+                        }
+                        if tx.send(Incoming::Iq(g, samples)).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
             std::thread::spawn(move || {
+                // Ends the UDP reader with this one.
+                struct Done(Arc<AtomicBool>);
+                impl Drop for Done {
+                    fn drop(&mut self) {
+                        self.0.store(true, Ordering::Relaxed);
+                    }
+                }
+                let _done = Done(tcp_done);
                 let mut r = BufReader::with_capacity(1 << 20, reader);
                 // Every frame passes here in order, so this is where gaps in `seq` are counted.
                 let mut next_seq = None;
@@ -718,6 +769,7 @@ mod tests {
             parse_id("node://ws://[fd7a::1]:8080"),
             ("ws://[fd7a::1]:8080".into(), String::new())
         );
+        assert_eq!(parse_id("node://udp://pi.local/demo"), ("udp://pi.local:7373".into(), "demo".into()));
     }
 
     #[test]
