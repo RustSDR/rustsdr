@@ -109,6 +109,8 @@ pub struct TxGraph {
     pub width_hz: f64,
     /// A message's own length, s; `None` for a graph that runs on (then the transmit length counts).
     pub seconds: Option<f64>,
+    /// A Transmit signal anywhere in it is a broadcast test signal: the gate sends it conducted only.
+    pub conducted_only: bool,
 }
 
 impl TxGraph {
@@ -134,7 +136,8 @@ impl TxGraph {
             }
             _ => (rate, None),
         };
-        Ok(Self { flow, feed, queue: VecDeque::new(), pace: Vec::new(), width_hz, seconds })
+        let conducted_only = flow.flat.blocks.iter().filter(|b| b.kind == "tx_signal").map(signal).any(|s| s.is_ok_and(|s| s.conducted_only()));
+        Ok(Self { flow, feed, queue: VecDeque::new(), pace: Vec::new(), width_hz, seconds, conducted_only })
     }
 
     /// Fills `out` with what reaches the sink (each of I and Q held to ±1) and returns how many
@@ -206,7 +209,7 @@ mod tests {
         let mut gate = Transmitter::new();
         gate.enable(mode);
         let mut g = TxGraph::new(graph, RATE)?;
-        let plan = Plan { freq_hz, rate: RATE, width_hz: g.width_hz, gain_db: 0, amp: false, seconds: g.seconds.unwrap_or(0.05) };
+        let plan = Plan { freq_hz, rate: RATE, width_hz: g.width_hz, gain_db: 0, amp: false, seconds: g.seconds.unwrap_or(0.05), conducted_only: g.conducted_only };
         let got = Arc::new(Mutex::new(Vec::new()));
         let radio = FakeRadio { info: DeviceInfo { driver: "fake".into(), id: String::new(), label: String::new() }, got: got.clone() };
         if clicked {
@@ -233,6 +236,28 @@ mod tests {
         .unwrap();
         assert_eq!(TxGraph::new(wide.clone(), RATE).unwrap().width_hz, RATE);
         assert!(send(wide, 107.5e6, Some(Mode::Conducted), true).unwrap_err().contains("aviation"));
+    }
+
+    /// A broadcast test signal in a graph keeps its rule: conducted mode only.
+    #[test]
+    fn sink_sends_a_broadcast_test_signal_only_conducted() {
+        const WIDE: f64 = 4e6;
+        let dab: Graph = serde_json::from_value(json!({
+            "blocks": [
+                { "id": "sig", "kind": "tx_signal", "params": { "signal": "dab", "rate_hz": WIDE } },
+                { "id": "tx", "kind": "radio_sink" },
+            ],
+            "edges": [["sig", 0, "tx", 0]]
+        }))
+        .unwrap();
+        let g = TxGraph::new(dab, WIDE).unwrap();
+        assert!(g.conducted_only && !TxGraph::new(tx("carrier"), RATE).unwrap().conducted_only);
+        let plan = Plan { freq_hz: 433.92e6, rate: WIDE, width_hz: g.width_hz, gain_db: 0, amp: false, seconds: 0.1, conducted_only: g.conducted_only };
+        let mut gate = Transmitter::new();
+        gate.enable(Some(Mode::Srd { antenna_dbi: 0.0 }));
+        assert!(gate.check(&plan).unwrap_err().contains("conducted"));
+        gate.enable(Some(Mode::Conducted));
+        assert!(gate.check(&plan).is_ok());
     }
 
     #[test]

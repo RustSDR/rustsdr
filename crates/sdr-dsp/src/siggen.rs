@@ -60,6 +60,15 @@ impl Signal {
         }
     }
 
+    /// A broadcast test signal, which the transmit gate sends only into a cable or dummy load.
+    pub fn conducted_only(&self) -> bool {
+        match self {
+            Signal::Baseband(b) => b.conducted_only,
+            Signal::Repeat { signal, .. } => signal.conducted_only(),
+            _ => false,
+        }
+    }
+
     /// How long the signal lasts, s; `None` for the endless test signals and a repeat until stopped.
     pub fn duration_s(&self) -> Option<f64> {
         match self {
@@ -71,12 +80,12 @@ impl Signal {
     }
 
     /// The length to send when at most `wanted_s` is asked for: a message's own length, an endless
-    /// test signal `wanted_s`, and a repeat until stopped as many whole rounds as fit (so the
-    /// length's end never cuts a message), or why none fits.
+    /// test signal (a broadcast one too) `wanted_s`, and a message repeated until stopped as many
+    /// whole rounds as fit (so the length's end never cuts a message), or why none fits.
     pub fn fit_s(&self, wanted_s: f64) -> Result<f64, String> {
         match (self, self.duration_s()) {
             (_, Some(d)) => Ok(d),
-            (Signal::Repeat { signal, gap_s, .. }, None) => {
+            (Signal::Repeat { signal, gap_s, .. }, None) if !self.conducted_only() => {
                 let round = signal.duration_s().unwrap_or(0.0) + gap_s;
                 let rounds = (wanted_s / round + 1e-9).floor();
                 if rounds < 1.0 {

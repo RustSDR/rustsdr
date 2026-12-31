@@ -6,6 +6,7 @@
 //!   (`sdr_core::tx::protected`), and no transmission longer than the timeout (60 s by default).
 //! - Conducted (dummy load, ≥ 40 dB attenuator or shielded box): any other frequency, amplifier off,
 //!   gain at most [`CONDUCTED_GAIN_CAP_DB`].
+//! - Broadcast test signals (DAB, DVB-T: [`Plan::conducted_only`]) in conducted mode only.
 //! - SRD: `sdr_core::tx::check` with no licence, the gain capped so the estimated radiated power
 //!   ([`max_dbm`] plus the antenna gain) stays under the segment's `max_mw`, and its duty cycle per hour.
 //! - Amateur: `sdr_core::tx::check` with the amateur licence, and a callsign.
@@ -51,6 +52,9 @@ pub struct Plan {
     pub gain_db: u32,
     pub amp: bool,
     pub seconds: f64,
+    /// A broadcast test signal (DAB, DVB-T: `sdr_txmodes`' `Signal::conducted_only`): refused
+    /// unless conducted, as it may only test RustSDR's own receivers through a cable.
+    pub conducted_only: bool,
 }
 
 /// Why a plan may go out.
@@ -225,6 +229,9 @@ impl Transmitter {
 
     fn check_at(&self, plan: &Plan, now: f64) -> Result<Verdict, String> {
         let mode = self.mode.as_ref().ok_or("transmit is not enabled for this session")?;
+        if plan.conducted_only && *mode != Mode::Conducted {
+            return Err(format!("a broadcast test signal goes only into a cable or dummy load (conducted mode), never over the air ({} mode)", mode.name()));
+        }
         if !(plan.seconds > 0.0 && plan.seconds.is_finite()) {
             return Err("a transmission needs a length".into());
         }
@@ -459,7 +466,7 @@ pub(crate) mod tests {
     }
 
     fn plan(freq_hz: f64, width_hz: f64) -> Plan {
-        Plan { freq_hz, rate: 2e6, width_hz, gain_db: 0, amp: false, seconds: 0.05 }
+        Plan { freq_hz, rate: 2e6, width_hz, gain_db: 0, amp: false, seconds: 0.05, conducted_only: false }
     }
 
     fn with(mode: Mode) -> Transmitter {
@@ -541,6 +548,16 @@ pub(crate) mod tests {
         t.transmit(&Plan { seconds: 0.02, ..p.clone() }, || Ok(Box::new(mock(&calls))), &mut carrier).unwrap();
         let now = t.now();
         assert!(t.used_s("868 MHz SRD (1 % duty cycle)", now) > 0.0);
+    }
+
+    #[test]
+    fn broadcast_test_signals_go_only_into_a_cable() {
+        let dab = Plan { conducted_only: true, ..plan(433.92e6, 1.6e6) };
+        assert!(with(Mode::Conducted).check(&dab).is_ok());
+        for mode in [Mode::Srd { antenna_dbi: 0.0 }, Mode::Amateur { callsign: "OZ1ABC".into() }] {
+            assert!(with(mode.clone()).check(&dab).unwrap_err().contains("conducted"), "{mode:?}");
+            assert!(with(mode).check(&Plan { conducted_only: false, ..dab.clone() }).is_ok(), "the same plan without the flag");
+        }
     }
 
     #[test]

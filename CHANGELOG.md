@@ -32,6 +32,9 @@ What changed for users, newest first. The git history has the detail.
   `rustsdr/tracker`. A small page at `GET /api/track` draws the path and the battery over time.
 
 ### Transmit
+- DAB and DVB-T test signals for your own receivers through a cable: `dab[:LABEL]` and `dvbt`, built
+  by the receivers' own test transmitters and sent until Stop; the gate allows them in conducted mode
+  only.
 - Spectrum painting: `paint:IMAGE[,SECONDS[,WIDTH]]` paints a picture on the waterfall.
 - Fixed-code remote frames for your own sockets and switches: `ook:pt2262,CODE`, `ook:ev1527,ID,BUTTON`
   and `ook:intertechno,HOUSE,UNIT,on|off`, repeated as a remote sends them and read back by the ISM

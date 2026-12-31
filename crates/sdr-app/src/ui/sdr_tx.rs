@@ -53,9 +53,10 @@ pub(crate) struct SdrTx {
     log_tab: bool,
 }
 
-/// A signal's width, Hz, and a message's own length, s; or why it cannot be sent.
+/// A signal's width, Hz, a message's own length, s, and whether it may go out conducted only; or
+/// why it cannot be sent.
 #[cfg(not(target_arch = "wasm32"))]
-type Measured = Result<(f64, Option<f64>), String>;
+type Measured = Result<(f64, Option<f64>, bool), String>;
 
 impl Default for SdrTx {
     fn default() -> Self {
@@ -163,9 +164,9 @@ mod desktop {
         ["WAV", "IMAGE", "PATH"].iter().any(|f| kind.contains(&format!(":{f}")))
     }
 
-    /// The samples to send (ending with the message), the width they take around the centre, and
-    /// the seconds to send.
-    fn source(signal: &str, rate: f64, seconds: f64) -> Result<(Source, f64, f64), String> {
+    /// The samples to send (ending with the message), the width they take around the centre, the
+    /// seconds to send, and whether it is a broadcast test signal (conducted mode only).
+    fn source(signal: &str, rate: f64, seconds: f64) -> Result<(Source, f64, f64, bool), String> {
         if let Some(path) = signal.strip_prefix("file:") {
             let mut rec = sdr_dev_file::FileDevices::default().recording(path).map_err(|e| e.to_string())?;
             if (rec.rate - rate).abs() > 0.5 {
@@ -179,33 +180,33 @@ mod desktop {
                 pos += n as u64;
                 n
             };
-            return Ok((Box::new(src), rate, secs));
+            return Ok((Box::new(src), rate, secs, false));
         }
         if let Some(path) = signal.strip_prefix("flow:") {
             let mut g = tx_graph(path, rate)?;
-            let (width, secs) = (g.width_hz, g.seconds.unwrap_or(seconds));
-            return Ok((Box::new(move |b: &mut [Complex32]| g.fill(b)), width, secs));
+            let (width, secs, conducted) = (g.width_hz, g.seconds.unwrap_or(seconds), g.conducted_only);
+            return Ok((Box::new(move |b: &mut [Complex32]| g.fill(b)), width, secs, conducted));
         }
         let sig = sdr_txmodes::parse(signal)?;
-        let width = 2.0 * sig.half_width_hz(rate);
+        let (width, conducted) = (2.0 * sig.half_width_hz(rate), sig.conducted_only());
         let seconds = sig.fit_s(seconds)?;
         let mut g = Generator::new(sig, rate, LEVEL)?;
-        Ok((Box::new(move |b: &mut [Complex32]| g.fill(b)), width, seconds))
+        Ok((Box::new(move |b: &mut [Complex32]| g.fill(b)), width, seconds, conducted))
     }
 
     /// The width a signal takes and a message's length (a recording counts its whole band).
     fn measure(signal: &str, rate: f64) -> super::Measured {
         if signal.starts_with("file:") {
-            return Ok((rate, None));
+            return Ok((rate, None, false));
         }
         if let Some(path) = signal.strip_prefix("flow:") {
             let g = tx_graph(path, rate)?;
-            return Ok((g.width_hz, g.seconds));
+            return Ok((g.width_hz, g.seconds, g.conducted_only));
         }
         let sig = sdr_txmodes::parse(signal)?;
-        let (w, d) = (2.0 * sig.half_width_hz(rate), sig.duration_s());
+        let (w, d, c) = (2.0 * sig.half_width_hz(rate), sig.duration_s(), sig.conducted_only());
         Generator::new(sig, rate, LEVEL)?;
-        Ok((w, d))
+        Ok((w, d, c))
     }
 
     /// The dry run's radio: the cs8 bytes the HackRF would get, into a file.
@@ -276,8 +277,8 @@ mod desktop {
             let t = &self.sdr_tx;
             sdr_dev_hackrf::hackrf::actual_rate(t.rate)?;
             sdr_dev_hackrf::hackrf::check_frequency(t.freq_hz)?;
-            let (width_hz, len) = t.measured.as_ref().map_or(Err("not measured yet".to_string()), |(_, r)| r.clone())?;
-            Ok(Plan { freq_hz: t.freq_hz, rate: t.rate, width_hz, gain_db: t.gain_db, amp: t.amp, seconds: len.unwrap_or(t.seconds) })
+            let (width_hz, len, conducted_only) = t.measured.as_ref().map_or(Err("not measured yet".to_string()), |(_, r)| r.clone())?;
+            Ok(Plan { freq_hz: t.freq_hz, rate: t.rate, width_hz, gain_db: t.gain_db, amp: t.amp, seconds: len.unwrap_or(t.seconds), conducted_only })
         }
 
         /// Keeps the gate's enable, mode and timeout in step with the tab; the gate's verdict on the
@@ -301,8 +302,8 @@ mod desktop {
 
         fn sdr_tx_send(&mut self) -> Result<(), String> {
             let mut plan = self.sdr_tx_plan()?;
-            let (mut src, width, seconds) = source(&self.sdr_tx.signal, plan.rate, plan.seconds)?;
-            (plan.width_hz, plan.seconds) = (width, seconds);
+            let (mut src, width, seconds, conducted_only) = source(&self.sdr_tx.signal, plan.rate, plan.seconds)?;
+            (plan.width_hz, plan.seconds, plan.conducted_only) = (width, seconds, conducted_only);
             let (tx, done) = std::sync::mpsc::channel();
             let ctx = self.ctx.clone();
             let what = format!("{} {} for {seconds:.1} s, gain {} dB", fmt_hz(plan.freq_hz), self.sdr_tx.signal, plan.gain_db);
@@ -595,13 +596,13 @@ mod desktop {
                 assert!(sdr_txmodes::parse(&example(x)).is_ok(), "{x}");
             }
             assert!(measure("bogus", 2e6).is_err());
-            assert_eq!(measure("tone:-100000", 2e6), Ok((200e3, None)));
+            assert_eq!(measure("tone:-100000", 2e6), Ok((200e3, None, false)));
             assert!(measure("tone:3000000", 2e6).is_err(), "outside the rate");
             assert!(measure("cw:TEST", 2e6).unwrap().1.is_some_and(|d| d > 1.0), "a message has a length");
             // A repeat: the message's width, and its length with the gaps, all of it before the gate.
             assert!(k.iter().any(|x| x == "repeat:N,GAP_S,SIGNAL"), "{k:?}");
-            let (w, d) = measure("cw:TEST", 2e6).unwrap();
-            let (rw, rd) = measure("repeat:3,0.5,cw:TEST", 2e6).unwrap();
+            let (w, d, _) = measure("cw:TEST", 2e6).unwrap();
+            let (rw, rd, _) = measure("repeat:3,0.5,cw:TEST", 2e6).unwrap();
             assert_eq!(rw, w);
             assert!((rd.unwrap() - 3.0 * (d.unwrap() + 0.5)).abs() < 1e-9);
             assert!(measure("repeat:3,0.5,carrier", 2e6).is_err(), "an endless signal is not repeated");
@@ -609,7 +610,9 @@ mod desktop {
             let path = std::env::temp_dir().join(format!("rustsdr-tx-graph-{}.json", std::process::id()));
             let g = r#"{"blocks": [{"id": "sig", "kind": "tx_signal", "params": {"signal": "tone:-100000"}}, {"id": "tx", "kind": "radio_sink"}], "edges": [["sig", 0, "tx", 0]]}"#;
             std::fs::write(&path, g).unwrap();
-            assert_eq!(measure(&format!("flow:{}", path.display()), 2e6), Ok((200e3, None)));
+            assert_eq!(measure(&format!("flow:{}", path.display()), 2e6), Ok((200e3, None, false)));
+            // A broadcast test signal is marked, so the gate sends it conducted only.
+            assert_eq!(measure("dvbt", 10e6).map(|m| m.2), Ok(true));
             assert!(measure(&format!("flow:{}", path.display()), 4e6).unwrap_err().contains("sample rate"));
             _ = std::fs::remove_file(path);
         }

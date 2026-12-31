@@ -387,3 +387,61 @@ fn a_painted_picture_shows_on_the_waterfall() {
     }
     std::fs::remove_file(png).unwrap();
 }
+
+/// Channel `id`'s events over `x` from its first sample: the OFDM receivers acquire as a signal
+/// starts, not after the digital silence [`receive`] puts first.
+fn events(register: fn(&mut sdr_plugin_api::Registry), id: &str, settings: Value, rate: f64, x: &[Complex32]) -> Vec<(String, Value)> {
+    let mut reg = sdr_plugin_api::Registry::default();
+    register(&mut reg);
+    let mut ch = reg.rx_channel(id).unwrap().create(settings, rate).unwrap();
+    let mut out = sdr_plugin_api::ChannelOutput::default();
+    for c in x.chunks(rate as usize / 100) {
+        ch.process(c, &mut out);
+    }
+    out.events.into_iter().map(|e| (e.kind.to_string(), e.payload)).collect()
+}
+
+/// `secs` of an endless `signal` at `rate`, peak 0.5.
+fn take(signal: &str, rate: f64, secs: f64) -> Vec<Complex32> {
+    let mut g = Generator::new(parse(signal).unwrap(), rate, 0.5).unwrap();
+    let mut x = vec![Complex32::default(); (secs * rate) as usize];
+    assert_eq!(g.fill(&mut x), x.len(), "{signal} ended");
+    x
+}
+
+#[test]
+fn dab_test_signal_decodes_and_is_conducted_only() {
+    const RATE: f64 = 2.4e6;
+    let sig = parse("dab:RustSDR Cable").unwrap();
+    assert!(sig.conducted_only() && sig.duration_s().is_none(), "an endless broadcast test signal");
+    assert_eq!(sig.fit_s(0.1), Ok(0.1), "a stream runs for the length asked, not in whole periods");
+    let x = take("dab:RustSDR Cable", RATE, 3.0);
+    check_width("dab:RustSDR Cable", &x, RATE);
+    let ev = events(sdr_ch_dab::register, "dab", json!({}), RATE, &x);
+    let ens = &ev.iter().rev().find(|e| e.0 == "dab_ensemble").expect("no ensemble").1;
+    assert_eq!((ens["label"].as_str(), ens["services"].as_array().map(Vec::len)), (Some("RustSDR Cable"), Some(2)), "{ens}");
+    // The dynamic label takes several of the 480 ms periods, so it decodes across their seams.
+    let dls = &ev.iter().rev().find(|e| e.0 == "dab_dls").expect("no dynamic label").1;
+    assert_eq!(dls["text"], "Now playing: a 1 kHz test tone (MPEG Layer II)");
+    let st = &ev.iter().rev().find(|e| e.0 == "dab_status").unwrap().1;
+    assert!(st["sync"] == true && st["fic_ok_ratio"].as_f64().unwrap() > 0.9, "{st}");
+    assert!(parse("dab:a label far too long for DAB").is_err());
+    assert!(parse("dab,id=N0CALL").is_err());
+    assert!(!parse("cw:TEST").unwrap().conducted_only() && !parse("carrier").unwrap().conducted_only());
+}
+
+#[test]
+fn dvbt_test_signal_decodes_across_its_repeats() {
+    let rate = 64e6 / 7.0;
+    let sig = parse("dvbt").unwrap();
+    assert!(sig.conducted_only() && sig.duration_s().is_none());
+    // 0.6 s is four of its two-super-frame periods.
+    let x = take("dvbt", rate, 0.6);
+    let ev = events(sdr_ch_dvbt::register, "dvbt", json!({ "freq_hz": 474e6 }), rate, &x);
+    let svc = &ev.iter().rev().find(|e| e.0 == "dvbt_services").expect("a service list").1["services"];
+    let names: Vec<&str> = svc.as_array().unwrap().iter().filter_map(|s| s["name"].as_str()).collect();
+    assert_eq!(names, ["RustSDR One", "RustSDR Radio"], "{svc}");
+    let st = &ev.iter().rev().find(|e| e.0 == "dvbt_status").expect("a status").1;
+    assert!(st["packets"].as_u64().unwrap() > 1000 && st["errors"].as_u64() == Some(0), "the period's seams cost no packet: {st}");
+}
+

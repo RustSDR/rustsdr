@@ -1,7 +1,8 @@
 //! Transmit signals from text, for the HackRF's transmit gate: voice from WAV files (AM, NFM, WFM,
 //! SSB) and the amateur digital modes built with the encoders already in the tree (CW, RTTY,
 //! PSK31, FT8/FT4, JS8, WSPR, SSTV, APRS, POCSAG), and fixed-code remote frames for your own
-//! devices (PT2262, EV1527, Intertechno), and a picture painted on the waterfall. [`parse`] gives an `sdr_dsp::siggen::Signal`
+//! devices (PT2262, EV1527, Intertechno), a picture painted on the waterfall, and DAB and DVB-T
+//! test signals for RustSDR's own receivers through a cable. [`parse`] gives an `sdr_dsp::siggen::Signal`
 //! for its `Generator`, and knows the test signals too.
 
 use sdr_dsp::modulate::{self as m, Baseband, MPX_RATE, NARROW_RATE};
@@ -37,7 +38,8 @@ pub const HELP: &str = "carrier, tone:HZ, two-tone:HZ,HZ, sweep:FROM,TO, chirp:F
 am:WAV, nfm:WAV[,DEV], wfm:WAV[,ps=NAME,pi=HEX], usb:WAV, lsb:WAV; cw:TEXT[,WPM], rtty:TEXT, psk31:TEXT, \
 ft8:MESSAGE, ft4:MESSAGE, js8:CALL,TEXT, wspr:CALL,GRID,DBM, sstv:IMAGE[,MODE], \
 aprs:SOURCE>DEST[,PATH]:TEXT, pocsag:RIC,TEXT; ook:pt2262,CODE[,N], ook:ev1527,ID,BUTTON[,N], \
-ook:intertechno,HOUSE,UNIT,on|off[,N]; paint:IMAGE[,SECONDS[,WIDTH]]; repeat:N,GAP_S,SIGNAL; add ,id=CALL to end with a CW identification";
+ook:intertechno,HOUSE,UNIT,on|off[,N]; paint:IMAGE[,SECONDS[,WIDTH]]; dab[:LABEL], dvbt (conducted only); \
+repeat:N,GAP_S,SIGNAL; add ,id=CALL to end with a CW identification";
 
 /// A signal from its text form ([`HELP`]). Files are read and the whole signal is built here.
 pub fn parse(s: &str) -> Result<Signal, String> {
@@ -162,6 +164,12 @@ pub fn parse(s: &str) -> Result<Signal, String> {
             let nrz = (0..(bits.len() as f64 * per) as usize).map(|i| if bits[(i as f64 / per) as usize] { -1.0 } else { 1.0 }).collect();
             Baseband::fm(s, &with_id(nrz, id, 800.0, NARROW_RATE), NARROW_RATE, 4500.0, 1800.0, 0.0)
         }
+        "dab" | "dvbt" => {
+            need(id.is_none(), "a broadcast test signal carries no CW identification")?;
+            let b = if kind == "dab" { dab(s, args)? } else { dvbt(s) };
+            // A period that repeats seamlessly, until Stop or the transmission's length.
+            return Ok(Signal::Repeat { signal: Box::new(Signal::Baseband(b)), times: 0, gap_s: 0.0 });
+        }
         "paint" => {
             need(id.is_none(), "a CW identification would not fit the picture; send one after it")?;
             paint(s, args)?
@@ -174,6 +182,49 @@ pub fn parse(s: &str) -> Result<Signal, String> {
         _ => return Signal::parse(s).map_err(|_| format!("unknown signal {s}: use {HELP}")),
     };
     Ok(Signal::Baseband(bb))
+}
+
+/// `dab[:LABEL]`: RustSDR's DAB test ensemble (the receiver tests' and the demo radio's: an MP2 and a
+/// DAB+ service with labels, dynamic label text, a slideshow and a programme guide) named LABEL, 480 ms
+/// at 2.048 MS/s that repeat seamlessly.
+fn dab(name: &str, label: &str) -> Result<Baseband, String> {
+    let label = match label.trim() {
+        "" => "RustSDR DAB",
+        l if l.len() <= 16 && l.bytes().all(|b| (0x20..0x7F).contains(&b)) => l,
+        l => return Err(format!("dab: the ensemble label is at most 16 plain characters: {l}")),
+    };
+    let iq = sdr_ch_dab::synth::ensemble(0xC0DE, label, &sdr_ch_dab::synth::demo_services(), 5);
+    Ok(broadcast(name, sdr_ch_dab::ofdm::RATE, iq))
+}
+
+/// `dvbt`: RustSDR's DVB-T test multiplex (the receiver tests': two services in PAT, PMT and SDT)
+/// for an 8 MHz channel, 2k, QPSK, rate 1/2, guard 1/4: two super-frames at the elementary rate
+/// that repeat seamlessly.
+fn dvbt(name: &str) -> Baseband {
+    use sdr_ch_dvbt::ofdm::{CodeRate, Constellation, Guard, Mode, elementary_rate};
+    use sdr_ch_dvbt::synth::{Params, Tx, test_packet};
+    let p = Params { mode: Mode::K2, guard: Guard(3), constellation: Constellation::Qpsk, rate: CodeRate::R12, cell_id: None };
+    // Two super-frames of 4 × 68 symbols carry 504 whole packets (2 bits a cell at rate 1/2), a
+    // multiple of the energy dispersal's 8.
+    const SYMBOLS: usize = 2 * 4 * 68;
+    let packets = (SYMBOLS * Mode::K2.cells() / (204 * 8)) as u64;
+    let mut tx = Tx::new(p);
+    let mut i = 0u64;
+    let mut next = || {
+        i += 1;
+        test_packet((i - 1) % packets)
+    };
+    // Periodic packets: the second period starts with every encoder and interleaver as it ends.
+    let iq = (0..2 * SYMBOLS).map(|_| tx.symbol(&mut next)).skip(SYMBOLS).flatten().collect();
+    broadcast(name, elementary_rate(8e6), iq)
+}
+
+/// A broadcast test signal at `rate`, its peak at full scale, for conducted mode only; its whole
+/// band counts as its width.
+fn broadcast(name: &str, rate: f64, mut iq: Vec<num_complex::Complex32>) -> Baseband {
+    let peak = iq.iter().fold(1e-9f32, |p, s| p.max(s.norm()));
+    iq.iter_mut().for_each(|s| *s /= peak);
+    Baseband { name: name.into(), rate, samples: iq.into(), fm_deviation_hz: None, half_width_hz: rate / 2.0, conducted_only: true }
 }
 
 /// `IMAGE[,SECONDS[,WIDTH]]`: the picture painted on a waterfall, WIDTH Hz wide (default
@@ -224,7 +275,7 @@ fn paint(name: &str, args: &str) -> Result<Baseband, String> {
     samples.truncate(total);
     let peak = samples.iter().fold(1e-9f32, |p, s| p.max(s.norm()));
     samples.iter_mut().for_each(|s| *s /= peak);
-    Ok(Baseband { name: name.into(), rate, samples: samples.into(), fm_deviation_hz: None, half_width_hz: rate / 2.0 })
+    Ok(Baseband { name: name.into(), rate, samples: samples.into(), fm_deviation_hz: None, half_width_hz: rate / 2.0, conducted_only: false })
 }
 
 /// A fixed-code remote's frame from `pt2262,CODE` (12 symbols of 0, 1 and F), `ev1527,ID,BUTTON` (5

@@ -1463,7 +1463,10 @@ digital mode: `cw:TEXT[,WPM]`, `rtty:TEXT`, `psk31:TEXT`, `ft8:MESSAGE`, `ft4:ME
 `pocsag:RIC,TEXT`; or a fixed-code frame for your own 433/868 MHz devices, sent N times as a
 remote does (default 10): `ook:pt2262,CODE[,N]` (12 symbols of 0, 1 and F), `ook:ev1527,ID,BUTTON[,N]`
 (5 hex digits and 1) or `ook:intertechno,HOUSE,UNIT,on|off[,N]` (A–P, 1–16); or `paint:IMAGE[,SECONDS[,WIDTH]]`, a PNG or JPEG painted on the waterfall (default
-10 s, 200 kHz wide, at most 30 s and 500 kHz). The SSB digital modes sit 1500 Hz above `--freq` (RTTY at 2210 Hz). `,id=CALL`
+10 s, 200 kHz wide, at most 30 s and 500 kHz); or a test signal for RustSDR's own receivers, in
+`--mode conducted` only (the gate refuses it in `srd` and `amateur`): `dab[:LABEL]` (the DAB test ensemble,
+`--rate` at least 2.048M) or `dvbt` (the DVB-T test multiplex for an 8 MHz channel, `--rate` at least
+9.143M), both sent until Ctrl-C or `--seconds`. The SSB digital modes sit 1500 Hz above `--freq` (RTTY at 2210 Hz). `,id=CALL`
 ends any of them with a CW identification. `repeat:N,GAP_S,SIGNAL` sends a message N times (1–1000)
 with GAP_S seconds of silence after each; N 0 repeats it as a beacon until Ctrl-C or `--seconds`
 (default the timeout), in whole messages. Without `--seconds` a voice file or message is sent

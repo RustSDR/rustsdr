@@ -1,6 +1,6 @@
 [package]
 name = "sdr-txmodes"
-description = "Transmit signals from text: voice from WAV files, the amateur digital modes and fixed-code remote frames, built with the encoders in the tree."
+description = "Transmit signals from text: voice from WAV files, the amateur digital modes, fixed-code remote frames, spectrum painting and broadcast test signals, built with the encoders in the tree."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,6 +18,8 @@ sdr-ch-aprs = { path = "../../plugins/channels/aprs" }
 sdr-ch-pager = { path = "../../plugins/channels/pager" }
 sdr-ch-sstv = { path = "../../plugins/channels/sstv" }
 sdr-ch-ism = { path = "../../plugins/channels/ism" }
+sdr-ch-dab = { path = "../../plugins/channels/dab" }
+sdr-ch-dvbt = { path = "../../plugins/channels/dvbt" }
 hound = "3.5.1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 num-complex.workspace = true

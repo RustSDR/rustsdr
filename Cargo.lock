@@ -6759,6 +6759,8 @@ dependencies = [
  "num-complex",
  "rustfft",
  "sdr-ch-aprs",
+ "sdr-ch-dab",
+ "sdr-ch-dvbt",
  "sdr-ch-fsk",
  "sdr-ch-ism",
  "sdr-ch-pager",

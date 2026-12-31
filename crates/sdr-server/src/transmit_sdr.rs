@@ -43,6 +43,7 @@ pub struct TransmitSdrArgs {
     /// aprs:SOURCE>DEST:TEXT, pocsag:RIC,TEXT (add ,id=CALL for a CW identification at the end);
     /// ook:pt2262,CODE[,N], ook:ev1527,ID,BUTTON[,N], ook:intertechno,HOUSE,UNIT,on|off[,N] (your
     /// own devices' fixed codes); paint:IMAGE[,SECONDS[,WIDTH]] (a picture on the waterfall);
+    /// dab[:LABEL], dvbt (test signals for the receivers, conducted mode only);
     /// repeat:N,GAP_S,SIGNAL (N 0: until Ctrl-C or the timeout);
     /// file:PATH (your own recording, at its own sample rate) or flow:PATH (a flowgraph saved in
     /// the app, ending in Radio sink). Offsets in Hz from the centre.
@@ -70,8 +71,9 @@ pub struct TransmitSdrArgs {
 
 type Source = Box<dyn FnMut(&mut [Complex32]) -> usize>;
 
-/// The samples to send, the width they occupy around the centre, and the seconds to send.
-fn source(signal: &str, rate: f64, seconds: Option<f64>, timeout: f64) -> Result<(Source, f64, f64), String> {
+/// The samples to send, the width they occupy around the centre, the seconds to send, and whether
+/// it is a broadcast test signal (conducted mode only).
+fn source(signal: &str, rate: f64, seconds: Option<f64>, timeout: f64) -> Result<(Source, f64, f64, bool), String> {
     if let Some(path) = signal.strip_prefix("file:") {
         let mut rec = sdr_dev_file::FileDevices::default().recording(path).map_err(|e| e.to_string())?;
         if (rec.rate - rate).abs() > 0.5 {
@@ -85,14 +87,14 @@ fn source(signal: &str, rate: f64, seconds: Option<f64>, timeout: f64) -> Result
             pos += n as u64;
             n
         };
-        return Ok((Box::new(src), rate, secs));
+        return Ok((Box::new(src), rate, secs, false));
     }
     if let Some(path) = signal.strip_prefix("flow:") {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
         let graph = serde_json::from_str(&text).map_err(|e| format!("{path} is not a flowgraph: {e}"))?;
         let mut g = sdr_ch_flow::TxGraph::new(graph, rate)?;
-        let (width, secs) = (g.width_hz, seconds.or(g.seconds).unwrap_or(1.0));
-        return Ok((Box::new(move |b: &mut [Complex32]| g.fill(b)), width, secs));
+        let (width, secs, conducted) = (g.width_hz, seconds.or(g.seconds).unwrap_or(1.0), g.conducted_only);
+        return Ok((Box::new(move |b: &mut [Complex32]| g.fill(b)), width, secs, conducted));
     }
     let sig = sdr_txmodes::parse(signal)?;
     let width = 2.0 * sig.half_width_hz(rate);
@@ -103,8 +105,9 @@ fn source(signal: &str, rate: f64, seconds: Option<f64>, timeout: f64) -> Result
         (None, Signal::Repeat { .. }) => sig.fit_s(timeout)?,
         (None, _) => 1.0,
     };
+    let conducted = sig.conducted_only();
     let mut g = Generator::new(sig, rate, LEVEL)?;
-    Ok((Box::new(move |b: &mut [Complex32]| g.fill(b)), width, seconds))
+    Ok((Box::new(move |b: &mut [Complex32]| g.fill(b)), width, seconds, conducted))
 }
 
 fn mode(a: &TransmitSdrArgs) -> Result<Mode, String> {
@@ -166,8 +169,8 @@ pub fn run(a: &TransmitSdrArgs, stop: &Arc<AtomicBool>) -> Result<(), String> {
     let mut tx = Transmitter::new();
     tx.timeout_s = a.timeout;
     tx.enable(Some(mode.clone()));
-    let (mut src, width_hz, seconds) = source(&a.signal, a.rate, a.seconds, a.timeout)?;
-    let plan = Plan { freq_hz: a.freq, rate: a.rate, width_hz, gain_db: a.gain, amp: false, seconds };
+    let (mut src, width_hz, seconds, conducted_only) = source(&a.signal, a.rate, a.seconds, a.timeout)?;
+    let plan = Plan { freq_hz: a.freq, rate: a.rate, width_hz, gain_db: a.gain, amp: false, seconds, conducted_only };
     match tx.check(&plan) {
         Ok(v) => println!("gate: allowed ({} mode): {v}", mode.name()),
         Err(e) => {
@@ -232,12 +235,20 @@ mod tests {
         assert!(bytes.chunks(2).all(|c| ((c[0] as i8 as f32).hypot(c[1] as i8 as f32) - 88.9).abs() < 1.5));
         std::fs::remove_file(&out).unwrap();
         // Protected band, outside the SRD segment, over the timeout, no callsign: refused, no file.
-        for bad in ["--freq 1090M --mode conducted", "--freq 440M", "--seconds 61", "--mode amateur --freq 144.3M"] {
+        // A broadcast test signal over the air, in SRD or amateur mode: refused, conducted only.
+        for bad in ["--freq 1090M --mode conducted", "--freq 440M", "--seconds 61", "--mode amateur --freq 144.3M", "--signal dab --rate 4M", "--signal dab --rate 4M --mode amateur --callsign OZ1ABC --freq 435M"] {
             let a = args(&format!("--out {} {bad}", out.display()));
             assert!(run(&a, &stop).is_err(), "{bad}");
             assert!(!out.exists(), "{bad}");
         }
         assert!(run(&args("--signal file:/nonexistent.cs8"), &stop).is_err());
+        // The gate's own words for the broadcast test signal, and conducted mode lets it through.
+        let a = args(&format!("--out {} --signal dvbt --rate 10M --freq 474M", out.display()));
+        let e = run(&a, &stop).unwrap_err();
+        assert!(e.contains("conducted mode"), "{e}");
+        run(&args(&format!("--out {} --signal dab --rate 4M --mode conducted --seconds 0.1", out.display())), &stop).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap().len(), 2 * 400_000);
+        std::fs::remove_file(&out).unwrap();
     }
 
     /// A saved flowgraph ending in Radio sink feeds the transmission, as in the Transmit tab.
@@ -336,7 +347,7 @@ mod tests {
         let sender = std::thread::spawn(|| {
             let mut tx = Transmitter::new();
             tx.enable(Some(Mode::Srd { antenna_dbi: 0.0 }));
-            let plan = Plan { freq_hz: F, rate: 2e6, width_hz: 0.0, gain_db: 0, amp: false, seconds: 1.0 };
+            let plan = Plan { freq_hz: F, rate: 2e6, width_hz: 0.0, gain_db: 0, amp: false, seconds: 1.0, conducted_only: false };
             let mut g = Generator::new(Signal::Carrier, 2e6, LEVEL).unwrap();
             let info = DeviceInfo { driver: "hackrf".into(), id: String::new(), label: String::new() };
             tx.transmit(&plan, || sdr_dev_hackrf::HackRfPlugin.open_tx(&info), &mut |b: &mut [Complex32]| {
