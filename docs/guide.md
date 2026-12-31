@@ -1445,7 +1445,8 @@ rustsdr packet-bbs --bbs 127.0.0.1:2323 --call OZ1ABC-1 --licence amateur --dial
 
 `transmit-sdr` sends a test signal from a HackRF (TRANSMISSION.md, *HackRF transmit for learning*):
 `--signal` is `carrier`, `tone:HZ`, `two-tone:HZ,HZ`, `sweep:FROM,TO` (1 s), `chirp:FROM,TO` (1 ms),
-`noise` or `file:PATH` (your own recording, at its own `--rate`), voice from a WAV file (`am:`,
+`noise`, `file:PATH` (your own recording, at its own `--rate`) or `flow:PATH` (a flowgraph saved in
+the app, ending in Radio sink), voice from a WAV file (`am:`,
 `nfm:FILE[,DEV]`, `wfm:` (stereo files get stereo with the pilot), `usb:`, `lsb:`) or an amateur
 digital mode: `cw:TEXT[,WPM]`, `rtty:TEXT`, `psk31:TEXT`, `ft8:MESSAGE`, `ft4:MESSAGE`,
 `js8:CALL,TEXT`, `wspr:CALL,GRID,DBM`, `sstv:IMAGE[,MODE]`, `aprs:SOURCE>DEST:TEXT` or

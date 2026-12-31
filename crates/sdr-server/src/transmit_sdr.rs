@@ -41,7 +41,8 @@ pub struct TransmitSdrArgs {
     /// (am:WAV, nfm:WAV[,DEV], wfm:WAV, usb:WAV, lsb:WAV); cw:TEXT[,WPM], rtty:TEXT, psk31:TEXT,
     /// ft8:MESSAGE, ft4:MESSAGE, js8:CALL,TEXT, wspr:CALL,GRID,DBM, sstv:IMAGE[,MODE],
     /// aprs:SOURCE>DEST:TEXT, pocsag:RIC,TEXT (add ,id=CALL for a CW identification at the end);
-    /// or file:PATH (your own recording, at its own sample rate). Offsets in Hz from the centre.
+    /// file:PATH (your own recording, at its own sample rate) or flow:PATH (a flowgraph saved in
+    /// the app, ending in Radio sink). Offsets in Hz from the centre.
     #[arg(long)]
     pub signal: String,
     /// TX gain, dB (0–47; each mode caps it).
@@ -81,6 +82,13 @@ fn source(signal: &str, rate: f64, seconds: Option<f64>) -> Result<(Source, f64,
             n
         };
         return Ok((Box::new(src), rate, secs));
+    }
+    if let Some(path) = signal.strip_prefix("flow:") {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+        let graph = serde_json::from_str(&text).map_err(|e| format!("{path} is not a flowgraph: {e}"))?;
+        let mut g = sdr_ch_flow::TxGraph::new(graph, rate)?;
+        let (width, secs) = (g.width_hz, seconds.or(g.seconds).unwrap_or(1.0));
+        return Ok((Box::new(move |b: &mut [Complex32]| g.fill(b)), width, secs));
     }
     let sig = sdr_txmodes::parse(signal)?;
     let width = 2.0 * sig.half_width_hz(rate);
@@ -220,6 +228,20 @@ mod tests {
             assert!(!out.exists(), "{bad}");
         }
         assert!(run(&args("--signal file:/nonexistent.cs8"), &stop).is_err());
+    }
+
+    /// A saved flowgraph ending in Radio sink feeds the transmission, as in the Transmit tab.
+    #[test]
+    fn dry_run_sends_a_flowgraph() {
+        let dir = std::env::temp_dir();
+        let (graph, out) = (dir.join(format!("rustsdr_transmit_sdr_{}.json", std::process::id())), dir.join(format!("rustsdr_transmit_sdr_flow_{}.cs8", std::process::id())));
+        let g = r#"{"blocks": [{"id": "sig", "kind": "tx_signal", "params": {"signal": "tone:100000"}}, {"id": "tx", "kind": "radio_sink"}], "edges": [["sig", 0, "tx", 0]]}"#;
+        std::fs::write(&graph, g).unwrap();
+        run(&args(&format!("--out {} --signal flow:{}", out.display(), graph.display())), &Arc::default()).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap().len(), 2 * 200_000);
+        assert!(run(&args("--signal flow:/nonexistent.json"), &Arc::default()).is_err());
+        _ = std::fs::remove_file(graph);
+        _ = std::fs::remove_file(out);
     }
 
     /// A message mode sends the whole message without --seconds, then stops.

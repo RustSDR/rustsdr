@@ -37,7 +37,8 @@ What changed for users, newest first. The git history has the detail.
   count starts when it goes on air.
 - Flowgraph transmit blocks: Transmit signal, AM and FM modulators and Radio sink. A graph never
   transmits from a receiver; *Send graph…* opens it in the Transmit tab as `flow:`, which sends it
-  only through the same gate, after Enable transmit and a click on Send.
+  only through the same gate, after Enable transmit and a click on Send; `rustsdr transmit-sdr
+  --signal flow:PATH` sends a saved graph from the command line.
 - HackRF transmit for learning, behind one gate: conducted, licence-free SRD and amateur modes,
   protected bands refused in every mode, power caps, duty cycle, timeout, a log and Stop.
 - A Transmit tab: Enable per session, mode, frequency, gain up to the cap, the gate's verdict live,

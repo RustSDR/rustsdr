@@ -501,8 +501,8 @@ APRS decoder now runs on the same code, so the AFSK1200 example decodes exactly 
   and the dry run. Loading, opening or running a graph never sends; assistants cannot reach Send.
 - **Deviations:** the AM and FM modulators work sample by sample with no band-limiting or
   pre-emphasis of their own (the Transmit signal block's voice modes have them); a graph built from
-  them counts the whole sample rate, so the gate errs wide. `rustsdr transmit-sdr` does not take
-  `flow:` yet.
+  them counts the whole sample rate, so the gate errs wide. `rustsdr transmit-sdr --signal flow:PATH` sends a saved
+  graph through the same gate.
 
 ## Receiver graphs never transmit
 
