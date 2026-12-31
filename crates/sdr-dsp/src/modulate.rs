@@ -144,6 +144,113 @@ impl Baseband {
     }
 }
 
+/// Voice from a live source such as a microphone, modulated as it comes and resampled to the IQ
+/// rate: the filters and widths of [`Baseband::am`], [`Baseband::fm`] and [`Baseband::ssb`], at a
+/// fixed gain with a clipper in place of their peak normalising (the loudest sound is not known
+/// ahead). Full-scale input swings the carrier fully.
+// shortcut: no compressor or microphone gain; add one if quiet microphones come out too weak.
+pub struct Live {
+    mode: LiveMode,
+    to_work: Resampler,
+    filter: FftFilter,
+    /// Pre-emphasis coefficient (0: none) and the last input.
+    pre: (f32, f32),
+    up: (Resampler, Resampler),
+    /// FM: radians per IQ sample at full swing, and the phase.
+    step: f64,
+    phase: f64,
+    /// The signal lies within the centre ± this, Hz (40 dB down).
+    pub half_width_hz: f64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum LiveMode {
+    Am,
+    Fm,
+    Ssb,
+}
+
+impl Live {
+    fn new(mode: LiveMode, audio_rate: f64, iq_rate: f64, rate: f64, taps: &[Complex32], half_width_hz: f64) -> Self {
+        Self {
+            mode,
+            to_work: Resampler::new(audio_rate, rate),
+            filter: FftFilter::new(taps),
+            pre: (0.0, 0.0),
+            up: (Resampler::new(rate, iq_rate), Resampler::new(rate, iq_rate)),
+            step: 0.0,
+            phase: 0.0,
+            half_width_hz,
+        }
+    }
+
+    /// AM as [`Baseband::am`]: audio at `audio_rate` low-passed to `audio_hz`, 90 % at full scale.
+    pub fn am(audio_rate: f64, iq_rate: f64, audio_hz: f64) -> Self {
+        Self::new(LiveMode::Am, audio_rate, iq_rate, NARROW_RATE, &lowpass(audio_hz, NARROW_RATE), audio_hz + edge(NARROW_RATE))
+    }
+
+    /// FM as [`Baseband::fm`] at the working `rate` (pre-emphasis `tau_s`, then the clipper, then the
+    /// low-pass at `audio_hz`), full scale at `deviation_hz`.
+    pub fn fm(audio_rate: f64, iq_rate: f64, rate: f64, deviation_hz: f64, audio_hz: f64, tau_s: f64) -> Self {
+        let mut l = Self::new(LiveMode::Fm, audio_rate, iq_rate, rate, &lowpass(audio_hz, rate), fm_half_width(deviation_hz, audio_hz + edge(rate)));
+        if tau_s > 0.0 {
+            l.pre.0 = (1.0 - (-1.0 / (rate * tau_s)).exp()) as f32;
+        }
+        l.step = TAU * deviation_hz / iq_rate;
+        l
+    }
+
+    /// SSB as [`Baseband::ssb`]: `lo`–`hi` Hz above the carrier (USB) or below it.
+    pub fn ssb(audio_rate: f64, iq_rate: f64, lo: f64, hi: f64, upper: bool) -> Self {
+        let r = NARROW_RATE;
+        let taps = if upper { bandpass_taps(TAPS, lo / r, hi / r) } else { bandpass_taps(TAPS, -hi / r, -lo / r) };
+        Self::new(LiveMode::Ssb, audio_rate, iq_rate, r, &taps, hi + edge(r))
+    }
+
+    /// Modulates `audio` (at the audio rate, ±1 full scale) and appends its IQ, peak `level`, to
+    /// `out`. The filters hold back a little, so the IQ comes a block behind the audio.
+    pub fn push(&mut self, audio: &[f32], level: f32, out: &mut Vec<Complex32>) {
+        let mut work = Vec::new();
+        self.to_work.process(audio, &mut work);
+        let (a, prev) = &mut self.pre;
+        let clipped: Vec<Complex32> = work
+            .into_iter()
+            .map(|mut s| {
+                if *a > 0.0 {
+                    (s, *prev) = (*prev + (s - *prev) / *a, s);
+                }
+                Complex32::new(s.clamp(-1.0, 1.0), 0.0)
+            })
+            .collect();
+        let mut filtered = Vec::new();
+        self.filter.process(&clipped, &mut filtered);
+        // The filters may overshoot the clipper a little: FM and SSB keep 10 % in hand.
+        let (re, im): (Vec<f32>, Vec<f32>) = filtered
+            .iter()
+            .map(|c| match self.mode {
+                LiveMode::Am => (0.5 + 0.45 * c.re, 0.0),
+                LiveMode::Fm => (0.9 * c.re, 0.0),
+                // A one-sided filter keeps half of a real tone's amplitude.
+                LiveMode::Ssb => (1.8 * c.re, 1.8 * c.im),
+            })
+            .unzip();
+        let (mut i, mut q) = (Vec::new(), Vec::new());
+        self.up.0.process(&re, &mut i);
+        if self.mode == LiveMode::Fm {
+            for m in i {
+                self.phase = (self.phase + self.step * f64::from(m)) % TAU;
+                out.push(Complex32::from_polar(level, self.phase as f32));
+            }
+            return;
+        }
+        self.up.1.process(&im, &mut q);
+        out.extend(i.into_iter().zip(q).map(|(i, q)| {
+            let c = Complex32::new(i, q);
+            c / c.norm().max(1.0) * level
+        }));
+    }
+}
+
 /// RDS: the subcarrier, and the half-width its biphase data is held to (IEC 62106: 2.4 kHz).
 const RDS_HZ: f64 = 57e3;
 const RDS_HALF_HZ: f64 = 2.4e3;

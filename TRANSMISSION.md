@@ -86,6 +86,11 @@ sends today.
   - Voice from a WAV file: `am:` (3 kHz audio), `nfm:` (2.5 kHz deviation or `nfm:FILE,DEV`, 750 µs
     pre-emphasis, 3 kHz audio), `wfm:` (75 kHz, 50 µs; stereo with the 19 kHz pilot when the file is
     stereo; `,ps=NAME,pi=HEX` adds RDS at 57 kHz, the station name in groups 0A, band-limited to ±2.4 kHz), `usb:` and `lsb:` (300–2700 Hz).
+  - Voice from the microphone in the Transmit tab (desktop): `am:mic`, `nfm:mic[,DEV]`, `wfm:mic`
+    (mono), `usb:mic` and `lsb:mic` (`sdr_dsp::modulate::Live`): the default sound input, opened on
+    a thread of its own, modulated block by block with the file modes' filters and widths, at a
+    fixed gain with a clipper before the filter (so loud sound cannot widen the signal); an
+    endless signal, so it runs until Stop or the Length, at most the timeout. Not on the command line.
   - `cw:TEXT[,WPM]` (the carrier keyed with 5 ms raised-cosine edges); on USB at 1500 Hz audio, so
     the RF is the dial plus that: `rtty:` (45.45 Bd, 170 Hz, at 2210 Hz), `psk31:`, `ft8:`, `ft4:`,
     `js8:CALL,TEXT`, `wspr:CALL,GRID,DBM` and `sstv:IMAGE[,MODE]` (Robot 36 unless named);

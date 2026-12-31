@@ -32,6 +32,8 @@ What changed for users, newest first. The git history has the detail.
   `rustsdr/tracker`. A small page at `GET /api/track` draws the path and the battery over time.
 
 ### Transmit
+- Voice from the microphone in the Transmit tab: `am:mic`, `nfm:mic`, `wfm:mic`, `usb:mic` and
+  `lsb:mic` send your sound input live until Stop or the timeout.
 - DAB and DVB-T test signals for your own receivers through a cable: `dab[:LABEL]` and `dvbt`, built
   by the receivers' own test transmitters and sent until Stop; the gate allows them in conducted mode
   only.

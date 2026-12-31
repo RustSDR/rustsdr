@@ -33,9 +33,10 @@ const OOK_REPEATS: usize = 10;
 const REPEAT_MAX: u32 = 1000;
 const GAP_MAX_S: f64 = 3600.0;
 
-/// The signals [`parse`] knows, for help texts and errors.
+/// The signals [`parse`] knows, for help texts and errors (voice from the microphone is sent by
+/// the Transmit tab only, through [`live`]).
 pub const HELP: &str = "carrier, tone:HZ, two-tone:HZ,HZ, sweep:FROM,TO, chirp:FROM,TO, noise; \
-am:WAV, nfm:WAV[,DEV], wfm:WAV[,ps=NAME,pi=HEX], usb:WAV, lsb:WAV; cw:TEXT[,WPM], rtty:TEXT, psk31:TEXT, \
+am:WAV, nfm:WAV[,DEV], wfm:WAV[,ps=NAME,pi=HEX], usb:WAV, lsb:WAV; am:mic, nfm:mic[,DEV], wfm:mic, usb:mic, lsb:mic; cw:TEXT[,WPM], rtty:TEXT, psk31:TEXT, \
 ft8:MESSAGE, ft4:MESSAGE, js8:CALL,TEXT, wspr:CALL,GRID,DBM, sstv:IMAGE[,MODE], \
 aprs:SOURCE>DEST[,PATH]:TEXT, pocsag:RIC,TEXT; ook:pt2262,CODE[,N], ook:ev1527,ID,BUTTON[,N], \
 ook:intertechno,HOUSE,UNIT,on|off[,N]; paint:IMAGE[,SECONDS[,WIDTH]]; dab[:LABEL], dvbt (conducted only); \
@@ -43,6 +44,9 @@ repeat:N,GAP_S,SIGNAL; add ,id=CALL to end with a CW identification";
 
 /// A signal from its text form ([`HELP`]). Files are read and the whole signal is built here.
 pub fn parse(s: &str) -> Result<Signal, String> {
+    if is_live(s) {
+        return Err(format!("{s} is voice from the microphone: the Transmit tab sends it"));
+    }
     let (kind, args) = s.split_once(':').unwrap_or((s, ""));
     if kind == "repeat" {
         return repeat(args);
@@ -356,6 +360,34 @@ fn rds_options(args: &str) -> Result<(&str, Option<Rds>), String> {
         _ => return Err("wfm: RDS needs both ps=NAME and pi=HEX".into()),
     };
     Ok((file, rds))
+}
+
+/// Voice from the microphone: `am:mic`, `nfm:mic[,DEV]`, `wfm:mic` (mono), `usb:mic` or `lsb:mic`.
+pub fn is_live(signal: &str) -> bool {
+    live_parts(signal).is_some()
+}
+
+fn live_parts(signal: &str) -> Option<(&str, &str)> {
+    let (kind, args) = signal.split_once(':')?;
+    let (mic, rest) = args.split_once(',').unwrap_or((args, ""));
+    (["am", "nfm", "wfm", "usb", "lsb"].contains(&kind) && mic.trim() == "mic").then_some((kind, rest))
+}
+
+/// The modulator for a microphone signal ([`is_live`]) whose sound comes at `audio_rate`, sent at
+/// `iq_rate`: the same audio band, deviation and pre-emphasis as the mode from a file.
+pub fn live(signal: &str, audio_rate: f64, iq_rate: f64) -> Result<m::Live, String> {
+    let (kind, rest) = live_parts(signal).ok_or(format!("{signal} is not voice from the microphone"))?;
+    let dev = match rest.trim() {
+        "" => 2500.0,
+        d if kind == "nfm" => d.parse::<f64>().ok().filter(|d| (100.0..=10e3).contains(d)).ok_or("nfm: deviation 100–10000 Hz")?,
+        _ => return Err(format!("{kind}:mic takes no options")),
+    };
+    Ok(match kind {
+        "am" => m::Live::am(audio_rate, iq_rate, SPEECH_HZ),
+        "nfm" => m::Live::fm(audio_rate, iq_rate, NARROW_RATE, dev, SPEECH_HZ, 750e-6),
+        "wfm" => m::Live::fm(audio_rate, iq_rate, MPX_RATE, 75e3, 15e3, 50e-6),
+        _ => m::Live::ssb(audio_rate, iq_rate, SSB_LO, SSB_HI, kind == "usb"),
+    })
 }
 
 /// `N,GAP_S,SIGNAL`: a message (its own `,id=` included) N times, GAP_S of silence after each; N 0

@@ -164,9 +164,85 @@ mod desktop {
         ["WAV", "IMAGE", "PATH"].iter().any(|f| kind.contains(&format!(":{f}")))
     }
 
+    /// Longest wait for the microphone before silence fills in.
+    const MIC_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+
+    /// Ends the microphone's thread (and so its stream) when the transmission drops its source.
+    struct MicClosed(Arc<AtomicBool>);
+
+    impl Drop for MicClosed {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Voice from the microphone (`am:mic` …): the system's default sound input, opened on a thread
+    /// of its own that keeps the stream until the transmission drops the source, modulated as it
+    /// comes; silence fills in when the sound card falls behind. Its width too.
+    fn mic_source(signal: &str, rate: f64) -> Result<(Source, f64), String> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let s = stop.clone();
+        std::thread::spawn(move || match sdr_audio::capture(None) {
+            Ok((_stream, mic, mic_rate)) => {
+                if tx.send(Ok((mic, mic_rate))).is_ok() {
+                    while !s.load(Ordering::Relaxed) {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                }
+            }
+            Err(e) => _ = tx.send(Err(format!("microphone: {e}"))),
+        });
+        let (mut mic, mic_rate) = rx.recv().map_err(|_| "the microphone could not be opened".to_string())??;
+        let mut live = sdr_txmodes::live(signal, mic_rate, rate)?;
+        let (width, closed) = (2.0 * live.half_width_hz, MicClosed(stop));
+        let (mut queue, mut audio, mut iq) = (std::collections::VecDeque::new(), Vec::new(), Vec::new());
+        let src = move |b: &mut [Complex32]| {
+            let _open = &closed;
+            let t = std::time::Instant::now();
+            while queue.len() < b.len() {
+                audio.clear();
+                while let Ok(v) = mic.pop() {
+                    audio.push(v);
+                }
+                if audio.is_empty() {
+                    if t.elapsed() > MIC_WAIT {
+                        queue.resize(b.len(), Complex32::default());
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    continue;
+                }
+                live.push(&audio, LEVEL, &mut iq);
+                queue.extend(iq.drain(..));
+            }
+            let n = b.len();
+            for (o, s) in b.iter_mut().zip(queue.drain(..n)) {
+                *o = s;
+            }
+            n
+        };
+        Ok((Box::new(src), width))
+    }
+
+    /// The width of voice from the microphone, without opening it (the sound card's rate does not
+    /// change it).
+    fn mic_width(signal: &str, rate: f64) -> Result<f64, String> {
+        let half = sdr_txmodes::live(signal, 48_000.0, rate)?.half_width_hz;
+        if half > rate / 2.0 {
+            return Err(format!("{signal} does not fit in {rate} Hz of bandwidth (± half the sample rate)"));
+        }
+        Ok(2.0 * half)
+    }
+
     /// The samples to send (ending with the message), the width they take around the centre, the
     /// seconds to send, and whether it is a broadcast test signal (conducted mode only).
     fn source(signal: &str, rate: f64, seconds: f64) -> Result<(Source, f64, f64, bool), String> {
+        if sdr_txmodes::is_live(signal) {
+            mic_width(signal, rate)?;
+            let (src, width) = mic_source(signal, rate)?;
+            return Ok((src, width, seconds, false));
+        }
         if let Some(path) = signal.strip_prefix("file:") {
             let mut rec = sdr_dev_file::FileDevices::default().recording(path).map_err(|e| e.to_string())?;
             if (rec.rate - rate).abs() > 0.5 {
@@ -198,6 +274,9 @@ mod desktop {
     fn measure(signal: &str, rate: f64) -> super::Measured {
         if signal.starts_with("file:") {
             return Ok((rate, None, false));
+        }
+        if sdr_txmodes::is_live(signal) {
+            return Ok((mic_width(signal, rate)?, None, false));
         }
         if let Some(path) = signal.strip_prefix("flow:") {
             let g = tx_graph(path, rate)?;
@@ -512,6 +591,9 @@ mod desktop {
                 if let Some(m) = message_s.filter(|m| *m > self.sdr_tx.timeout_s) {
                     ui.label(RichText::new(format!("The message takes {m:.1} s, longer than the {:.0} s timeout: raise the timeout to send it.", self.sdr_tx.timeout_s)).small().color(theme::WARN));
                 }
+                if sdr_txmodes::is_live(&self.sdr_tx.signal) {
+                    ui.label(RichText::new("Sends your default sound input (the microphone) until Stop or the Length; loud sound is clipped, so keep it moderate.").small().color(theme::WARN));
+                }
                 if self.sdr_tx.signal.starts_with("repeat:0,") {
                     ui.label(RichText::new("Repeats until Stop or the Length, in whole messages (the Length at most the timeout).").small().color(theme::WARN));
                 }
@@ -611,6 +693,10 @@ mod desktop {
             let g = r#"{"blocks": [{"id": "sig", "kind": "tx_signal", "params": {"signal": "tone:-100000"}}, {"id": "tx", "kind": "radio_sink"}], "edges": [["sig", 0, "tx", 0]]}"#;
             std::fs::write(&path, g).unwrap();
             assert_eq!(measure(&format!("flow:{}", path.display()), 2e6), Ok((200e3, None, false)));
+            // Voice from the microphone: its mode's width without opening the sound card, no length of its own.
+            assert!(k.iter().any(|x| x == "nfm:mic[,DEV]"), "{k:?}");
+            assert_eq!(measure("usb:mic", 2e6).map(|m| (m.1, m.2)), Ok((None, false)));
+            assert!(measure("usb:mic", 2e6).unwrap().0 < 10e3 && measure("am:mic,5", 2e6).is_err());
             // A broadcast test signal is marked, so the gate sends it conducted only.
             assert_eq!(measure("dvbt", 10e6).map(|m| m.2), Ok(true));
             assert!(measure(&format!("flow:{}", path.display()), 4e6).unwrap_err().contains("sample rate"));

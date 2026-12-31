@@ -596,11 +596,13 @@ from Settings › Transmit; put a filter for the band on the HackRF). The tab ta
 is sent, what to send, then Enable and Send. Set the frequency, power (the gain; the cap for this plan
 shows beside it) and length; the sample rate, timeout and dry run are under *More transmit settings*
 in Simple mode. Set the signal: pick one from the
-list (the test signals, voice from a WAV file, CW, RTTY, PSK31, FT8, FT4, JS8, WSPR, SSTV, APRS,
+list (the test signals, voice from a WAV file or from the microphone, CW, RTTY, PSK31, FT8, FT4, JS8, WSPR, SSTV, APRS,
 POCSAG, a message repeated N times with GAP_S seconds of silence after each as
 `repeat:N,GAP_S,SIGNAL`, which the Packet error rate tab's 📶 Send test packets… fills in, one of
 your own recordings, or a flowgraph saved with a Radio sink as `flow:FILE`, which the Flowgraph
-tab's 📶 Send graph… fills in) or type it as for `--signal`. A message sends for its own
+tab's 📶 Send graph… fills in) or type it as for `--signal`. `am:mic`, `nfm:mic[,DEV]`, `wfm:mic` (mono),
+`usb:mic` and `lsb:mic` send your default sound input live, with the same filters as from a file, until
+Stop or the length (the tab only, not `transmit-sdr`); loud sound is clipped. A message sends for its own
 length, shown in the tab, with a warning when it is longer than the timeout (long SSTV modes need a
 higher one). FT8, FT4, JS8 and WSPR start when you click, not at the next slot: click on a slot
 boundary. The gate's verdict shows as you change anything: the segment it lies in, or why it is

@@ -24,7 +24,10 @@ fn iq(signal: &str, rate: f64) -> Vec<Complex32> {
 /// The signal 40 dB down (10 Hz resolution, averaged over the whole signal) lies within the half
 /// width the gate is told.
 fn check_width(signal: &str, x: &[Complex32], rate: f64) {
-    let half = parse(signal).unwrap().half_width_hz(rate);
+    check_half_width(signal, parse(signal).unwrap().half_width_hz(rate), x, rate);
+}
+
+fn check_half_width(signal: &str, half: f64, x: &[Complex32], rate: f64) {
     let n = (rate / 10.0) as usize;
     let fft = FftPlanner::new().plan_fft_forward(n);
     let mut psd = vec![0.0f64; n];
@@ -445,3 +448,38 @@ fn dvbt_test_signal_decodes_across_its_repeats() {
     assert!(st["packets"].as_u64().unwrap() > 1000 && st["errors"].as_u64() == Some(0), "the period's seams cost no packet: {st}");
 }
 
+
+#[test]
+fn microphone_voice_streams_through_each_mode() {
+    const RATE: f64 = 250_000.0;
+    const MIC: f64 = 48_000.0;
+    // A microphone's 1 kHz tone at a fifth of full scale, in the 10 ms blocks a sound card gives.
+    let audio: Vec<f32> = (0..2 * MIC as usize).map(|i| 0.2 * (TAU * 1000.0 * i as f64 / MIC).sin() as f32).collect();
+    for (signal, mode) in [("am:mic", "Am"), ("nfm:mic", "Nfm"), ("nfm:mic,3000", "Nfm"), ("usb:mic", "Usb"), ("lsb:mic", "Lsb")] {
+        assert!(is_live(signal) && parse(signal).unwrap_err().contains("Transmit tab"), "{signal}");
+        let mut live = live(signal, MIC, RATE).unwrap();
+        let mut x = Vec::new();
+        for block in audio.chunks(480) {
+            live.push(block, 0.5, &mut x);
+        }
+        // What the filters hold back is a fraction of a second.
+        assert!((x.len() as f64 / RATE - 2.0).abs() < 0.2, "{signal}: {} s of IQ", x.len() as f64 / RATE);
+        assert!(x.iter().all(|s| s.norm() <= 0.5001), "{signal}: above the level");
+        check_half_width(signal, live.half_width_hz, &x, RATE);
+        let settings = json!({ "mode": mode, "bandwidth_hz": if mode == "Am" { 10_000.0 } else { 12_500.0 }, "nfm_deviation_hz": 2500.0, "deemphasis_us": 750.0 });
+        let settings = if mode.ends_with("sb") { json!({ "mode": mode }) } else { settings };
+        let (out, ..) = receive(sdr_ch_radio::register, "radio", settings, RATE, &x);
+        let (one, three) = (tone(&out, 1000.0), tone(&out, 3000.0));
+        assert!(one > 0.05 && three < 0.1 * one, "{signal}: 1 kHz {one:.3}, 3 kHz {three:.3}");
+    }
+    // Wide FM from the microphone: mono, 75 kHz.
+    let mut wfm = live("wfm:mic", MIC, 1e6).unwrap();
+    assert!(wfm.half_width_hz > 75e3 && wfm.half_width_hz < 500e3);
+    let mut x = Vec::new();
+    wfm.push(&audio, 0.5, &mut x);
+    check_half_width("wfm:mic", wfm.half_width_hz, &x, 1e6);
+    for bad in ["cw:mic", "am:mic,3000", "nfm:mic,50", "am:microphone.wav"] {
+        assert!(live(bad, MIC, RATE).is_err(), "{bad}");
+    }
+    assert!(!is_live("am:talk.wav") && !is_live("am:microphone.wav"));
+}
