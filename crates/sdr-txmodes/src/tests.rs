@@ -407,6 +407,47 @@ fn frames_for_your_own_nodes_and_devices_decode() {
     }
 }
 
+/// Frames in the ISM channel's own layouts decode as it reads them; security devices are refused.
+#[test]
+fn ism_layouts_decode_and_security_devices_are_refused() {
+    const RATE: f64 = 1_000_000.0;
+    for (signal, protocol, id, channel, cmd, value) in [
+        ("ism:newkaku,id=123456,unit=5,cmd=on", "newkaku", "0123456", Some("5"), Some("ON"), None),
+        ("ism:newkaku,id=3FFFFFF,unit=0,cmd=alloff", "newkaku", "3FFFFFF", Some("0"), Some("ALLOFF"), None),
+        ("ism:newkaku,id=ABCDEF,unit=15,cmd=dim,dim=9", "newkaku", "0ABCDEF", Some("15"), Some("DIM"), Some(("dim", 9.0))),
+        ("ism:alecto_v3,id=B7,temp=-12.3,hum=56", "alecto_v3", "B7", None, None, Some(("temperature_c", -12.3))),
+        ("ism:conrad_pool,id=00AB,temp=25.3", "conrad_pool", "00AB", None, None, Some(("temperature_c", 25.3))),
+    ] {
+        let x = iq(signal, RATE);
+        let mut x: Vec<Complex32> = x.iter().enumerate().map(|(i, s)| s * Complex32::from_polar(1.0, (TAU * 100e3 * i as f64 / RATE) as f32)).collect();
+        x.resize(x.len() + RATE as usize, Complex32::default());
+        let (_, _, ev) = receive(sdr_ch_ism::register, "ism", Value::Null, RATE, &x);
+        let d = &ev.iter().find(|e| e.0 == "ism").unwrap_or_else(|| panic!("{signal}: nothing decoded")).1;
+        assert_eq!((d["protocol"].as_str(), d["id"].as_str(), d["channel"].as_str(), d["cmd"].as_str()), (Some(protocol), Some(id), channel, cmd), "{signal}: {d}");
+        if let Some((k, v)) = value {
+            assert_eq!(d["values"][k].as_f64(), Some(v), "{signal}: {d}");
+        }
+    }
+    assert_eq!(parse("ism:conrad_pool,id=1,temp=20").unwrap().refused(), Refused { srd: false, amateur: true });
+    // Every car key, gate and garage remote, alarm, blind and tyre sensor layout by name, and the
+    // rolling-code remotes of the main table.
+    use sdr_ch_ism::{alarms, blinds, carkeys, decoders, gates, tpms};
+    let rolling = decoders::PROTOCOLS.iter().map(|p| p.name).filter(|n| carkeys::rolling(n));
+    let never = [carkeys::PROTOCOLS, gates::PROTOCOLS, alarms::PROTOCOLS, blinds::PROTOCOLS, tpms::PROTOCOLS];
+    assert!(rolling.clone().count() > 0);
+    for name in never.iter().flat_map(|p| p.iter().map(|p| p.name)).chain(rolling).chain(["dooya_v4", "car_alarm_remote", "CAR_ALARM_REMOTE"]) {
+        let e = parse(&format!("ism:{name},id=1")).unwrap_err();
+        assert!(e.contains("never sent"), "{name}: {e}");
+    }
+    for bad in [
+        "ism:newkaku,id=4000000,unit=1,cmd=on", "ism:newkaku,id=1,unit=16,cmd=on", "ism:newkaku,id=1,unit=1,cmd=dim", "ism:newkaku,id=1,unit=1,cmd=up",
+        "ism:alecto_v3,id=100,temp=1,hum=1", "ism:alecto_v3,id=1,temp=1,hum=101", "ism:alecto_v3,id=1,temp=1", "ism:conrad_pool,id=1,temp=60",
+        "ism:conrad_pool,id=1,temp=1,colour=red", "ism:conrad_pool,id=1,temp", "ism:nexus,id=1", "ism:", "ism:conrad_pool,id=1,temp=1,id=CALL",
+    ] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
+}
+
 #[test]
 fn a_painted_picture_shows_on_the_waterfall() {
     const RATE: f64 = 400_000.0;
@@ -552,6 +593,7 @@ fn the_gate_follows_the_table_per_mode() {
         ("repeat:2,1,pocsag:1234,HI".into(), [true, false, true]),
         (format!("paint:{},1,10000", png.display()), [true, false, true]),
         ("ook:pt2262,01F10FF0110F".into(), [true, true, false]),
+        ("ism:conrad_pool,id=1,temp=20".into(), [true, true, false]),
         ("lora:ShortFast,00".into(), [true, true, false]),
         ("ble:37,tag".into(), [true, true, false]),
         ("dab".into(), [true, false, false]),

@@ -32,6 +32,10 @@ What changed for users, newest first. The git history has the detail.
   `rustsdr/tracker`. A small page at `GET /api/track` draws the path and the battery over time.
 
 ### Transmit
+- Frames in the ISM channel's own layouts for testing your own switches and sensors:
+  `ism:newkaku,…`, `ism:alecto_v3,…` and `ism:conrad_pool,…` with `FIELD=VALUE` fields, read back by
+  the ISM channel; car keys, rolling codes, gate and garage remotes, alarms, blinds and tyre sensors
+  are refused.
 - Frames for your own nodes and devices in the SRD segments: `lora:PRESET,HEX`, Meshtastic and
   MeshCore text on a channel whose key you hold (`meshtastic:CHANNEL,KEY,TEXT`,
   `meshcore:CHANNEL,KEY,TEXT`), a BLE beacon of your own (`ble:CHANNEL,NAME[,DATA]`), an ANT+ heart

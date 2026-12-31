@@ -120,7 +120,7 @@ pub static PROTOCOLS: &[Proto] = &[
 ];
 
 /// Protocols whose frames carry a rolling, encrypted or replayable code: their pulses are not kept.
-pub(crate) fn rolling(protocol: &str) -> bool {
+pub fn rolling(protocol: &str) -> bool {
     protocol == "keeloq" || PROTOCOLS.iter().any(|x| x.name == protocol)
 }
 

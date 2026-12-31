@@ -102,6 +102,12 @@ sends today.
     10): `ook:pt2262,CODE[,N]`, `ook:ev1527,ID,BUTTON[,N]` and `ook:intertechno,HOUSE,UNIT,on|off[,N]`
     (the code-wheel kind, which the ISM channel shows as *arc*). Fixed codes only; the SRD
     segment's power cap and duty cycle apply.
+  - Frames in the ISM channel's own layouts, to test your own switches, sensors and receivers, built
+    with its test encoders and sent ten times like the fixed codes: `ism:PROTOCOL,FIELD=VALUE,…` for
+    `newkaku` (id, unit, cmd on/off/allon/alloff/dim, dim), `alecto_v3` (id, temp, hum) and
+    `conrad_pool` (id, temp), the layouts whose encoders exist. Every car key, gate and garage
+    remote, alarm, blind and tyre sensor layout is refused by name, as is anything with a rolling
+    code; SRD and conducted mode only.
   - Frames for your own nodes and devices, read back in the tests by the LoRa and packet channels;
     SRD and conducted mode only: `lora:PRESET,HEX` (a raw frame at a LoRa channel preset's
     spreading factor, bandwidth and sync word), `meshtastic:CHANNEL,KEY,TEXT` and

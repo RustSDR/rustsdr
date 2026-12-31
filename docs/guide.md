@@ -1470,7 +1470,11 @@ digital mode: `cw:TEXT[,WPM]`, `rtty:TEXT`, `psk31:TEXT`, `ft8:MESSAGE`, `ft4:ME
 `js8:CALL,TEXT`, `wspr:CALL,GRID,DBM`, `sstv:IMAGE[,MODE]`, `aprs:SOURCE>DEST:TEXT` or
 `pocsag:RIC,TEXT`; or a fixed-code frame for your own 433/868 MHz devices, sent N times as a
 remote does (default 10): `ook:pt2262,CODE[,N]` (12 symbols of 0, 1 and F), `ook:ev1527,ID,BUTTON[,N]`
-(5 hex digits and 1) or `ook:intertechno,HOUSE,UNIT,on|off[,N]` (A–P, 1–16); or a frame for your own
+(5 hex digits and 1) or `ook:intertechno,HOUSE,UNIT,on|off[,N]` (A–P, 1–16); or a frame in one of the
+ISM channel's own layouts, to test your own switches, sensors and receivers, sent ten times:
+`ism:newkaku,id=HEX,unit=0-15,cmd=on|off|allon|alloff|dim[,dim=0-15]`,
+`ism:alecto_v3,id=HEX,temp=C,hum=PCT` or `ism:conrad_pool,id=HEX,temp=C` (car keys, rolling codes,
+gate and garage remotes, alarms, blinds and tyre sensors are refused by name); or a frame for your own
 nodes and devices: `lora:PRESET,HEX` (a raw LoRa frame with a LoRa channel preset such as
 `ShortFast`), `meshtastic:CHANNEL,KEY,TEXT` and `meshcore:CHANNEL,KEY,TEXT` (text on a channel whose
 base64 key you hold, encrypted with it; `,preset=NAME` for another modem preset than LongFast or

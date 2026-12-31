@@ -41,7 +41,7 @@ pub const HELP: &str = "carrier, tone:HZ, two-tone:HZ,HZ, sweep:FROM,TO, chirp:F
 am:WAV, nfm:WAV[,DEV], wfm:WAV[,ps=NAME,pi=HEX], usb:WAV, lsb:WAV; am:mic, nfm:mic[,DEV], wfm:mic, usb:mic, lsb:mic; cw:TEXT[,WPM], rtty:TEXT, psk31:TEXT, \
 ft8:MESSAGE, ft4:MESSAGE, js8:CALL,TEXT, wspr:CALL,GRID,DBM, sstv:IMAGE[,MODE], \
 aprs:SOURCE>DEST[,PATH]:TEXT, pocsag:RIC,TEXT; ook:pt2262,CODE[,N], ook:ev1527,ID,BUTTON[,N], \
-ook:intertechno,HOUSE,UNIT,on|off[,N]; lora:PRESET,HEX, meshtastic:CHANNEL,KEY,TEXT[,preset=NAME][,from=NODE], \
+ook:intertechno,HOUSE,UNIT,on|off[,N], ism:PROTOCOL,FIELD=VALUE,...; lora:PRESET,HEX, meshtastic:CHANNEL,KEY,TEXT[,preset=NAME][,from=NODE], \
 meshcore:CHANNEL,KEY,TEXT[,preset=NAME][,from=NAME], ble:37|38|39,NAME[,DATA], ant:hr,DEVICE,BPM, ant:DEVICE,TYPE,PAGE, \
 nrf24:250k|1M|2M,ADDRESS,PAYLOAD; paint:IMAGE[,SECONDS[,WIDTH]]; dab[:LABEL], dvbt (conducted only); \
 repeat:N,GAP_S,SIGNAL; add ,id=CALL to end with a CW identification";
@@ -55,7 +55,8 @@ pub fn parse(s: &str) -> Result<Signal, String> {
     if kind == "repeat" {
         return repeat(args);
     }
-    let (args, id) = match args.rsplit_once(",id=") {
+    // The ISM layouts have a field of that name and never take an identification.
+    let (args, id) = match args.rsplit_once(",id=").filter(|_| kind != "ism") {
         Some((a, call)) => (a, Some(callsign(call)?)),
         None => (args, None),
     };
@@ -195,6 +196,10 @@ pub fn parse(s: &str) -> Result<Signal, String> {
             let (frame, times) = ook_frame(args)?;
             Baseband::ook(s, &frame.repeat(times))
         }
+        "ism" => {
+            need(id.is_none(), "frames for your own devices carry no CW identification")?;
+            Baseband::ook(s, &ism_frame(args)?.repeat(OOK_REPEATS))
+        }
         _ => return Signal::parse(s).map_err(|_| format!("unknown signal {s}: use {HELP}")),
     };
     Ok(Signal::Baseband(Baseband { refused: refused(kind), ..bb }))
@@ -207,7 +212,7 @@ pub fn parse(s: &str) -> Result<Signal, String> {
 pub fn refused(signal: &str) -> Refused {
     match signal.split_once(':').map_or(signal, |(kind, _)| kind) {
         "wfm" | "cw" | "rtty" | "psk31" | "ft8" | "ft4" | "js8" | "wspr" | "sstv" | "aprs" | "pocsag" | "paint" => Refused { srd: true, amateur: false },
-        "ook" | "lora" | "meshtastic" | "meshcore" | "ble" | "ant" | "nrf24" => Refused { srd: false, amateur: true },
+        "ook" | "ism" | "lora" | "meshtastic" | "meshcore" | "ble" | "ant" | "nrf24" => Refused { srd: false, amateur: true },
         "dab" | "dvbt" => Refused::CONDUCTED_ONLY,
         _ => Refused::default(),
     }
@@ -353,6 +358,55 @@ fn ook_frame(args: &str) -> Result<(Vec<u32>, usize), String> {
         _ => unreachable!("the field count was checked"),
     };
     Ok((frame, times))
+}
+
+/// The ISM channel's layouts [`ism_frame`] builds.
+const ISM_LAYOUTS: &str = "newkaku,id=HEX,unit=0-15,cmd=on|off|allon|alloff|dim[,dim=0-15]; alecto_v3,id=HEX,temp=C,hum=PCT; conrad_pool,id=HEX,temp=C";
+
+/// `PROTOCOL,FIELD=VALUE,…`: a frame in one of the ISM channel's own layouts ([`ISM_LAYOUTS`]),
+/// built with its test encoders, to test your own switches, sensors and receivers: KlikAanKlikUit
+/// self-learning switches (`newkaku`, T = 275 µs) and the Alecto V3 and Conrad pool thermometers.
+/// Rolling codes, car keys, gate and garage remotes, alarms, blinds and tyre sensors are never built.
+fn ism_frame(args: &str) -> Result<Vec<u32>, String> {
+    use sdr_ch_ism::{alarms, blinds, carkeys, decoders::synth, gates, tpms};
+    let (proto, fields) = args.split_once(',').unwrap_or((args, ""));
+    let proto = proto.trim().to_lowercase();
+    let never = [gates::PROTOCOLS, alarms::PROTOCOLS, blinds::PROTOCOLS, tpms::PROTOCOLS];
+    if carkeys::rolling(&proto) || proto == "dooya_v4" || never.iter().flat_map(|p| p.iter()).any(|p| p.name == proto) {
+        return Err(format!("ism: {proto} is never sent: no rolling codes, car keys, gate or garage remotes, alarms, blinds or tyre sensors"));
+    }
+    let mut f = Vec::new();
+    for kv in fields.split(',').map(str::trim).filter(|kv| !kv.is_empty()) {
+        let (k, v) = kv.split_once('=').ok_or(format!("ism: {kv} is not FIELD=VALUE"))?;
+        if f.iter().any(|x: &(&str, &str)| x.0 == k.trim()) {
+            return Err(format!("ism: {} given twice", k.trim()));
+        }
+        f.push((k.trim(), v.trim()));
+    }
+    let get = |k: &str| f.iter().find(|x| x.0 == k).map(|x| x.1).ok_or(format!("ism: {proto} needs {k}=: {ISM_LAYOUTS}"));
+    let hex = |k: &str, bits: u32| get(k).and_then(|v| u32::from_str_radix(v, 16).ok().filter(|n| *n < 1 << bits).ok_or(format!("ism: {k} is hex below {:X}", 1u64 << bits)));
+    let num = |k: &str, max: u8| get(k).and_then(|v| v.parse::<u8>().ok().filter(|n| *n <= max).ok_or(format!("ism: {k} is 0–{max}")));
+    let tenths = |lo: i32, hi: i32| get("temp").and_then(|v| v.parse::<f64>().ok().map(|t| (t * 10.0).round() as i32).filter(|t| (lo..=hi).contains(t)).ok_or(format!("ism: temp is {:.1} to {:.1} °C", lo as f64 / 10.0, hi as f64 / 10.0)));
+    let (frame, known): (_, &[&str]) = match proto.as_str() {
+        "newkaku" => {
+            let (on, group, dim) = match get("cmd")?.to_lowercase().as_str() {
+                "on" => (true, false, None),
+                "off" => (false, false, None),
+                "allon" => (true, true, None),
+                "alloff" => (false, true, None),
+                "dim" => (true, false, Some(num("dim", 15)?)),
+                c => return Err(format!("ism: cmd is on, off, allon, alloff or dim, not {c}")),
+            };
+            (synth::newkaku_frame(hex("id", 26)?, group, on, num("unit", 15)?, dim, 275), &["id", "unit", "cmd", "dim"])
+        }
+        "alecto_v3" => (synth::alecto_frame(hex("id", 8)? as u8, tenths(-2047, 2047)?, num("hum", 100)?), &["id", "temp", "hum"]),
+        "conrad_pool" => (synth::conrad_frame(hex("id", 16)? as u16, tenths(-500, 523)?), &["id", "temp"]),
+        _ => return Err(format!("ism: no builder for {proto}: {ISM_LAYOUTS}")),
+    };
+    match f.iter().find(|x| !known.contains(&x.0)) {
+        Some((k, _)) => Err(format!("ism: {proto} has no field {k}")),
+        None => Ok(frame),
+    }
 }
 
 /// A Meshtastic sender's node number unless `from=` names one.
