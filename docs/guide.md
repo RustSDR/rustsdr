@@ -171,7 +171,11 @@ that frequency: *Tune here*, *Add a memory…* (tunes there and opens the preset
 this signal?* (tunes there and measures it in Identify), *Copy the frequency* (in hertz), *Set a
 marker here* (or remove the one under the pointer), and *Stations here*: channels from your lists
 at that frequency (click one to tune it) and, on the desktop, broadcasts the downloaded EiBi
-schedule has on air there now. Starting an audio/data decoder (digital voice, DAB,
+schedule has on air there now. With two or more receivers on one radio, *Fit all receivers*
+(under *➕ Add receiver*; marked ⚠ when the centre is bad for them) moves the radio's centre so each
+receiver is at least 20 kHz from the centre spike and no receiver's mirror image (an RTL-SDR
+rejects it by only 25–40 dB) falls within 25 kHz of another; the receivers stay where they are.
+Starting an audio/data decoder (digital voice, DAB,
 video, …) mutes that receiver's raw analog audio for as long as the decoder runs, and the top bar
 shows *Decoding* in place of the analog mode.
 

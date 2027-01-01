@@ -432,6 +432,9 @@ What changed for users, newest first. The git history has the detail.
   WAV's auxi chunk or from kHz or MHz in an HDSDR file name.
 
 ### App
+- *Fit all receivers*: with several receivers on one radio, a centre at least 20 kHz from the DC
+  spike with no receiver's mirror image within 25 kHz of another receiver; marked ⚠ when the
+  current centre is bad for them.
 - Right-click menu on the spectrum and waterfall: tune here, add a memory, what is this signal?,
   copy the frequency, set or remove a marker, and the stations there from your channel lists and
   the EiBi schedule.

@@ -561,6 +561,27 @@ pub(crate) fn mode_info(m: Mode) -> (&'static str, &'static str, &'static [f64],
 
 /// How far a weak signal's edge keeps from a zero-IF radio's centre spike and from the band edge.
 pub(crate) const SPIKE_CLEAR_HZ: f64 = 150e3;
+
+/// Whether radio centre `c` suits receivers at `freqs`: each at least 20 kHz from the DC spike, and
+/// each one's mirror image (2·c − f, which an RTL-SDR rejects by only 25–40 dB) at least 25 kHz from
+/// every other receiver.
+fn centre_suits(c: f64, freqs: &[f64]) -> bool {
+    freqs.iter().all(|&f| (f - c).abs() >= 20e3)
+        && freqs.iter().enumerate().all(|(i, &f)| freqs.iter().enumerate().all(|(j, &g)| i == j || (2.0 * c - f - g).abs() >= 25e3))
+}
+
+/// A radio centre for receivers at `freqs` with a sample rate `rate` that [`centre_suits`] them,
+/// every receiver inside the inner 90 % of the span; the one nearest their middle, on a 1 kHz grid.
+/// `None` when they do not fit in one span or no centre suits them.
+pub(crate) fn fit_centre(freqs: &[f64], rate: f64) -> Option<f64> {
+    let (lo, hi) = freqs.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &f| (a.min(f), b.max(f)));
+    let half = 0.45 * rate;
+    let mid = ((lo + hi) / 2e3).round() * 1e3;
+    let steps = (half / 1e3) as i64;
+    (0..=steps)
+        .flat_map(|k| [mid + k as f64 * 1e3, mid - k as f64 * 1e3])
+        .find(|&c| hi - c <= half && c - lo <= half && centre_suits(c, freqs))
+}
 const VIEW_WIDTH_TIP: &str = "Sample rate: how much spectrum you see at once. Wider shows more signals but costs more CPU and USB bandwidth; lower it if the audio stutters.";
 /// The next automatic gain from the radio's gain steps, the current gain `g`, a ceiling, the
 /// converter's peak and clipped share, and the seconds since the gain last changed; `None`: stay.
@@ -2884,6 +2905,27 @@ impl App {
         {
             self.add_vfo(self.rig.view.center);
         }
+        let hardware = self.rig.device.as_ref().is_some_and(|d| d.driver != "file");
+        if hardware && self.rig.channels.len() > 1 {
+            let freqs: Vec<f64> = self.rig.channels.iter().map(|c| self.rig.center_hz + c.offset_hz).collect();
+            let clash = !centre_suits(self.rig.center_hz, &freqs);
+            let text = if clash { "⚠  Fit all receivers" } else { "Fit all receivers" };
+            if ui.button(text).on_hover_text("Move the radio's centre so every receiver is at least 20 kHz from its centre spike and no receiver's mirror image falls within 25 kHz of another receiver. The receivers stay on their frequencies.").clicked() {
+                match fit_centre(&freqs, self.rig.rate) {
+                    Some(c) if self.reachable(c) => {
+                        self.rig.engine.send(Command::SetFrequency { hz: c });
+                        let ids: Vec<(u32, f64)> = self.rig.channels.iter().zip(&freqs).map(|(ch, f)| (ch.id, f - c)).collect();
+                        for (id, off) in ids {
+                            self.set_offset(id, off);
+                        }
+                        self.rig.view.center = 0.0;
+                        self.clamp_view();
+                    }
+                    Some(_) => {}
+                    None => self.toast("No centre fits every receiver: they are too far apart for this sample rate, or their mirror images always meet", true),
+                }
+            }
+        }
     }
 
     /// The Radio page's settings tab: the source picker and the hardware, or playback for a recording.
@@ -5172,6 +5214,22 @@ fn trash(ui: &mut egui::Ui) -> egui::Response {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_centre_clear_of_the_spike_and_the_mirror_images() {
+        use super::{centre_suits, fit_centre};
+        // Two receivers 100 kHz apart: their middle puts each on the other's mirror image.
+        let freqs = [446.0e6, 446.1e6];
+        assert!(!centre_suits(446.05e6, &freqs));
+        let c = fit_centre(&freqs, 2.4e6).expect("a centre");
+        assert!(centre_suits(c, &freqs), "{c}");
+        assert!((c - 446.05e6).abs() <= 13e3, "nearest the middle: {c}");
+        // A receiver on the centre spike is moved off it.
+        let one = fit_centre(&[145.5e6], 2.4e6).unwrap();
+        assert!((one - 145.5e6).abs() >= 20e3);
+        // Too far apart for one span.
+        assert_eq!(fit_centre(&[100e6, 105e6], 2.4e6), None);
+    }
 
     #[test]
     fn the_monitor_settings_survive_a_restart() {
