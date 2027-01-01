@@ -5,6 +5,10 @@ What changed for users, newest first. The git history has the detail.
 ## Unreleased
 
 ### Position
+- GNSS: on L1 the receiver also hears SBAS satellites (EGNOS, WAAS, MSAS, GAGAN and the others) and
+  uses their orbit, clock and fast corrections and their ionosphere map in the fix; every fix also
+  allows for the troposphere. The GPS page shows a line like "SBAS: EGNOS PRN 123 · corrections on
+  7 satellites" (ported from RTKLIB, BSD-2).
 - Iridium ring alerts as satellite Doppler: each burst's carrier and time go to the Position tab, which
   matches it to an Iridium satellite by its Doppler (Iridium orbits downloaded on request) and fixes
   your position from the passes.

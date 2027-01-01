@@ -15,6 +15,8 @@ pub enum Sys {
     Galileo,
     Glonass,
     Beidou,
+    /// SBAS geostationary satellites (PRN 120–158) on L1: corrections, not ranging.
+    Sbas,
 }
 
 impl Sys {
@@ -24,6 +26,7 @@ impl Sys {
             Sys::Galileo => "GAL",
             Sys::Glonass => "GLO",
             Sys::Beidou => "BDS",
+            Sys::Sbas => "SBS",
         }
     }
 }
@@ -104,6 +107,35 @@ pub fn ca_code(prn: u8) -> Code {
         g2[1] = fb2;
     }
     Code { sys: Sys::Gps, prn, chips, chip_rate: 1_023_000.0, boc: false }
+}
+
+// Ported from PocketSDR python/sdr_code.py `L1CA_G2_delay` (BSD-2-Clause), © 2021-2026 T. Takasu.
+/// G2 delay in chips for SBAS PRN 120–158 (IS-GPS-200 Table 3-IV), PRN 120 first.
+const SBAS_G2_DELAY: [usize; 39] = [
+    145, 175, 52, 21, 237, 235, 886, 657, 634, 762, 355, 1012, 176, 603, 130, 359, 595, 68, 386, 797,
+    456, 499, 883, 307, 127, 211, 121, 118, 163, 628, 853, 484, 289, 811, 202, 1021, 463, 568, 904,
+];
+
+/// The C/A Gold code built the other way: G1 times G2 delayed by `delay` chips, as `±1`.
+fn delayed_gold(delay: usize) -> Vec<f32> {
+    let (mut g1, mut g2) = ([1u8; 11], [1u8; 11]);
+    let (mut s1, mut s2) = (Vec::with_capacity(1023), Vec::with_capacity(1023));
+    for _ in 0..1023 {
+        s1.push(g1[10]);
+        s2.push(g2[10]);
+        let fb1 = g1[3] ^ g1[10];
+        let fb2 = g2[2] ^ g2[3] ^ g2[6] ^ g2[8] ^ g2[9] ^ g2[10];
+        g1.copy_within(1..10, 2);
+        g2.copy_within(1..10, 2);
+        (g1[1], g2[1]) = (fb1, fb2);
+    }
+    (0..1023).map(|i| if s1[i] ^ s2[(i + 1023 - delay) % 1023] == 0 { 1.0 } else { -1.0 }).collect()
+}
+
+/// The 1023-chip C/A-family code of SBAS PRN `prn` (120..=158), as `±1`; 1.023 Mchip/s like GPS.
+pub fn sbas_code(prn: u8) -> Code {
+    let chips = delayed_gold(SBAS_G2_DELAY[prn as usize - 120]);
+    Code { sys: Sys::Sbas, prn, chips, chip_rate: 1_023_000.0, boc: false }
 }
 
 /// The 511-chip GLONASS L1OF ranging code, as `±1`, shared by every satellite (FDMA separates
@@ -275,6 +307,20 @@ mod tests {
             assert!((c.period_s() - 1e-3).abs() < 1e-12);
             // The cut 2047-chip Gold code: 1023 ones.
             assert_eq!(c.chips.iter().filter(|&&x| x < 0.0).count(), 1023);
+        }
+    }
+
+    /// G2 delayed by IS-GPS-200's delays 5 and 6 is PRN 1 and 2 as the tap generator builds them;
+    /// the SBAS chips are cross-checked against PocketSDR's generator (`gen_code_L1CA`).
+    #[test]
+    fn sbas_codes_from_g2_delays() {
+        assert_eq!(delayed_gold(5), ca_code(1).chips);
+        assert_eq!(delayed_gold(6), ca_code(2).chips);
+        for (prn, want) in [(120u8, "011011100110000111110000"), (123, "110110010101011100100100"), (136, "100001111111011111011110"), (158, "001001110101000010101100")] {
+            let c = sbas_code(prn);
+            let bits: String = c.chips[..24].iter().map(|&x| if x < 0.0 { '1' } else { '0' }).collect();
+            assert_eq!((c.sys, c.len()), (Sys::Sbas, 1023));
+            assert_eq!(bits, want, "prn {prn}");
         }
     }
 

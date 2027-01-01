@@ -279,7 +279,7 @@ fn clock_panel(ui: &mut egui::Ui, snap: &Value) {
         let s = (t as i64 - 18).rem_euclid(86_400);
         format!("{:02}:{:02}:{:02} UTC", s / 3600, (s % 3600) / 60, s % 60)
     });
-    let status = if fix.is_object() { "3D fix" } else if clk["n_used"].as_u64().unwrap_or(0) >= 4 { "fixing…" } else { "no fix (acquiring)" };
+    let status = if fix["corrections"] == "SBAS" { "3D fix with SBAS corrections" } else if fix.is_object() { "3D fix" } else if clk["n_used"].as_u64().unwrap_or(0) >= 4 { "fixing…" } else { "no fix (acquiring)" };
     egui::Grid::new("gnss_clock").num_columns(2).spacing([16.0, 3.0]).show(ui, |ui| {
         let row = |ui: &mut egui::Ui, k: &str, v: String| {
             ui.label(RichText::new(k).color(theme::TEXT_DIM));
@@ -296,9 +296,26 @@ fn clock_panel(ui: &mut egui::Ui, snap: &Value) {
             row(ui, "Longitude", fix["lon"].as_f64().map_or("–".into(), |v| format!("{v:.5}°")));
             row(ui, "Altitude", num(fix, "alt_m", "m"));
         }
+        if let Some(line) = sbas_line(snap) {
+            row(ui, "SBAS", line);
+        }
         row(ui, "PDOP", clk["pdop"].as_f64().map_or("–".into(), |v| format!("{v:.1}")));
         row(ui, "HDOP / VDOP", format!("{} / {}", clk["hdop"].as_f64().map_or("–".into(), |v| format!("{v:.1}")), clk["vdop"].as_f64().map_or("–".into(), |v| format!("{v:.1}"))));
         row(ui, "Clock bias", num(clk, "clock_bias_m", "m"));
     });
     ui.label(RichText::new("The position is your own receiver's location, computed from the satellites. It is shown in full here; shared or logged output is rounded to about a kilometre.").small().color(theme::TEXT_DIM));
+}
+
+/// "EGNOS PRN 123 · corrections on 7 satellites": the SBAS satellite feeding the fix (else the
+/// first heard) and what it corrects; `None` when none is heard.
+fn sbas_line(snap: &Value) -> Option<String> {
+    let sats = snap["sbas"]["sats"].as_array()?;
+    let sat = sats.iter().find(|s| s["prn"] == snap["sbas"]["source"]).or(sats.first())?;
+    let name = format!("{} PRN {}", sat["provider"].as_str().unwrap_or("SBAS"), sat["prn"]);
+    let used = snap["fix"]["n_corrected"].as_u64().filter(|_| snap["fix"]["sbas_prn"] == sat["prn"]);
+    Some(match (used, sat["sats_corrected"].as_u64().unwrap_or(0)) {
+        (Some(n), _) => format!("{name} · corrections on {n} satellites"),
+        (None, 0) => format!("{name} · heard, no corrections yet"),
+        (None, n) => format!("{name} · corrections for {n} satellites, not in the fix yet"),
+    })
 }

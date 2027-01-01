@@ -56,6 +56,8 @@ pub fn decode_word(word: &[u8; 30], d29: u8, d30: u8) -> Option<[u8; 24]> {
 pub struct Ephemeris {
     pub prn: u8,
     pub week: u32,
+    /// Issue of data (LNAV IODE), which SBAS long-term corrections name.
+    pub iode: u8,
     /// A Galileo ephemeris (I/NAV): its own gravitational constant; `tgd` holds BGD(E1,E5b).
     pub galileo: bool,
     /// A BeiDou ephemeris (D1): CGCS2000's gravitational constant and Earth rotation rate, times in
@@ -177,7 +179,7 @@ fn ephemeris(sub: &[Data; 3]) -> Option<(u32, Ephemeris)> {
         return None;
     }
     let week = full_week(get(&sub[0], WN, 10) as u32);
-    let mut e = Ephemeris { week, ..Default::default() };
+    let mut e = Ephemeris { week, iode: iode2 as u8, ..Default::default() };
     for f in &FIELDS {
         let mut raw = get(&sub[f.sf - 1], f.start, f.bits) as i64;
         if f.signed && raw >> (f.bits - 1) & 1 == 1 {

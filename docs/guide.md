@@ -1111,7 +1111,12 @@ satellites are found, their I/NAV message is decoded and they count in the fix. 
 single bit errors in its strings and is tested on synthetic signals only. BeiDou B1I reads the D1
 message of the MEO and IGSO satellites (Neumann-Hoffman bit sync, BCH single-error correction,
 CGCS2000 orbit constants, the clock shown in GPS time); the geostationary satellites' D2 message is
-not decoded, and it too is tested on synthetic signals and the demo radio only. Start it on its card in the Decode tab; its decoded view shows the sky plot,
+not decoded, and it too is tested on synthetic signals and the demo radio only. On L1 it also
+listens for SBAS satellites (EGNOS, WAAS, MSAS, GAGAN and the others, PRN 120–158) and applies their
+orbit, clock and fast corrections and their ionosphere grid to the fix; every fix also takes out the
+troposphere with the standard SBAS model. The clock panel names the SBAS satellite in use and how
+many satellites it corrects (ported from RTKLIB, BSD-2; checked on real messages from a published
+log, not yet on air). Start it on its card in the Decode tab; its decoded view shows the sky plot,
 position, clock and every satellite.
 
 ### FreeDV digital voice

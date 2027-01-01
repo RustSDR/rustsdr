@@ -10,6 +10,8 @@ Every navigation satellite carries an atomic clock and sends a signal that says,
 - **Galileo** is the European system, run by the EU with ESA, in service since 2016. Its open signal, **E1**, uses the same centre frequency as GPS L1.
 - **GLONASS** is the Russian system. Its **L1OF** signal is on its own band around 1602 MHz, and each satellite sends on its own channel, 0.5625 MHz apart (channels −7 to +6).
 
+- **SBAS** satellites (EGNOS over Europe, WAAS over North America, MSAS over Japan, GAGAN over India and others) are geostationary and send no position of their own: they send corrections for the GPS satellites' orbits and clocks and a map of the ionosphere's delay, on the same 1575.42 MHz as GPS. On the L1 setting RustSDR listens for them too and uses their corrections in the fix.
+
 - **BeiDou** is the Chinese system. Its open signal **B1I** is on 1561.098 MHz. RustSDR reads the D1 message of the satellites in medium and inclined orbits (PRN 6–58). The five geostationary ones (over Asia, PRN 1–5) send the faster D2 message, which RustSDR does not decode, so they never count in the fix.
 
 ## Where and when to hear it
@@ -38,9 +40,11 @@ The Table tab shows a **sky plot**: a circle with north at the top, where each s
 
 The **Position & clock** panel shows the status (acquiring, fixing or 3D fix), how many satellites are tracked and used, the GPS week, the time of week and UTC, and once there is a fix your latitude, longitude and altitude, the dilution of precision (PDOP, HDOP, VDOP) and the receiver's clock error.
 
+When an SBAS satellite is heard, the panel shows one more line, for example "SBAS: EGNOS PRN 123 · corrections on 7 satellites", and the status says "3D fix with SBAS corrections" once they are in the fix. Corrections older than their limits (30 s for the fast ones, 30 minutes for orbits, 10 minutes for the ionosphere map) are dropped. Every fix, with or without SBAS, also allows for the delay in the lower atmosphere (the troposphere) with the standard SBAS model. SBAS is heard only where its satellite is above the horizon, low in the south from Europe.
+
 Below them, a table lists every satellite: system, direction, elevation, signal strength in dB-Hz, and whether it is used in the fix. The computed position is marked on the map (*Show on the map*).
 
-The decoder has been tested on synthetic signals and the demo radio only. GLONASS and BeiDou in particular have not yet been tried with a real antenna, so a real fix may still need fixes in RustSDR.
+The decoder has been tested on synthetic signals and the demo radio only (the SBAS message decoding also on real messages from a published log). GLONASS, BeiDou and SBAS in particular have not yet been tried with a real antenna, so a real fix may still need fixes in RustSDR.
 
 ## Scan
 

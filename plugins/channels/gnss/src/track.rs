@@ -62,10 +62,12 @@ impl Channel {
     /// fed, in samples, and the Doppler in Hz.
     pub fn new(code: Code, fs: f64, code_phase_samples: f64, doppler: f64) -> Self {
         Self {
-            // GPS 20 ms bits, GLONASS 10 ms meander halves; Galileo E1-B one symbol per 4 ms code.
+            // GPS 20 ms bits, GLONASS 10 ms meander halves; Galileo E1-B one symbol per 4 ms code,
+            // SBAS one per two codes.
             sym_ms: match code.sys {
                 Sys::Glonass => 10,
                 Sys::Galileo => 1,
+                Sys::Sbas => 2,
                 _ => 20,
             },
             if_hz: 0.0,

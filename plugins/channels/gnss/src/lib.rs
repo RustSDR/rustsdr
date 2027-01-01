@@ -17,6 +17,9 @@
 //! L-band needs an active antenna: turn the device `bias_tee` setting on, or the C/N0 is too low to
 //! acquire.
 //!
+//! On L1 it also listens for SBAS satellites (PRN 120–158, a few after each pass over the others)
+//! and applies their corrections to the fix; every fix gets the MOPS troposphere model.
+//!
 //! Emits one `gnss` snapshot event about once a second: the tracked satellites with their C/N0, and
 //! the fix and clock when enough has been decoded.
 
@@ -27,6 +30,7 @@ pub mod glonass;
 pub mod inav;
 pub mod nav;
 pub mod pvt;
+pub mod sbas;
 pub mod synth;
 pub mod track;
 
@@ -48,8 +52,12 @@ const MAX_TRACKED: usize = 14;
 /// Satellites enough for a fix; with these tracked, acquisition searches one window in `ACQ_SLOW`.
 const FIX_SATS: usize = 4;
 const ACQ_SLOW: u64 = 10;
+/// SBAS PRNs searched after each pass over the navigation satellites, and the most tracked.
+const SBAS_PER_PASS: usize = 3;
+const MAX_SBAS: usize = 2;
 
-/// `id` is the PRN, or the FDMA channel k for GLONASS (all its satellites share one code). `e1` is
+/// `id` is the PRN, the FDMA channel k for GLONASS (all its satellites share one code), or PRN − 100
+/// for SBAS (its RINEX number, as PRN 120–158 do not fit an `i8`). `e1` is
 /// the downloaded Galileo E1-B table (PRN 1 first); without it Galileo gets the stand-in codes.
 fn make_code(sys: Sys, id: i8, e1: &[Vec<f32>]) -> Code {
     match sys {
@@ -60,6 +68,7 @@ fn make_code(sys: Sys, id: i8, e1: &[Vec<f32>]) -> Code {
         },
         Sys::Glonass => code::glo_code(),
         Sys::Beidou => code::b1i_code(id as u8),
+        Sys::Sbas => code::sbas_code(id as u8 + 100),
     }
 }
 
@@ -74,6 +83,7 @@ struct Sat {
     eph: Option<nav::Ephemeris>,
     glo_nav: glonass::Nav,
     glo_eph: Option<glonass::Ephemeris>,
+    sbas: sbas::Sbas,
     /// Satellite time at the last decoded boundary: GPS/Galileo seconds of week, BeiDou BDT seconds
     /// of week, GLONASS seconds of the Moscow day.
     tow: Option<f64>,
@@ -100,6 +110,7 @@ impl Sat {
             eph: None,
             glo_nav: glonass::Nav::default(),
             glo_eph: None,
+            sbas: sbas::Sbas::default(),
             tow: None,
             week: 0,
             periods_since_tow: 0,
@@ -120,6 +131,12 @@ pub struct Gnss {
     e1: Vec<Vec<f32>>,
     scan: Vec<(Sys, i8)>,
     scan_ix: usize,
+    /// SBAS ids (PRN − 100) on L1, searched `SBAS_PER_PASS` at a time after each pass of `scan`.
+    sbas_scan: Vec<i8>,
+    sbas_ix: usize,
+    sbas_due: usize,
+    /// Seconds of signal processed, the clock SBAS corrections age by.
+    now: f64,
     acq_buf: Vec<Complex32>,
     acq_n: usize,
     /// Acquisition windows filled so far.
@@ -151,6 +168,10 @@ impl Gnss {
             e1,
             scan,
             scan_ix: 0,
+            sbas_scan: if glonass.is_none() && !beidou { (20..=58).collect() } else { Vec::new() },
+            sbas_ix: 0,
+            sbas_due: 0,
+            now: 0.0,
             acq_buf: Vec::new(),
             acq_n: (fs * 0.010).round() as usize, // ten GPS code periods, two Galileo ones
             windows: 0,
@@ -163,8 +184,21 @@ impl Gnss {
 
     /// Runs acquisition on the buffered window for the current scan target, then advances.
     fn try_acquire(&mut self) {
-        let (sys, id) = self.scan[self.scan_ix];
-        self.scan_ix = (self.scan_ix + 1) % self.scan.len();
+        let (sys, id) = if self.sbas_due > 0 {
+            self.sbas_due -= 1;
+            let id = self.sbas_scan[self.sbas_ix];
+            self.sbas_ix = (self.sbas_ix + 1) % self.sbas_scan.len();
+            (Sys::Sbas, id)
+        } else {
+            let next = self.scan[self.scan_ix];
+            self.scan_ix = (self.scan_ix + 1) % self.scan.len();
+            // SBAS satellites do not range here, so they wait until the others have had a turn.
+            let sbas = self.sats.iter().filter(|s| s.ch.sys() == Sys::Sbas).count();
+            if self.scan_ix == 0 && !self.sbas_scan.is_empty() && sbas < MAX_SBAS {
+                self.sbas_due = SBAS_PER_PASS;
+            }
+            next
+        };
         let already = self.sats.iter().any(|s| s.ch.sys() == sys && s.id == id);
         if already || self.sats.len() >= MAX_TRACKED {
             return;
@@ -196,6 +230,7 @@ impl Gnss {
 
     /// Feeds tracked channels, collecting nav bits and ephemerides.
     fn track(&mut self, iq: &[Complex32]) {
+        let now = self.now;
         for sat in &mut self.sats {
             for ep in sat.ch.process(iq) {
                 sat.epoch_ix += 1;
@@ -207,7 +242,9 @@ impl Gnss {
                     sat.bit_sum += ep.i_p * ep.sec;
                     if sat.epoch_ix % sat.ch.sym_ms() as u64 == bp as u64 {
                         let sym = std::mem::take(&mut sat.bit_sum);
-                        if sat.ch.sys() == Sys::Glonass {
+                        if sat.ch.sys() == Sys::Sbas {
+                            sat.sbas.push(sym, now);
+                        } else if sat.ch.sys() == Sys::Glonass {
                             if let Some(m) = sat.glo_nav.push(sym)
                                 && let Some(tk) = sat.glo_nav.tk
                             {
@@ -246,38 +283,50 @@ impl Gnss {
         self.sats.retain(|s| s.epoch_ix < 1000 || s.lock > 0.2);
     }
 
-    /// Best-effort fix from satellites that have an ephemeris and a transmit time (spec §8–§9).
-    /// Returns `None` unless ≥ 4 satellites solve with a small post-fit residual, so a demo without
-    /// real timing never emits a bogus position.
-    fn fix(&self) -> Option<pvt::Fix> {
-        let mut sv_pos = Vec::new();
-        let mut pr = Vec::new();
-        // Common receiver time: the latest transmit time plus a nominal ~70 ms transit (spec §8).
-        let t_tx: Vec<(f64, [f64; 3], f64)> = self
-            .sats
+    /// The SBAS satellite whose corrections cover the most: satellites first, then grid points.
+    fn sbas_source(&self) -> Option<&Sat> {
+        self.sats
             .iter()
-            .filter_map(|s| {
-                let (t, st) = s.state()?;
-                Some((t, st.pos, st.clock))
-            })
-            .collect();
-        if t_tx.len() < 4 {
+            .filter(|s| s.ch.sys() == Sys::Sbas)
+            .map(|s| (s.sbas.corr.counts(self.now), s))
+            .filter(|(c, _)| *c != (0, 0))
+            .max_by_key(|(c, _)| *c)
+            .map(|(_, s)| s)
+    }
+
+    /// Best-effort fix from satellites that have an ephemeris and a transmit time (spec §8–§9),
+    /// with SBAS corrections where current and the troposphere model; also how many satellites
+    /// got SBAS corrections. `None` unless ≥ 4 satellites solve with a small post-fit residual,
+    /// so a demo without real timing never emits a bogus position.
+    fn fix(&self) -> Option<(pvt::Fix, usize)> {
+        // Common receiver time: the latest transmit time plus a nominal ~70 ms transit (spec §8).
+        let states: Vec<(&Sat, f64, pvt::SvState)> = self.sats.iter().filter_map(|s| s.state().map(|(t, st)| (s, t, st))).collect();
+        if states.len() < 4 {
             return None;
         }
-        let t_rx = t_tx.iter().map(|(t, _, _)| *t).fold(f64::MIN, f64::max) + 0.07;
-        for (t, pos, clock) in &t_tx {
-            sv_pos.push(*pos);
-            pr.push(pvt::C * (t_rx - *t) + pvt::C * clock);
-        }
-        let fix = pvt::solve(&sv_pos, &pr, None)?;
+        let t_rx = states.iter().map(|(_, t, _)| *t).fold(f64::MIN, f64::max) + 0.07;
+        let meas: Vec<pvt::Meas> = states
+            .iter()
+            .map(|(s, t, st)| pvt::Meas {
+                gps: (s.ch.sys() == Sys::Gps).then(|| s.eph.as_ref().map(|e| (s.ch.prn(), e.iode))).flatten(),
+                t: *t,
+                sv: *st,
+                pr: pvt::C * (t_rx - t),
+            })
+            .collect();
+        // The season for the troposphere; GLONASS keeps no date here, which costs centimetres.
+        let week = self.sats.iter().map(|s| s.week).max().unwrap_or(0);
+        let (week, sow) = if self.beidou { bdt_to_gps(week, t_rx) } else { (week, t_rx) };
+        let corr = self.sbas_source().map(|s| (&s.sbas.corr, self.now));
+        let (fix, n, rms) = pvt::solve_corrected(&meas, corr, sbas::day_of_year(week, sow))?;
         // Residual gate: reject anything that did not converge to a tight solution.
-        let rms = residual_rms(&sv_pos, &pr, &fix);
-        (rms < 100.0 && fix.pdop < 6.0).then_some(fix)
+        (rms < 100.0 && fix.pdop < 6.0).then_some((fix, n))
     }
 
     fn snapshot(&self) -> Value {
-        let fix = self.fix();
-        let fix_pos = fix.as_ref().map(|f| f.pos);
+        let solved = self.fix();
+        let fix = solved.as_ref().map(|f| &f.0);
+        let fix_pos = fix.map(|f| f.pos);
         let week = self.sats.iter().map(|s| s.week).max().unwrap_or(0);
         let tow = self.sats.iter().filter_map(|s| s.tow).fold(0.0f64, f64::max);
         // BeiDou keeps BDT; the clock panel shows GPS time.
@@ -285,6 +334,7 @@ impl Gnss {
         let svs: Vec<Value> = self
             .sats
             .iter()
+            .filter(|s| s.ch.sys() != Sys::Sbas)
             .map(|s| {
                 let (az, el) = match (fix_pos, s.state()) {
                     (Some(rx), Some((_, st))) => {
@@ -312,32 +362,57 @@ impl Gnss {
             })
             .collect();
         let used = self.sats.iter().filter(|s| s.state().is_some()).count();
+        let svs_len = svs.len();
         // With a fix, every satellite's Doppler is known: what is left over is the radio's own
         // frequency error, the same for all of them (calibration).
         let mut each: Vec<f64> = fix_pos.map_or(Vec::new(), |rx| self.sats.iter().filter_map(|s| s.doppler_error_ppm(&rx)).collect());
         let n_freq = each.len();
         let freq_ppm = freq_error_ppm(&mut each);
-        let fix_json = match (&fix, fix_pos) {
-            (Some(_), Some(p)) => {
-                let (lat, lon, alt) = pvt::ecef_to_geodetic(p[0], p[1], p[2]);
-                json!({ "lat": lat, "lon": lon, "alt_m": alt, "mode": "3D" })
+        let source = self.sbas_source();
+        let fix_json = match &solved {
+            Some((f, n)) => {
+                let (lat, lon, alt) = pvt::ecef_to_geodetic(f.pos[0], f.pos[1], f.pos[2]);
+                let sbas = *n > 0;
+                json!({
+                    "lat": lat, "lon": lon, "alt_m": alt, "mode": "3D",
+                    "corrections": if sbas { "SBAS" } else { "autonomous" },
+                    "sbas_prn": if sbas { source.map(|s| s.ch.prn()) } else { None },
+                    "n_corrected": n,
+                })
             }
-            _ => Value::Null,
+            None => Value::Null,
         };
+        let sbas_sats: Vec<Value> = self
+            .sats
+            .iter()
+            .filter(|s| s.ch.sys() == Sys::Sbas)
+            .map(|s| {
+                let (sats, igps) = s.sbas.corr.counts(self.now);
+                json!({
+                    "prn": s.ch.prn(),
+                    "provider": sbas::provider(s.ch.prn()),
+                    "cn0": (s.ch.cn0 * 10.0).round() / 10.0,
+                    "messages": s.sbas.counts.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<serde_json::Map<_, _>>(),
+                    "sats_corrected": sats,
+                    "grid_points": igps,
+                })
+            })
+            .collect();
         json!({
             "svs": svs,
             "fix": fix_json,
+            "sbas": { "sats": sbas_sats, "source": source.map(|s| s.ch.prn()) },
             "clock": {
                 "gps_week": (week > 0).then_some(week),
                 "tow_s": (self.glonass.is_none() && tow > 0.0).then_some(tow),
                 // GLONASS time: seconds of the Moscow day (UTC(SU) + 3 h).
                 "glo_tod_s": (self.glonass.is_some() && tow > 0.0).then_some(tow),
-                "n_tracked": self.sats.len(),
+                "n_tracked": svs_len,
                 "n_used": used,
-                "pdop": fix.as_ref().map(|f| (f.pdop * 10.0).round() / 10.0),
-                "hdop": fix.as_ref().map(|f| (f.hdop * 10.0).round() / 10.0),
-                "vdop": fix.as_ref().map(|f| (f.vdop * 10.0).round() / 10.0),
-                "clock_bias_m": fix.as_ref().map(|f| f.clock_bias.round()),
+                "pdop": fix.map(|f| (f.pdop * 10.0).round() / 10.0),
+                "hdop": fix.map(|f| (f.hdop * 10.0).round() / 10.0),
+                "vdop": fix.map(|f| (f.vdop * 10.0).round() / 10.0),
+                "clock_bias_m": fix.map(|f| f.clock_bias.round()),
                 "freq_error_ppm": freq_ppm.map(|p| (p * 1000.0).round() / 1000.0),
                 "freq_error_n": freq_ppm.map(|_| n_freq),
             }
@@ -404,18 +479,6 @@ impl Sat {
         };
         Some((t, st))
     }
-}
-
-/// Post-fit pseudorange residual RMS (m), the fix-quality gate.
-fn residual_rms(sv_pos: &[[f64; 3]], pr: &[f64], fix: &pvt::Fix) -> f64 {
-    let mut s = 0.0;
-    for (p, &rho) in sv_pos.iter().zip(pr) {
-        let d = [p[0] - fix.pos[0], p[1] - fix.pos[1], p[2] - fix.pos[2]];
-        let range = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-        let r = rho - (range + fix.clock_bias);
-        s += r * r;
-    }
-    (s / pr.len() as f64).sqrt()
 }
 
 struct GnssPlugin;
@@ -485,6 +548,7 @@ impl RxChannel for Gnss {
             self.acq_buf.clear();
         }
         self.samples += iq.len() as u64;
+        self.now += iq.len() as f64 / self.fs;
         if self.samples >= self.emit_every {
             self.samples = 0;
             // Silent until something is found; after that every second, so dropped channels leave
@@ -780,6 +844,49 @@ mod tests {
         // As in the GPS test, static ranges vs the solver's Sagnac term cost ~100 m.
         let err = ((fix.pos[0] - rx[0]).powi(2) + (fix.pos[1] - rx[1]).powi(2) + (fix.pos[2] - rx[2]).powi(2)).sqrt();
         assert!(err < 500.0, "fix off by {err:.0} m");
+    }
+
+    /// One SBAS satellite carrying five real messages through the whole DSP chain: searched after
+    /// a pass over the GPS PRNs, tracked, 2 ms symbol sync, Viterbi in the right pairing, preamble
+    /// and CRC-24Q, and the corrections kept; the snapshot names it and keeps it out of the
+    /// ranging satellites.
+    #[test]
+    fn sbas_messages_decode_through_tracking() {
+        let fs = 2_046_000.0;
+        let (prn, delay, doppler) = (123u8, 700usize, 350.0);
+        // A null message first (acquisition and symbol sync), the five, and another to flush.
+        let null = sbas::synth::message(0, 63, &[0; 212]);
+        let mut bits = null.clone();
+        for h in sbas::REAL {
+            bits.extend(sbas::hex_bits(h));
+        }
+        bits.extend(&null);
+        let syms = sbas::synth::encode(&bits);
+        let mut rx = Gnss::new(fs, None, false, Vec::new());
+        // One empty GPS PRN per pass and only the PRN with a signal: keeps the test fast.
+        rx.scan.retain(|&(sys, id)| sys == Sys::Gps && id == 1);
+        rx.sbas_scan = vec![prn as i8 - 100];
+        let mut out = ChannelOutput::default();
+        let mut sig = synth::sbas(prn, fs, delay, doppler, &syms, 0.5, 11);
+        loop {
+            let chunk: Vec<Complex32> = sig.by_ref().take(8192).collect();
+            if chunk.is_empty() {
+                break;
+            }
+            rx.process(&chunk, &mut out);
+        }
+        let s = rx.sats.iter().find(|s| s.ch.sys() == Sys::Sbas).expect("SBAS satellite tracked");
+        assert_eq!(s.ch.prn(), prn);
+        assert!((s.ch.doppler_hz() - doppler).abs() < 20.0, "doppler {}", s.ch.doppler_hz());
+        for kind in [1u8, 2, 25, 18, 26] {
+            assert_eq!(s.sbas.counts.get(&kind), Some(&1), "type {kind}: {:?}", s.sbas.counts);
+        }
+        let snap = rx.snapshot();
+        let sb = &snap["sbas"]["sats"][0];
+        assert_eq!((sb["prn"].as_u64(), sb["provider"].as_str()), (Some(123), Some("EGNOS")));
+        assert_eq!((sb["messages"]["26"].as_u64(), sb["grid_points"].as_u64()), (Some(1), Some(11)));
+        assert_eq!(snap["sbas"]["source"], 123);
+        assert_eq!((snap["svs"].as_array().map(Vec::len), snap["clock"]["n_tracked"].as_u64()), (Some(0), Some(0)));
     }
 
     #[test]

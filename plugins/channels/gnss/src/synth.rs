@@ -101,8 +101,30 @@ pub fn beidou(prn: u8, fs: f64, code_phase_samples: usize, doppler: f64, bits: &
     })
 }
 
+/// SBAS PRN `prn` at baseband on L1, at `fs`: its code delayed by `code_phase_samples`, carrier
+/// Doppler `doppler` Hz, one `±1` symbol per 2 ms (two code periods) from `symbols` (e.g. from
+/// [`crate::sbas::synth::encode`]; looped), unit amplitude, complex noise of standard deviation
+/// `noise`. Lasts `symbols.len()` × 2 ms; yields samples one by one.
+pub fn sbas(prn: u8, fs: f64, code_phase_samples: usize, doppler: f64, symbols: &[i8], noise: f32, seed: u64) -> impl Iterator<Item = Complex32> + '_ {
+    let code = crate::code::sbas_code(prn);
+    let code_rate = code.chip_rate * (1.0 + doppler / L1_HZ);
+    let delay_chips = code_phase_samples as f64 * code.chip_rate / fs;
+    let mut rng = Noise(seed | 1);
+    let n = (symbols.len() as f64 * 0.002 * fs).round() as usize;
+    let step = Complex64::from_polar(1.0, std::f64::consts::TAU * doppler / fs);
+    let mut carrier = Complex64::new(1.0, 0.0);
+    (0..n).map(move |i| {
+        let chips = i as f64 * code_rate / fs - delay_chips;
+        let sym = symbols[(chips / 2046.0).floor().rem_euclid(symbols.len() as f64) as usize] as f32;
+        let c = Complex32::new(carrier.re as f32, carrier.im as f32);
+        carrier *= step;
+        c * (code.at(chips) * sym) + Complex32::new(rng.next() * noise, rng.next() * noise)
+    })
+}
+
 /// A 20 ms looping GPS + Galileo baseband scene for the demo radio, at `fs`. A handful of GPS and
-/// Galileo satellites, each at a distinct code phase and Doppler, summed. The demo device scales it
+/// Galileo satellites and one SBAS satellite (no messages), each at a distinct code phase and
+/// Doppler, summed. The demo device scales it
 /// and adds its own noise, so this is clean and loud. The constant data bit keeps every code period
 /// coherent, so acquisition is immediate — enough to populate the sky plot.
 pub fn scene(fs: f64) -> Vec<Complex32> {
@@ -116,6 +138,7 @@ pub fn scene(fs: f64) -> Vec<Complex32> {
         (Sys::Gps, 25, 650.0, -3200.0),
         (Sys::Galileo, 1, 300.0, 1200.0),
         (Sys::Galileo, 7, 900.0, -2100.0),
+        (Sys::Sbas, 23, 540.0, 300.0), // PRN 123
     ];
     for (sys, prn, us, doppler) in plan {
         let code = crate::make_code(sys, prn, &[]);

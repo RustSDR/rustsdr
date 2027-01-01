@@ -27,6 +27,11 @@ A later implementer builds from this file and the cited standards, not from any 
   not yet against an off-air capture; §10.2 Galileo E1 is tracked as BOC(1,1) (not CBOC) on E1-B only,
   with no side-peak check, the GST-GPS time offset is ignored, and without downloaded codes (the demo)
   a per-PRN stand-in code is used; §12 UTC uses a fixed 18 s leap count.
+- **Done:** §10.4 SBAS on L1 (PRN 120–158 searched a few at a time after each pass over the
+  others; 2 ms symbols, K=7 Viterbi, rotating preamble, CRC-24Q; MT1, MT2–5/MT0, MT24, MT25, MT18,
+  MT26 kept with ages) applied to the fix with the grid ionosphere; the MOPS troposphere for every fix.
+  Not done there: integrity and protection levels (MT6, MT7, MT10, variances), MT9 GEO ranging, MT12,
+  MT17.
 - **Partial:** §10.1 BeiDou B1I: D1 (PRN 6–58) only, its own band setting (`beidou`), BDT shown as GPS
   time (+14 s, week +1356); GEO satellites (D2, 500 bit/s, extra ephemeris rotation) are not decoded.
 - **Not implemented:** §9 velocity; `rustsdr gnss` CLI and a dedicated `gnss_fix` MCP tool
@@ -42,7 +47,11 @@ A later implementer builds from this file and the cited standards, not from any 
   `pages_round_trip_to_ephemeris_and_time`, `a_wrong_crc_is_rejected`; `code.rs`: `e1_hex_is_msb_first`;
   `adapters/galileo`: `parses_fifty_codes_in_prn_order`, `extracts_the_table_from_compressed_streams`,
   `real_download` (ignored, live); `lib.rs`: `end_to_end_fix_from_ephemerides`,
-  `glonass_fix_from_ephemerides`, `glonass_strings_decode_through_tracking`. `tests/capture.rs`
+  `glonass_fix_from_ephemerides`, `glonass_strings_decode_through_tracking`,
+  `sbas_messages_decode_through_tracking`; `code.rs`: `sbas_codes_from_g2_delays`; `sbas.rs`:
+  `real_messages_check_and_parse` (real MSAS messages from RTKLIB's test log),
+  `symbols_decode_in_any_alignment_and_polarity`, `corrections_move_a_fix_toward_truth`,
+  `grid_iono_interpolates_and_slants`, `mops_troposphere`. `tests/capture.rs`
   (ignored): runs the receiver and a deep 10 ms search on a recorded `.cu8` (`GNSS_CAPTURE`).
 - **Deviations from this spec:** the decoder asks for >= 4 MS/s when the device offers it (Galileo E1 wants
   the whole lobe), not the §11 2.6 MS/s default. Code lives in a channel plugin, not `crates/sdr-gnss`.
@@ -588,6 +597,46 @@ z̈ = −μ/r³·z − 3/2·J₂·μ·a_e²/r⁵·z·(3 − 5z²/r²) + z″
 
 ---
 
+### 10.4 SBAS on L1 (EGNOS, WAAS, MSAS, GAGAN, …)
+
+Geostationary satellites on 1575.42 MHz, so the L1 capture already holds them. Written from RTKLIB
+`src/sbas.c` and `ionppp` in `src/rtkcmn.c` (BSD-2-Clause; ported, see `THIRD_PARTY.md`) and the
+PocketSDR G2 delay table; not from the GPL receivers.
+
+- **Codes:** the C/A construction with G2 delayed per PRN (IS-GPS-200 Table 3-IV delays, PRN
+  120–158). The receiver numbers an SBAS satellite PRN − 100 internally (its RINEX number).
+- **Search:** after each full pass over the GPS/Galileo PRNs, three SBAS PRNs; at most two SBAS
+  satellites tracked. They do not range here and are kept out of the `svs` list and `n_tracked`.
+- **Symbols:** 500 symbols/s, two code periods each; the transition histogram over the two
+  phases finds the edge. Two Viterbi decoders (G1 171 first, G2 133, no inversion) take the two
+  possible pairings; a block counts when its first byte is 0x53, 0x9A or 0xC6 (or all three
+  inverted: the Costas 180° ambiguity inverts every bit through the odd-weight generators) and the
+  CRC-24Q over the first 226 bits matches the last 24.
+- **Messages kept** (bit positions from the start of the 250-bit block): MT1 mask (bits 14–223, IODP
+  224); MT2–5 fast corrections (IODP 16, 13 × 12-bit PRC × 0.125 m from bit 18, 13 × 4-bit UDREI
+  from 174; UDREI 14/15 drop the satellite); MT0 as MT2 when it carries data; MT24 (IODP 110, block
+  112, six PRCs from 14, UDREIs from 86, long-term half at 120); MT25 two long-term halves at 14 and
+  120 (velocity code 0: two satellites, 9-bit dx/dy/dz × 0.125 m and 10-bit δaf0 × 2⁻³¹ s; code 1:
+  one satellite, 11-bit position, 8-bit velocity × 2⁻¹¹ m/s, 11-bit δaf0, 8-bit δaf1 × 2⁻³⁹ s/s and
+  t0 × 16 s), each with its IODE, used only when it matches the LNAV ephemeris; MT18 grid-point masks
+  per band (IODI 22) into latitude/longitude by RTKLIB's band tables; MT26 vertical delays (9 bits ×
+  0.125 m, GIVEI 4 bits; GIVEI 15 or 0x1FF not used) for 15 points per block.
+- **Ages:** fast 30 s and long-term 1800 s (RTKLIB's `MAXSBSAGEF`/`MAXSBSAGEL`); mask and grid 600 s
+  (RTKLIB keeps them without an age; 600 s is a shortcut in the code).
+- **Applied:** a GPS satellite gets position and clock corrections plus the fast PRC (added to the
+  pseudorange) only when both are current; the slant ionosphere comes from the four grid points round
+  the 350 km pierce point (bilinear, or a triangle of three), times the obliquity factor; the MOPS
+  troposphere (pressure, temperature, water vapour and lapse rates by latitude and season) is taken
+  out of every pseudorange, with or without SBAS. Elevations come from a first fix, then the fix is
+  solved again. The fix says `"corrections": "SBAS"` with `sbas_prn` and `n_corrected` when at least
+  one satellite was corrected, else `"autonomous"`.
+- **Snapshot:** `sbas.sats[]` (PRN, provider from the PRN, C/N0, messages by type, satellites with
+  current corrections, grid points) and `sbas.source`, the one feeding the fix. The clock panel shows
+  one line, e.g. "SBAS: EGNOS PRN 123 · corrections on 7 satellites".
+- **Unverified:** no off-air SBAS capture; the G1-first symbol order and the absence of an inverted
+  generator follow the standard and are not checked against a real signal. The provider names follow
+  the public PRN assignments, which change as GEOs are replaced.
+
 ## 11. Suggested parameters (phase-1 GPS defaults)
 
 | Parameter | Default | Note |
@@ -684,6 +733,10 @@ Public standards and open algorithm descriptions only; **no GPL source code was 
 - **GLONASS ICD, L1/L2 edition** (L1OF FDMA plan, 511-chip code, meander, PZ-90 ephemeris &
   integration).
 - **BeiDou B1I Signal ICD** (B1I code, NH code, D1/D2 nav, Keplerian ephemeris).
+- **RTKLIB** `src/sbas.c`, `src/rtkcmn.c` (BSD-2-Clause, ported for §10.4 only: SBAS message layouts,
+  scale factors, IGP bands, correction ages, grid interpolation, pierce point, MOPS troposphere) and
+  its test log `test/data/rcvraw/gw10_20110121.sbas` (real messages for the tests); PocketSDR
+  `python/sdr_code.py` (BSD-2-Clause) for the SBAS G2 delays.
 - Standard spread-spectrum and estimation theory: Kaplan & Hegarty, *Understanding GPS/GNSS
   Principles and Applications* (acquisition, DLL/PLL/FLL discriminators, loop-filter coefficients);
   Misra & Enge, *Global Positioning System: Signals, Measurements, and Performance* (pseudorange,

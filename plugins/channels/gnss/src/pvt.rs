@@ -83,6 +83,12 @@ pub struct Fix {
     pub tdop: f64,
 }
 
+/// The satellite's position turned with the Earth during the signal's travel (Sagnac), spec §9.
+fn sagnac(sp: &[f64; 3], pseudorange: f64) -> [f64; 3] {
+    let (s, c) = (OMEGA_E * pseudorange / C).sin_cos();
+    [c * sp[0] + s * sp[1], -s * sp[0] + c * sp[1], sp[2]]
+}
+
 /// Least-squares position/time from satellite ECEF positions and pseudoranges (spec §9).
 /// Each `sv_pos` is the SV ECEF at transmit time; `pseudorange` is already SV-clock-corrected (m).
 /// Needs ≥ 4 satellites. Iterates from Earth centre (or `guess`).
@@ -97,12 +103,7 @@ pub fn solve(sv_pos: &[[f64; 3]], pseudorange: &[f64], guess: Option<[f64; 3]>) 
     for _ in 0..10 {
         let mut dy = vec![0.0f64; m];
         for i in 0..m {
-            // Earth rotation during travel (Sagnac), spec §9.
-            let tau = pseudorange[i] / C;
-            let theta = OMEGA_E * tau;
-            let (s, c) = theta.sin_cos();
-            let sp = sv_pos[i];
-            let rot = [c * sp[0] + s * sp[1], -s * sp[0] + c * sp[1], sp[2]];
+            let rot = sagnac(&sv_pos[i], pseudorange[i]);
             let d = [rot[0] - r[0], rot[1] - r[1], rot[2] - r[2]];
             let range = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
             dy[i] = pseudorange[i] - (range + b);
@@ -131,6 +132,63 @@ pub fn solve(sv_pos: &[[f64; 3]], pseudorange: &[f64], guess: Option<[f64; 3]>) 
         vdop: u_var.sqrt(),
         tdop: g[3].sqrt(),
     })
+}
+
+/// One satellite's measurement for [`solve_corrected`].
+pub struct Meas {
+    /// GPS PRN and ephemeris IODE, which SBAS satellite corrections need; `None` for the others.
+    pub gps: Option<(u8, u8)>,
+    /// Transmit time (seconds of week) and the satellite's broadcast state there.
+    pub t: f64,
+    pub sv: SvState,
+    /// Pseudorange before the satellite clock is applied, m.
+    pub pr: f64,
+}
+
+/// The fix with SBAS satellite corrections where `sbas` (the corrections and the receiver time)
+/// has current ones, then the troposphere (MOPS, always) and the SBAS grid ionosphere (where
+/// known) taken out at the elevations a first fix gives, solved again. `doy`: day of year, for
+/// the troposphere's season. Returns the fix, how many satellites got SBAS corrections and the
+/// post-fit residual RMS (m).
+pub fn solve_corrected(meas: &[Meas], sbas: Option<(&crate::sbas::Corrections, f64)>, doy: f64) -> Option<(Fix, usize, f64)> {
+    let (mut pos, mut pr, mut n) = (Vec::new(), Vec::new(), 0);
+    for m in meas {
+        let (mut p, mut clock, mut rho) = (m.sv.pos, m.sv.clock, m.pr);
+        if let (Some((c, now)), Some((prn, iode))) = (sbas, m.gps)
+            && let Some(s) = c.satellite(prn, iode, now, m.t.rem_euclid(86_400.0))
+        {
+            p = std::array::from_fn(|i| p[i] + s.dpos[i]);
+            clock += s.dclk;
+            rho += s.prc;
+            n += 1;
+        }
+        pos.push(p);
+        pr.push(rho + C * clock);
+    }
+    let first = solve(&pos, &pr, None)?;
+    let (lat, lon, h) = ecef_to_geodetic(first.pos[0], first.pos[1], first.pos[2]);
+    let (lat, lon) = (lat.to_radians(), lon.to_radians());
+    for (rho, p) in pr.iter_mut().zip(&pos) {
+        let (az, el) = az_el(&first.pos, p);
+        let (az, el) = (az.to_radians(), el.to_radians());
+        *rho -= crate::sbas::tropo(lat, h, el, doy) + sbas.and_then(|(c, now)| c.iono(lat, lon, az, el, now)).unwrap_or(0.0);
+    }
+    let fix = solve(&pos, &pr, Some(first.pos))?;
+    let rms = residual_rms(&pos, &pr, &fix);
+    Some((fix, n, rms))
+}
+
+/// Post-fit pseudorange residual RMS (m), the fix-quality gate.
+fn residual_rms(sv_pos: &[[f64; 3]], pr: &[f64], fix: &Fix) -> f64 {
+    let mut s = 0.0;
+    for (p, &rho) in sv_pos.iter().zip(pr) {
+        let p = sagnac(p, rho);
+        let d = [p[0] - fix.pos[0], p[1] - fix.pos[1], p[2] - fix.pos[2]];
+        let range = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let r = rho - (range + fix.clock_bias);
+        s += r * r;
+    }
+    (s / pr.len() as f64).sqrt()
 }
 
 /// Solves `H·x = y` in the least-squares sense via the normal equations, returning `x` and the
