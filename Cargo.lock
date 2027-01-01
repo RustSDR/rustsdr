@@ -5571,6 +5571,7 @@ dependencies = [
  "sdr-wifi",
  "serde",
  "serde_json",
+ "serialport",
  "sha2 0.11.3",
  "tungstenite",
  "walkers",

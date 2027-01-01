@@ -924,6 +924,13 @@ station's carrier (850, 900, 1800 or 1900 MHz downlink), the reference channel i
 clean transmitted carrier from its demodulated bits, so echoes and neighbouring carriers the
 reference antenna also hears stay out of the map. Notes: [docs/specs/radar.md](specs/radar.md).
 
+**HLK-LD2450 sensor** (desktop): the Radar tab's *LD2450 sensor* page reads this 24 GHz radar module
+on a 3.3 V USB serial adapter (256000 baud) and shows up to three targets in a plan view with the
+sensor's ±60°, 6 m coverage wedge, 1 m rings and about 5 s of trail each, with distance and speed;
+*Turn 90°* draws it facing right for a sensor mounted on its side. The last frame is shown as JSON
+(targets in mm and cm/s, and the raw bytes) and sent to MQTT on `<prefix>/ld2450`, at most twice a
+second. RustSDR only reads the sensor's reports; the module transmits on its own.
+
 ### Radio astronomy and noise figure
 
 The Decode tab's *Radio astronomy and noise figure* card opens a tab with three tools, all fed by the

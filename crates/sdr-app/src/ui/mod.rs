@@ -73,6 +73,8 @@ pub mod nodes;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod radioid;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod ld2450;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod radar;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod radar_guide;

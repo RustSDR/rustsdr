@@ -154,6 +154,8 @@ sdr-wifi = { path = "../../adapters/wifi" }
 sdr-beacondb = { path = "../../adapters/beacondb" }
 sdr-mqtt = { path = "../../adapters/mqtt" }
 sdr-radar = { path = "../sdr-radar" }
+# The HLK-LD2450 radar sensor's USB serial adapter. Default features off, as in sdr-vna.
+serialport = { version = "4", default-features = false }
 sdr-dev-coherent = { path = "../../plugins/devices/coherent" }
 # The Transmit tab's signals: voice and the amateur digital modes.
 sdr-txmodes = { path = "../sdr-txmodes" }

@@ -127,8 +127,9 @@ pub(crate) struct Radar {
     last: Option<(Box<Cpi>, Vec<Truth>)>,
     waterfall: Waterfall,
     tex: Option<egui::TextureHandle>,
-    /// The tab in front: 0 the radar, 1 its settings, 2 "How to read it".
+    /// The tab in front: 0 the radar, 1 its settings, 2 "How to read it", 3 the LD2450 sensor.
     tab: u8,
+    pub(crate) ld2450: super::ld2450::Ld2450,
 }
 
 impl Default for Radar {
@@ -156,6 +157,7 @@ impl Default for Radar {
             waterfall: Waterfall::default(),
             tex: None,
             tab: 0,
+            ld2450: Default::default(),
         }
     }
 }
@@ -494,6 +496,7 @@ impl App {
     /// Polls the processing thread and shows the view while it is open.
     pub(crate) fn radar_frame(&mut self, ctx: &egui::Context) {
         self.radar_find_step();
+        self.ld2450_poll();
         let msgs: Vec<Msg> = self
             .radar
             .run
@@ -603,8 +606,13 @@ impl App {
                 (0, "Radar", "Start it and see what moves"),
                 (1, "Radar settings", "Listening time, clutter removal, two receivers or a recording"),
                 (2, "How to read it", "Pictures of what the radar shows and what it leaves out"),
+                (3, "LD2450 sensor", "A 24 GHz HLK-LD2450 radar sensor on a serial port: people moving in front of it"),
             ],
         );
+        if self.radar.tab == 3 {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.ld2450_body(ui));
+            return;
+        }
         let running = self.radar.run.is_some();
         let searching = self.radar.find.is_some() || self.radar.start_at.is_some();
         if self.radar.tab == 1 {

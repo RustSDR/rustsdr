@@ -10,6 +10,7 @@ pub mod eca;
 pub mod geometry;
 pub mod gmsk;
 pub mod iq;
+pub mod ld2450;
 pub mod pipeline;
 pub mod recording;
 pub mod render;

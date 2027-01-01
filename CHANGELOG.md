@@ -444,6 +444,8 @@ What changed for users, newest first. The git history has the detail.
   WAV's auxi chunk or from kHz or MHz in an HDSDR file name.
 
 ### App
+- Radar tab: an HLK-LD2450 24 GHz radar sensor on a serial port, its three targets in a plan view
+  with the coverage wedge, trails and a 90° turn, the last frame as JSON, and each frame to MQTT.
 - Map: watch areas (circle, polygon or corridor with a width) drawn on the Aircraft and Drones
   maps and saved; a notice, an MQTT message and the watch list's webhook when a drone or an aircraft
   below the area's altitude enters, once per entry.
