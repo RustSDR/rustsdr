@@ -432,6 +432,9 @@ What changed for users, newest first. The git history has the detail.
   WAV's auxi chunk or from kHz or MHz in an HDSDR file name.
 
 ### App
+- Tropo forecast for VHF/UHF in ☰ › *Space weather…*: press *Fetch* and the next 24 hours show
+  normal, bends strongly or ducting with the steepest refractivity gradient in the lowest 2 km, from
+  Open-Meteo; only your grid square's centre is sent, at most every 3 hours.
 - One sound output per receiver: 🔊 Sound › *Selected receiver plays through* plays a receiver on its
   own speakers or headphones instead of the main mix. Desktop only.
 - Reverse API for `rustsdr serve`: `--reverse-api URL` POSTs each tuning, receiver and decoder

@@ -47,7 +47,13 @@ pub(crate) struct SpaceWeather {
     report: Option<(Instant, Result<Report, String>)>,
     /// The four feeds on their way (see `FEEDS`), and those that have arrived.
     pending: Vec<(Download, Option<String>)>,
+    /// The tropo forecast, fetched only when asked: when, and the hours (UTC).
+    tropo: Option<(Instant, Result<Vec<sdr_tropo::HourForecast>, String>)>,
+    tropo_pending: Option<Download>,
 }
+
+/// The tropo forecast is asked for at most this often.
+const TROPO_EVERY: Duration = Duration::from_secs(3 * 3600);
 
 /// The planetary K index, the NOAA scales, the GOES X-ray flux, the alerts, F10.7, the solar wind
 /// field and speed, the Kp forecast, D-RAP and the OVATION aurora, in the order `report` reads them.
@@ -336,7 +342,72 @@ impl App {
         }
         ui.add_space(6.0);
         let mins = when.elapsed().as_secs() / 60;
-        ui.label(RichText::new(format!("Fetched {mins} min ago; refreshed every 15 minutes while this window is open. Data: NOAA Space Weather Prediction Center")).small().color(theme::TEXT_DIM));
+        let when = format!("Fetched {mins} min ago; refreshed every 15 minutes while this window is open. Data: NOAA Space Weather Prediction Center");
+        self.tropo_body(ui);
+        ui.label(RichText::new(when).small().color(theme::TEXT_DIM));
+    }
+
+    /// VHF/UHF tropo: the per-hour ducting verdict for the grid square, fetched only on the button.
+    fn tropo_body(&mut self, ui: &mut egui::Ui) {
+        if !theme::fold(ui, "Tropo forecast (VHF/UHF)", "Whether the lowest 2 km of air bend VHF/UHF signals past the horizon, from Open-Meteo's pressure levels") {
+            return;
+        }
+        let Some((lat, lon)) = self.station_position() else {
+            ui.label("Set your location in Settings first.");
+            return;
+        };
+        let square = super::location::maidenhead(lat, lon)[..4].to_string();
+        let sw = &mut self.space_weather;
+        if let Some(p) = &sw.tropo_pending {
+            let got = match p.check() {
+                Got::Waiting => None,
+                Got::Done(Ok(b)) => Some(sdr_tropo::parse_forecast(&String::from_utf8_lossy(&b))),
+                Got::Done(Err(e)) => Some(Err(e.to_string())),
+                Got::Gone => Some(Err("the download stopped".into())),
+            };
+            if let Some(r) = got {
+                (sw.tropo, sw.tropo_pending) = (Some((Instant::now(), r)), None);
+            }
+        }
+        let fresh = sw.tropo.as_ref().is_some_and(|t| t.0.elapsed() < TROPO_EVERY && t.1.is_ok());
+        ui.horizontal(|ui| {
+            if sw.tropo_pending.is_some() {
+                ui.spinner();
+                ui.label("Asking Open-Meteo…");
+            } else if ui
+                .add_enabled(!fresh, egui::Button::new(format!("Fetch for {square}")))
+                .on_hover_text("Sends only the centre of your grid square to Open-Meteo")
+                .on_disabled_hover_text("Fetched less than 3 hours ago")
+                .clicked()
+            {
+                let (la, lo) = super::location::maidenhead_parse(&square).unwrap_or((lat, lon));
+                sw.tropo_pending = Some(download(ui.ctx(), &sdr_tropo::url(la, lo, 2)));
+            }
+        });
+        match sw.tropo.as_ref().map(|t| &t.1) {
+            None => {}
+            Some(Err(e)) => {
+                ui.colored_label(theme::BAD, format!("tropo forecast: {e}"));
+            }
+            Some(Ok(hours)) => {
+                let now = chrono::DateTime::from_timestamp(super::decoders::unix_now() as i64, 0).unwrap_or_default();
+                let hour = now.format("%Y-%m-%dT%H:00").to_string();
+                egui::Grid::new("tropo").num_columns(3).spacing([16.0, 2.0]).show(ui, |ui| {
+                    for h in hours.iter().filter(|h| h.time >= hour).take(24) {
+                        ui.label(RichText::new(format!("{} UTC", h.time.get(5..).unwrap_or(&h.time).replace('T', " "))).color(theme::TEXT_DIM));
+                        let colour = match h.ducting {
+                            sdr_tropo::Ducting::No => theme::TEXT,
+                            sdr_tropo::Ducting::Possible => theme::WARN,
+                            sdr_tropo::Ducting::Likely => theme::GOOD,
+                        };
+                        ui.colored_label(colour, h.ducting.label());
+                        ui.label(h.layer.map_or_else(String::new, |l| format!("{:.0} N/km at {:.0} m", l.gradient, l.base_m)));
+                        ui.end_row();
+                    }
+                });
+                ui.label(RichText::new(format!("Normal is about −40 N/km, −79 bends strongly, −157 ducts. {}", sdr_tropo::CREDIT)).small().color(theme::TEXT_DIM));
+            }
+        }
     }
 }
 

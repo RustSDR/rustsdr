@@ -86,9 +86,9 @@ impl Ducting {
 
     pub fn label(self) -> &'static str {
         match self {
-            Ducting::No => "no",
-            Ducting::Possible => "possible",
-            Ducting::Likely => "likely",
+            Ducting::No => "normal",
+            Ducting::Possible => "bends strongly",
+            Ducting::Likely => "ducting",
         }
     }
 }

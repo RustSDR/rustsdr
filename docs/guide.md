@@ -1312,6 +1312,12 @@ no location is set), and from the OVATION model the aurora chance at your locati
 where the oval reaches 10 % at your longitude. Everything is fetched only while the window is open,
 at most every 15 minutes; your location is not sent, the global products are read on your computer.
 
+Its *Tropo forecast (VHF/UHF)* section is off until you press *Fetch for JO65* (your grid square):
+Open-Meteo's pressure-level forecast for the square's centre (only that point is sent, at most every
+3 hours) gives each of the next 24 hours as *normal*, *bends strongly* or *ducting*, with the
+steepest refractivity gradient in the lowest 2 km (about −40 N/km is normal, −79 bends VHF/UHF
+strongly toward the ground, −157 traps it in a duct and carries it far past the horizon).
+
 ### Who is licensed on this frequency?
 
 Settings › Licences downloads an official open licence register (USA: FCC ULS, public domain;
