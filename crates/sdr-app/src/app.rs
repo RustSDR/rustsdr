@@ -1080,13 +1080,19 @@ impl App {
     }
 
     pub(crate) fn send_settings(&mut self, id: u32, s: RadioSettings) {
+        let mut squelch_moved = false;
         if let Some(c) = self.rig.channels.iter_mut().find(|c| c.id == id) {
+            squelch_moved = c.settings.squelch_db != s.squelch_db;
             c.settings = s.clone();
         }
         self.rig.engine.send(Command::SetChannelSettings {
             id,
             settings: serde_json::to_value(s).unwrap(),
         });
+        // The digital voice decoder on this receiver searches for frames only above its squelch.
+        if squelch_moved && self.rig.dec.vfo == Some(id) {
+            self.resend_speech();
+        }
     }
 
     pub(crate) fn set_offset(&mut self, id: u32, offset_hz: f64) {

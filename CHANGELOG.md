@@ -186,6 +186,9 @@ What changed for users, newest first. The git history has the detail.
   issued and the sending station, plus the end of message; the three copies of a burst show once.
 
 ### Decoders improved
+- Digital voice: with a squelch on its receiver, the decoder searches for frames only while the
+  squelch is open, with 0.5 s before it opened searched first and 1.5 s after it closes, so quiet
+  channels cost less CPU.
 - LoRa: when packets are heard but their headers cannot be read, the card says the radio is most
   likely off frequency (a dongle without a TCXO is often 20–50 ppm out, a third of MeshCore's
   62.5 kHz channel) and offers Calibrate.

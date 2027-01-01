@@ -1793,3 +1793,37 @@ fn eye_probe_only_when_on() {
     ch.process(&iq[..48_000], &mut out);
     assert!(out.events.iter().all(|e| e.kind != "decoder_probe"));
 }
+
+#[test]
+fn squelch_gate_pre_roll_and_hang() {
+    let (pre, hang) = ((Gate::PREROLL_S * RATE) as usize, (Gate::HANG_S * RATE) as usize);
+    let (mut g, mut out) = (Gate::default(), Vec::new());
+    // Quiet: nothing searched, only the last 0.5 s kept.
+    for i in 0..30 {
+        g.pass(false, &[i as f32; 4_800], &mut out);
+        assert!(out.is_empty());
+    }
+    // Opening: the pre-roll first (the newest 0.5 s), then the block.
+    g.pass(true, &[99.0; 100], &mut out);
+    assert_eq!(out.len(), pre + 100);
+    assert_eq!(out[0], 25.0);
+    assert_eq!(out[pre..], [99.0; 100]);
+    // Quiet again: searched for the 1.5 s hang, then not.
+    let mut searched = 0;
+    for _ in 0..30 {
+        g.pass(false, &[0.0; 4_800], &mut out);
+        searched += out.len();
+    }
+    assert_eq!(searched, hang);
+}
+
+#[test]
+fn squelch_in_front_of_the_decoder() {
+    // Two quiet seconds, then the call: a squelch under the signal still decodes it all, one over
+    // it lets nothing through to the frame search.
+    let mut iq = vec![Complex32::new(0.001, 0.0); 96_000];
+    iq.extend(modulate(&dmr_transmission(), 4800.0, DEV_DMR, 300.0, 0.05, false));
+    check_dmr(&decode(&iq, serde_json::json!({ "squelch_db": -10.0 })));
+    assert!(decode(&iq, serde_json::json!({ "squelch_db": 10.0 })).is_empty());
+}
+

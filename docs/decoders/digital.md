@@ -35,6 +35,8 @@ Tick **Save each call as WAV** under Play speech (desktop app, off by default) t
 
 While frames decode, a symbol diagram above the list shows the level of each symbol after a sync, as SDR++ shows for M17: four thin bands at the lines mean a clean signal; smeared or drifting bands mean noise, mistuning or too much or too little deviation.
 
+With a squelch set on the receiver the decoder runs on, the decoder searches for frames only while the channel is over that squelch, so a quiet channel costs little CPU: it keeps the last 0.5 s and searches it first when the squelch opens, so the start of a call is not lost, and goes on 1.5 s after the level falls. With no squelch it searches all the time.
+
 Tick **🔬 Probes inside** on the card to see the eye of the demodulated signal: the four FSK
 levels of DMR and the other 4FSK modes (4FSK has no IQ constellation).
 

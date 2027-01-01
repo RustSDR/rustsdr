@@ -107,6 +107,10 @@ pub struct Settings {
     /// Save each call's speech as its own WAV file in this folder (needs `voice`); `None` = off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wav_dir: Option<String>,
+    /// The feeding receiver's squelch level (dB, as its level meter): while the channel stays
+    /// below it, frames are not searched for ([`Gate`]); `None` = always searched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub squelch_db: Option<f32>,
 }
 
 /// A directory entry the decoder acts on. [`rank`] works on any [`Digital`], so trunking
@@ -171,7 +175,42 @@ impl Default for Settings {
             probes: false,
             m17_keys: Vec::new(),
             wav_dir: None,
+            squelch_db: None,
         }
+    }
+}
+
+/// Squelch in front of the frame search, so a quiet channel costs little: while the level is
+/// below the squelch the demodulated samples only fill a 0.5 s pre-roll; when it opens the
+/// pre-roll is searched first (a sync just before the level crossed is not lost), and the search
+/// carries on 1.5 s after the level falls again.
+#[derive(Default)]
+struct Gate {
+    preroll: VecDeque<f32>,
+    /// Samples of hang left.
+    hang: usize,
+}
+
+impl Gate {
+    const PREROLL_S: f64 = 0.5;
+    const HANG_S: f64 = 1.5;
+
+    /// One block at [`RATE`], `open` when its level is at or over the squelch: what to search goes
+    /// in `out` (nothing, the block, or the pre-roll and then the block).
+    fn pass(&mut self, open: bool, block: &[f32], out: &mut Vec<f32>) {
+        out.clear();
+        if open {
+            out.extend(self.preroll.drain(..));
+            self.hang = (Self::HANG_S * RATE) as usize;
+        }
+        if open || self.hang > 0 {
+            self.hang = self.hang.saturating_sub(if open { 0 } else { block.len() });
+            out.extend_from_slice(block);
+            return;
+        }
+        self.preroll.extend(block);
+        let over = self.preroll.len().saturating_sub((Self::PREROLL_S * RATE) as usize);
+        self.preroll.drain(..over);
     }
 }
 
@@ -975,6 +1014,9 @@ struct DigitalChannel {
     scope_at: u64,
     /// The eye of the filtered discriminator: the four FSK levels (4FSK has no IQ constellation).
     eye: sdr_plugin_api::Probe,
+    /// The squelch in front of the frame search, and the samples it lets through.
+    gate: Gate,
+    search: Vec<f32>,
 }
 
 impl DigitalChannel {
@@ -1006,6 +1048,8 @@ impl DigitalChannel {
             heard_at: None,
             scope_at: 0,
             eye: sdr_plugin_api::Probe::new("eye", "eye", RATE, RATE / 4_800.0),
+            gate: Gate::default(),
+            search: Vec::new(),
         }
     }
 }
@@ -1022,7 +1066,10 @@ impl RxChannel for DigitalChannel {
         let sign = if self.settings.invert { -1.0 } else { 1.0 };
         self.eye.on = self.settings.probes;
         self.eye.real(&self.demod, out);
-        for &x in &self.demod {
+        let power = self.iq.iter().map(|s| s.norm_sqr()).sum::<f32>() / self.iq.len().max(1) as f32;
+        let open = self.settings.squelch_db.is_none_or(|sq| 10.0 * power.max(1e-20).log10() >= sq);
+        self.gate.pass(open, &self.demod, &mut self.search);
+        for &x in &self.search {
             self.rx.push(sign * x, &mut self.events);
         }
         // shortcut: a call is identified per block (~85 ms), so a call joined late takes the

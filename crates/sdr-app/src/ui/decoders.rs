@@ -2760,7 +2760,9 @@ impl App {
     pub(crate) fn speech_settings(&self) -> Value {
         let rules: Vec<_> = self.prefs.talkgroups.iter().filter(|e| e.priority > 0 || e.lockout).collect();
         let d = &self.rig.dec;
-        json!({ "voice": !d.speech_off, "slot": d.slot, "rules": rules, "color_code": d.color_code, "protocol": self.scan_protocol(), "wav_dir": self.call_wav_dir() })
+        // The feeding receiver's squelch gates the frame search too (none: always searched).
+        let squelch = d.vfo.or(self.rig.selected).and_then(|v| self.rig.channels.iter().find(|c| c.id == v)).and_then(|c| c.settings.squelch_db);
+        json!({ "voice": !d.speech_off, "slot": d.slot, "rules": rules, "color_code": d.color_code, "protocol": self.scan_protocol(), "wav_dir": self.call_wav_dir(), "squelch_db": squelch })
     }
 
     /// Where each digital voice call is saved as WAV, when the card asks for it (desktop only).
