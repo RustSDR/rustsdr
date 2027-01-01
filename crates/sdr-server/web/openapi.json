@@ -84,6 +84,18 @@
     },
     "/api/docs": {
       "get": { "summary": "This document as a page", "responses": { "200": { "description": "HTML page", "content": { "text/html": {} } }, "401": { "$ref": "#/components/responses/Denied" } } }
+    },
+    "/api/interference": {
+      "get": {
+        "summary": "GNSS interference cells and episodes as GeoJSON",
+        "description": "From the decoders this server runs (`--decode adsb`, `ais` or `gnss`): aircraft, ships and this receiver counted per 0.05° map cell for each hour and UTC day, and the areas where several senders reported a degraded position at once. A FeatureCollection: each cell a Polygon with `kind` \"cell\", `period` (\"hour\" or \"day\"), `start` and `end` (Unix seconds), `aircraft`, `aircraft_degraded`, `ships`, `ships_degraded`, `stations`, `stations_degraded`, `share_degraded` (0–1) and `level` (\"none\", \"some\" or \"much\": at least two degraded and half of all); each episode a Point with `kind` \"episode\", `source` (\"adsb\" or \"ais\"), `active`, `start`, `end` and `peak` (most senders degraded at once). Closed hours and days are kept for `--interference-days` (30 by default); the open hour and day are included as they stand. With `--mqtt`, each closed hour's and day's cells, with the episodes open then, are published in the same form on `rustsdr/interference`.",
+        "parameters": [
+          { "name": "from", "in": "query", "required": false, "schema": { "type": "integer" }, "description": "Start, Unix seconds (default: a day before `to`)" },
+          { "name": "to", "in": "query", "required": false, "schema": { "type": "integer" }, "description": "End, Unix seconds (default: now)" },
+          { "name": "bbox", "in": "query", "required": false, "schema": { "type": "string" }, "description": "west,south,east,north in degrees" }
+        ],
+        "responses": { "200": { "description": "GeoJSON FeatureCollection", "content": { "application/geo+json": {} } }, "400": { "description": "from, to or bbox is not valid" }, "401": { "$ref": "#/components/responses/Denied" } }
+      }
     }
   },
   "components": {

@@ -131,6 +131,10 @@ What changed for users, newest first. The git history has the detail.
   position and a level (none, some, much). Closed hours and days are kept on this computer for 30
   days by default, set beside the NIC threshold in the aircraft Map's Layers menu, so a receiver left
   running for months keeps a bounded history.
+- `rustsdr serve` runs the same GNSS interference detectors and cells on the ADS-B, AIS and GNSS it
+  decodes, and serves them as GeoJSON at `GET /api/interference?from=&to=&bbox=` (behind the server
+  token, listed in `/api/docs`), keeping `--interference-days` (30) on disk; with `--mqtt <broker>`
+  (which no longer needs `--cells`) each closed hour and day is published on `rustsdr/interference`.
 - "What is this signal?" now recognises a swept-chirp jammer — a tone sweeping tens of MHz many
   times a second, the cheap kind sold to block GPS — and says how wide and how fast it sweeps, with
   a louder warning when it sits on a GNSS band (around 1575, 1227 or 1176 MHz). Point the analyser at

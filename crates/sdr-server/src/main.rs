@@ -18,6 +18,7 @@ mod rtltcp;
 mod satfix;
 mod sigid;
 mod freedv;
+mod interference;
 mod source;
 mod survey;
 mod tls;

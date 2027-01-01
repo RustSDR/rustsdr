@@ -1688,6 +1688,7 @@ The server describes it in OpenAPI 3 at `/api/openapi.json` and as a page at `/a
 | `GET /api/spectrum` | WebSocket of spectrum frames only, at most 15 a second: `[1][centre f64][rate f64][bins u8…]`, little-endian, a bin of b being b / 255 × 160 − 160 dBFS |
 | `GET /api/iq` | WebSocket of receivers' own IQ (`?vfo=<id>` for one): `[3][receiver id u32][block number u64][centre f64][rate f64][I f32, Q f32…]`, little-endian; block numbers count up per receiver, so a gap shows blocks a slow client missed |
 | `GET /ws` | WebSocket with everything the page gets (events as JSON, spectrum and audio frames) and commands back |
+| `GET /api/interference` | GNSS interference from the decoders the server runs (`--decode adsb`, `ais` or `gnss`) as GeoJSON: each 5 km map cell per hour and day with aircraft, ships and stations seen, how many were degraded and a level (none, some, much), and the areas where several reported a degraded position at once. `?from=&to=` in Unix seconds (the last day by default), `?bbox=west,south,east,north`. Closed hours and days are kept `--interference-days` (30); with `--mqtt <broker>` each closed hour and day is also published on `rustsdr/interference` |
 
 Send the token as `Authorization: Bearer <token>` or `?token=<token>`. Without a token on the
 server, only this machine gets in. The commands allowed remotely are those of the page: tune,

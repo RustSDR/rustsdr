@@ -70,8 +70,10 @@ pub struct WebArgs {
     /// yours to download; it is never bundled.
     #[arg(long, value_name = "FILE")]
     pub cells: Option<std::path::PathBuf>,
-    /// Forward each GSM-tracker ping to an MQTT broker (host or host:port). Needs --cells.
-    #[arg(long, value_name = "BROKER", requires = "cells")]
+    /// Publish to an MQTT broker (host or host:port): each GSM-tracker ping (with --cells) on
+    /// rustsdr/tracker, and the GNSS interference cells of each closed hour and day on
+    /// rustsdr/interference.
+    #[arg(long, value_name = "BROKER")]
     pub mqtt: Option<String>,
     /// MQTT username, if the broker needs one.
     #[arg(long, value_name = "USER", requires = "mqtt")]
@@ -87,6 +89,10 @@ pub struct WebArgs {
     /// decoder kinds (ism, aprs, …), comma-separated.
     #[arg(long, value_name = "LIST", value_delimiter = ',', requires = "reverse_api")]
     pub reverse_api_events: Vec<String>,
+    /// Days of GNSS interference cells (from --decode adsb, ais or gnss) kept in the settings folder
+    /// for GET /api/interference; 0 keeps only the open hour and day in memory.
+    #[arg(long, value_name = "DAYS", default_value_t = 30)]
+    pub interference_days: u32,
 }
 
 /// A slippy-map tile URL template: http(s), with {z}, {x} and {y}, and nothing that could break out of a URL.
@@ -154,7 +160,9 @@ struct App {
     /// GSM tracker: the downloaded cell export and the track built from pings (when --cells is given).
     tracker: Option<Arc<Tracker>>,
     /// Where each tracker ping is also forwarded, when --mqtt is given.
-    tracker_mqtt: Option<Arc<sdr_mqtt::Link>>,
+    mqtt: Option<Arc<sdr_mqtt::Link>>,
+    /// GNSS interference detectors and cells, fed from the decoders (GET /api/interference).
+    interference: Arc<Mutex<crate::interference::Interference>>,
 }
 
 /// A GSM tracker's cell export and the path built from its reported serving cells.
@@ -198,6 +206,18 @@ pub async fn serve(src: SourceArgs, radio: RadioArgs, interop: InteropArgs, args
     let rigctl = interop.start_rigctl(&opened, cmd_tx.clone())?;
     let rig = rigctl.as_ref().map(|(rig, _)| rig.clone());
     let feed = interop.start_feed()?;
+    let mqtt = match &args.mqtt {
+        Some(broker) => {
+            let conn = sdr_mqtt::Conn { broker, user: args.mqtt_user.as_deref().unwrap_or(""), password: args.mqtt_pass.as_deref().unwrap_or(""), tls: None };
+            let link = sdr_mqtt::Link::start(conn, "rustsdr-web", "rustsdr/web/status", vec![], || {}).map_err(|e| format!("MQTT: {e}"))?;
+            eprintln!("MQTT: publishing to {broker} (rustsdr/interference{})", if args.cells.is_some() { ", rustsdr/tracker" } else { "" });
+            Some(Arc::new(link))
+        }
+        None => None,
+    };
+    let dir = sdr_mcp::net::config_dir().filter(|_| args.interference_days > 0).map(|d| d.join("serve-interference"));
+    let interference = Arc::new(Mutex::new(crate::interference::Interference::new(dir, args.interference_days)));
+    let (gi, gi_mqtt) = (interference.clone(), mqtt.clone());
     let reverse = match &args.reverse_api {
         Some(url) => {
             eprintln!("Reverse API: changes are POSTed to {url}");
@@ -214,6 +234,12 @@ pub async fn serve(src: SourceArgs, radio: RadioArgs, interop: InteropArgs, args
         }
         if let Event::Plugin(p) = e {
             feed.send(&p.kind, &p.payload);
+            let mut gi = gi.lock().unwrap();
+            let closed = gi.on_event(&p.kind, &p.payload, now_secs());
+            if let Some(link) = gi_mqtt.as_ref().filter(|_| !closed.is_empty()) {
+                let payload = crate::interference::geojson(&closed, &gi.active()).to_string();
+                link.send(vec![sdr_mqtt::ha::Msg { topic: "rustsdr/interference".into(), payload, retain: false }]);
+            }
         }
     };
     let mut engine = Engine::from_session(session);
@@ -230,16 +256,7 @@ pub async fn serve(src: SourceArgs, radio: RadioArgs, interop: InteropArgs, args
         }
         None => None,
     };
-    let tracker_mqtt = match (&tracker, &args.mqtt) {
-        (Some(_), Some(broker)) => {
-            let conn = sdr_mqtt::Conn { broker, user: args.mqtt_user.as_deref().unwrap_or(""), password: args.mqtt_pass.as_deref().unwrap_or(""), tls: None };
-            let link = sdr_mqtt::Link::start(conn, "rustsdr-web", "rustsdr/web/status", vec![], || {}).map_err(|e| format!("MQTT: {e}"))?;
-            eprintln!("GSM tracker pings forwarded to MQTT broker {broker} on topic rustsdr/tracker");
-            Some(Arc::new(link))
-        }
-        _ => None,
-    };
-    let app = App { commands: Arc::new(Mutex::new(cmd_tx)), out, iq, snapshot, token: token.clone().map(Into::into), read_only: args.read_only, channels: args.presets.map(Into::into), edit_channels: args.edit_presets, map_tiles: args.map_tiles.map(Into::into), tracker, tracker_mqtt };
+    let app = App { commands: Arc::new(Mutex::new(cmd_tx)), out, iq, snapshot, token: token.clone().map(Into::into), read_only: args.read_only, channels: args.presets.map(Into::into), edit_channels: args.edit_presets, map_tiles: args.map_tiles.map(Into::into), tracker, mqtt, interference };
     let listener = tokio::net::TcpListener::bind(args.listen).await.map_err(|e| format!("cannot listen on {}: {e}", args.listen))?;
     let host = if args.listen.ip().is_unspecified() { "<this-machine>".to_string() } else { args.listen.ip().to_string() };
     let query = token.as_ref().map(|t| format!("/?token={t}")).unwrap_or_default();
@@ -284,6 +301,7 @@ fn router(app: App) -> Router {
         .route("/api/track.gpx", get(track_gpx))
         .route("/api/track.json", get(track_json))
         .route("/api/track", get(track_page))
+        .route("/api/interference", get(interference))
         .with_state(app)
 }
 
@@ -663,7 +681,7 @@ async fn ping(State(app): State<App>, Query(q): Query<HashMap<String, String>>, 
     match tr.cells.at(p.mcc, p.mnc, p.lac, p.cid) {
         Some((lat, lon)) => {
             tr.track.lock().unwrap().push(sdr_session::cell_track::Point { lat, lon, t: now_secs(), signal: p.signal, battery: p.battery });
-            if let Some(link) = &app.tracker_mqtt {
+            if let Some(link) = &app.mqtt {
                 let payload = serde_json::json!({ "lat": lat, "lon": lon, "signal": p.signal, "battery": p.battery, "mcc": p.mcc, "mnc": p.mnc, "lac": p.lac, "cid": p.cid }).to_string();
                 link.send(vec![sdr_mqtt::ha::Msg { topic: "rustsdr/tracker".into(), payload, retain: false }]);
             }
@@ -671,6 +689,24 @@ async fn ping(State(app): State<App>, Query(q): Query<HashMap<String, String>>, 
         }
         None => (StatusCode::OK, "cell not in the export").into_response(),
     }
+}
+
+/// GNSS interference cells and episodes as GeoJSON: `from` and `to` in Unix seconds (the last day by
+/// default), `bbox` as west,south,east,north.
+async fn interference(State(app): State<App>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> Response {
+    if !authorized(&app, &q, &headers) {
+        return denied();
+    }
+    let time = |k: &str| q.get(k).map(|v| v.parse::<i64>().map_err(|_| format!("{k} must be Unix seconds"))).transpose();
+    let (to, from, bbox) = match (time("to"), time("from"), q.get("bbox").map(|b| crate::interference::bbox(b)).transpose()) {
+        (Ok(to), Ok(from), Ok(bbox)) => {
+            let to = to.unwrap_or(now_secs() as i64 + 1);
+            (to, from.unwrap_or(to - 86_400), bbox)
+        }
+        (Err(e), ..) | (_, Err(e), _) | (.., Err(e)) => return (StatusCode::BAD_REQUEST, e).into_response(),
+    };
+    let body = app.interference.lock().unwrap().query(from, to, bbox);
+    ([(header::CONTENT_TYPE, "application/geo+json")], body.to_string()).into_response()
 }
 
 /// The tracker's path so far as a GPX file.
@@ -835,7 +871,7 @@ mod tests {
 
     fn app(token: Option<&str>, read_only: bool) -> App {
         let (tx, _rx) = mpsc::channel();
-        App { commands: Arc::new(Mutex::new(tx)), out: broadcast::channel(4).0, iq: broadcast::channel(4).0, snapshot: Default::default(), token: token.map(Into::into), read_only, channels: None, edit_channels: false, map_tiles: None, tracker: None, tracker_mqtt: None }
+        App { commands: Arc::new(Mutex::new(tx)), out: broadcast::channel(4).0, iq: broadcast::channel(4).0, snapshot: Default::default(), token: token.map(Into::into), read_only, channels: None, edit_channels: false, map_tiles: None, tracker: None, mqtt: None, interference: Arc::new(Mutex::new(crate::interference::Interference::new(None, 30))) }
     }
 
     async fn body(r: Response) -> (StatusCode, String) {
@@ -984,6 +1020,20 @@ mod tests {
                     assert_eq!(call(&a, &m, path, None, "").await.0, StatusCode::UNAUTHORIZED, "{m} {path}");
                 }
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn interference_answers_geojson_and_checks_its_query() {
+        let a = app(Some("secret-token-123"), false);
+        a.interference.lock().unwrap().on_event("ais", &json!({ "mmsi": 211000000u32, "lat": 54.0, "lon": 10.0 }), now_secs());
+        let (status, text) = call(&a, "GET", "/api/interference?bbox=9,53,11,55", Some("secret-token-123"), "").await;
+        assert_eq!(status, StatusCode::OK);
+        let g: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(g["features"].as_array().unwrap().len(), 2, "the ship's open hour and day");
+        assert_eq!(serde_json::from_str::<Value>(&call(&a, "GET", "/api/interference?bbox=0,0,1,1", Some("secret-token-123"), "").await.1).unwrap()["features"], json!([]));
+        for bad in ["bbox=1,2,3", "from=yesterday", "to=1.5"] {
+            assert_eq!(call(&a, "GET", &format!("/api/interference?{bad}"), Some("secret-token-123"), "").await.0, StatusCode::BAD_REQUEST, "{bad}");
         }
     }
 
