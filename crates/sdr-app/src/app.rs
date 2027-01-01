@@ -1749,6 +1749,7 @@ impl App {
                         | "rtty"
                         | "psk"
                         | "skimmer"
+                        | "ncdxf"
                         | "timesig"
                         | "cubesat"
                         | "navtex"

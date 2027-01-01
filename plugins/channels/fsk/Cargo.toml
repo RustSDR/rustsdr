@@ -14,3 +14,5 @@ sdr-plugin-api.workspace = true
 num-complex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The wall clock for the NCDXF beacon slots, in the browser too.
+web-time = "1"

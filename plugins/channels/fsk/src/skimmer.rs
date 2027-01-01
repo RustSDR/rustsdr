@@ -7,11 +7,16 @@
 //! appears twice. Emits `skimmer` {mode, freq_hz, call, wpm | baud, text} once per call and
 //! signal; `freq_hz` is the offset from the channel centre (the carrier, or the RTTY mark/space
 //! centre).
+//!
+//! CW signals are also checked against the NCDXF/IARU beacons' keying at the end of every 10 s UTC
+//! slot ([`sdr_dsp::ncdxf::detect`]): a beacon found emits `ncdxf` {call, freq_hz, score, dt_s,
+//! steps, weakest_w, slot_utc}, `steps` being which of its 100, 10, 1 and 0.1 W dashes were heard.
 
 use crate::rtty::{self, Rtty};
 use num_complex::Complex32;
 use sdr_core::{Error, PluginEvent, Result};
 use sdr_dsp::cw::CwDecoder;
+use sdr_dsp::ncdxf;
 use sdr_dsp::{Decimator, Fir, Nco, PowerAverager, hann};
 use sdr_plugin_api::{ChannelDescriptor, ChannelOutput, RxChannel, RxChannelPlugin};
 use serde::{Deserialize, Serialize};
@@ -32,6 +37,17 @@ const SAME_SPOT: (f64, f64) = (500.0, 120.0);
 const RTTY_SHIFT: f64 = 170.0;
 /// Text kept per signal for finding calls.
 const KEEP_CHARS: usize = 200;
+/// Beacon-level hops kept per CW signal: a slot and its lead, with room to spare.
+const KEEP_HOPS: usize = ((ncdxf::SLOT_SECS as f64 + ncdxf::LEAD_S + 1.0) / ncdxf::HOP_S) as usize;
+/// The wall clock and the sample count may drift apart by this much (s) before the slots re-anchor.
+const MAX_DRIFT_S: f64 = 0.25;
+
+/// UTC now, in seconds since the Unix epoch.
+type Clock = Box<dyn Fn() -> f64 + Send>;
+
+fn wall_clock() -> f64 {
+    web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -54,7 +70,7 @@ impl RxChannelPlugin for SkimmerPlugin {
     }
 
     fn create(&self, settings: Value, input_rate: f64) -> Result<Box<dyn RxChannel>> {
-        Skimmer::new(serde_json::from_value(settings).unwrap_or_default(), input_rate).map(|s| Box::new(s) as Box<dyn RxChannel>)
+        Skimmer::new(serde_json::from_value(settings).unwrap_or_default(), input_rate, Box::new(wall_clock)).map(|s| Box::new(s) as Box<dyn RxChannel>)
     }
 }
 
@@ -76,6 +92,11 @@ struct Signal {
     spotted: Vec<String>,
     /// RTTY: the speed its decoder found.
     baud: f64,
+    /// CW: power once per NCDXF hop, newest last, for the beacon check; the samples per hop, how
+    /// far into the current hop, and its sum.
+    hops: VecDeque<f64>,
+    per_hop: f64,
+    hop: (f64, f64),
 }
 
 impl Signal {
@@ -101,6 +122,9 @@ impl Signal {
             text: String::new(),
             spotted: Vec::new(),
             baud: 0.0,
+            hops: VecDeque::new(),
+            per_hop: out * ncdxf::HOP_S,
+            hop: (0.0, 0.0),
         }
     }
 
@@ -112,6 +136,16 @@ impl Signal {
         self.fir.process(&mut self.buf);
         let text = match &mut self.decoder {
             Decoder::Cw(d) => {
+                for v in &self.buf {
+                    self.hop = (self.hop.0 + 1.0, self.hop.1 + v.norm_sqr() as f64);
+                    if self.hop.0 >= self.per_hop {
+                        self.hops.push_back(self.hop.1 / self.hop.0);
+                        self.hop = (self.hop.0 - self.per_hop, 0.0);
+                    }
+                }
+                while self.hops.len() > KEEP_HOPS {
+                    self.hops.pop_front();
+                }
                 d.process(&self.buf);
                 d.take_text()
             }
@@ -176,10 +210,14 @@ struct Skimmer {
     /// Recent spots: (call, Hz, seconds).
     spots: Vec<(String, f64, f64)>,
     t: f64,
+    clock: Clock,
+    /// UTC at `t` = 0, and the NCDXF slot last checked.
+    anchor: Option<f64>,
+    slot: i64,
 }
 
 impl Skimmer {
-    fn new(settings: Settings, input_rate: f64) -> Result<Self> {
+    fn new(settings: Settings, input_rate: f64, clock: Clock) -> Result<Self> {
         let cw = match settings.mode.as_str() {
             "cw" => true,
             "rtty" => false,
@@ -203,7 +241,45 @@ impl Skimmer {
             signals: Vec::new(),
             spots: Vec::new(),
             t: 0.0,
+            clock,
+            anchor: None,
+            slot: i64::MIN,
         })
+    }
+
+    /// At the end of each 10 s UTC slot, each CW signal's level over it is checked for an NCDXF
+    /// beacon's keying.
+    fn beacons(&mut self, out: &mut ChannelOutput) {
+        let wall = (self.clock)();
+        let anchor = *self.anchor.get_or_insert(wall - self.t);
+        if (anchor + self.t - wall).abs() > MAX_DRIFT_S {
+            self.anchor = Some(wall - self.t);
+        }
+        let utc = anchor + self.t;
+        let slot = (utc / ncdxf::SLOT_SECS as f64).floor() as i64 - 1;
+        if slot <= self.slot || !self.cw {
+            return;
+        }
+        self.slot = slot;
+        let start = slot as f64 * ncdxf::SLOT_SECS as f64;
+        for s in &self.signals {
+            // The hops from the lead before the slot to its end; the newest hop is `utc`.
+            let back = |t: f64| ((utc - t) / ncdxf::HOP_S).round() as usize;
+            let (from, to) = (back(start - ncdxf::LEAD_S), back(start + ncdxf::SLOT_SECS as f64));
+            let n = s.hops.len();
+            if from > n || to >= from {
+                continue;
+            }
+            let track: Vec<f64> = s.hops.range(n - from..n - to).copied().collect();
+            if let Some(d) = ncdxf::detect(&track) {
+                let weakest = d.weakest().map(|i| ncdxf::STEPS_W[i]);
+                let p = json!({
+                    "call": d.call, "freq_hz": (s.freq * 10.0).round() / 10.0, "score": (d.score * 1000.0).round() / 1000.0,
+                    "dt_s": (d.dt * 1000.0).round() / 1000.0, "steps": d.steps, "weakest_w": weakest, "slot_utc": start,
+                });
+                out.events.push(PluginEvent { source: 0, kind: "ncdxf".into(), payload: p });
+            }
+        }
     }
 
     /// Signal frequencies (Hz from the centre) in the averaged spectrum, strongest first.
@@ -297,6 +373,7 @@ impl RxChannel for Skimmer {
                 out.events.push(PluginEvent { source: 0, kind: "skimmer".into(), payload: p });
             }
         }
+        self.beacons(out);
         self.x = x;
     }
 
@@ -307,7 +384,8 @@ impl RxChannel for Skimmer {
     fn set_settings(&mut self, settings: Value) -> Result<()> {
         let s: Settings = serde_json::from_value(settings).map_err(|e| Error::InvalidArgument(e.to_string()))?;
         if s != self.settings {
-            *self = Self::new(s, self.rate * self.dec.factor() as f64)?;
+            let clock = std::mem::replace(&mut self.clock, Box::new(wall_clock));
+            *self = Self::new(s, self.rate * self.dec.factor() as f64, clock)?;
         }
         Ok(())
     }
@@ -396,6 +474,58 @@ mod tests {
             assert!(got.iter().any(|g| g.0 == call && (g.1 - f).abs() < 20.0), "{call} {got:?}");
         }
         assert!(SkimmerPlugin.create(json!({"mode": "psk"}), rate).is_err());
+    }
+
+    /// A slot of an NCDXF beacon on the channel centre, over a clock that runs with the samples: it
+    /// is named, with the power steps heard; ordinary CW on another frequency is not a beacon.
+    #[test]
+    fn names_an_ncdxf_beacon_from_its_keying() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let rate = 8_000.0;
+        // Start 3 s into a slot so the signal is found before the next one begins.
+        let t0 = 1_700_000_000.0 + 7.0;
+        let slot_start = t0 + 3.0;
+        // 4X6TU's slot, then quiet; a station calling CQ at +1 kHz throughout.
+        let call = "4X6TU";
+        let pattern = ncdxf::pattern(call);
+        let cq = band(true, &[(1_000.0, "CQ CQ DE OZ1ABC OZ1ABC K")], rate);
+        let n = (16.0 * rate) as usize;
+        let mut x = 0x2545_F491u32;
+        let mut rnd = move || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as f32 / u32::MAX as f32 - 0.5
+        };
+        let samples: Vec<Complex32> = (0..n)
+            .map(|i| {
+                let t = i as f64 / rate + t0 - slot_start - 0.05;
+                // 10 dB a step: 100 W about 27 dB over the noise in the signal's filter, 0.1 W about −3 dB.
+                let amp = pattern.iter().find(|p| (p.0..p.1).contains(&t)).map_or(0.0, |p| 10f32.powf(-(p.2 as f32) / 2.0));
+                let beacon = Complex32::new(amp, 0.0) * 0.4;
+                beacon + cq.get(i).copied().unwrap_or_default() * 0.5 + Complex32::new(rnd(), rnd()) * 0.2
+            })
+            .collect();
+        // Before the beacon's slot: wake the signal up with a carrier so it has a receiver.
+        let lead: Vec<Complex32> = (0..(3.0 * rate) as usize).map(|_| Complex32::new(0.5, 0.0) + Complex32::new(rnd(), rnd()) * 0.2).collect();
+        let fed = Arc::new(AtomicU64::new(0));
+        let clock_fed = fed.clone();
+        let mut sk = Skimmer::new(Settings::default(), rate, Box::new(move || t0 - 3.0 + clock_fed.load(Ordering::Relaxed) as f64 / rate)).unwrap();
+        let mut events = Vec::new();
+        for chunk in lead.chunks(400).chain(samples.chunks(400)) {
+            let mut out = ChannelOutput::default();
+            sk.process(chunk, &mut out);
+            fed.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            events.extend(out.events.into_iter().filter(|e| e.kind == "ncdxf").map(|e| e.payload));
+        }
+        assert_eq!(events.len(), 1, "{events:?}");
+        let e = &events[0];
+        assert_eq!((e["call"].as_str(), e["slot_utc"].as_f64()), (Some(call), Some(slot_start)));
+        assert!(e["freq_hz"].as_f64().unwrap().abs() < 30.0, "{e}");
+        assert!((e["dt_s"].as_f64().unwrap() - 0.05).abs() < 0.05, "{e}");
+        assert_eq!(e["steps"], json!([true, true, true, false]), "{e}");
+        assert_eq!(e["weakest_w"], 1.0);
     }
 
     #[test]

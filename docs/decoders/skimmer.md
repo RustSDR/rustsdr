@@ -26,6 +26,10 @@ One line per station spotted: the mode, the frequency in kHz, the callsign, the 
 
 A signal is found when it stands about 10 dB over the noise. New signals are decoded from two seconds before they were found, so a short CQ is not lost. Weaker sidebands right beside a strong station (key clicks) are not counted as stations. RTTY is decoded at the amateur standard of 170 Hz shift; speed and polarity are found per signal.
 
+### NCDXF beacons
+
+Eighteen beacons of the NCDXF/IARU International Beacon Project take turns on 14.100, 18.110, 21.150, 24.930 and 28.200 MHz, each for 10 s: its callsign in Morse at 100 W, then four 1 s dashes at 100, 10, 1 and 0.1 W. With the CW skimmer on one of those frequencies, each signal's level over every 10 s UTC slot is compared with each beacon's keying. A beacon is named only when its callsign fits clearly (a correlation of 0.55) and better than every other beacon's, so other Morse, RTTY or a carrier is not taken for one, and a computer clock up to a second off still works. The line says which dashes stood over the noise, and a chart above the list shows, for each beacon and band, the weakest power step heard: how well the band is open towards that beacon.
+
 ## Nothing decodes?
 
 - Check the mode: the CW presets skim Morse, the RTTY presets skim RTTY.

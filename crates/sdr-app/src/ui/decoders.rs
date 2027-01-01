@@ -12,6 +12,34 @@ use std::collections::{BTreeMap, VecDeque};
 
 /// The wall clock in Unix seconds (UTC), for every module: `web_time` because
 /// `std::time::SystemTime` panics in the browser.
+/// NCDXF beacons heard, one row a beacon and a column a band: the weakest power step heard there.
+fn ncdxf_chart(ui: &mut egui::Ui, heard: &BTreeMap<(usize, String), (Option<usize>, f64)>) {
+    use sdr_dsp::ncdxf::{BANDS_HZ, BEACONS, STEPS_W};
+    egui::CollapsingHeader::new(RichText::new("NCDXF beacons heard").strong())
+        .default_open(true)
+        .show(ui, |ui| {
+            egui::Grid::new("ncdxf_chart").striped(true).spacing([14.0, 2.0]).show(ui, |ui| {
+                ui.label("");
+                for b in BANDS_HZ {
+                    ui.label(RichText::new(format!("{:.2} MHz", b as f64 / 1e6)).small().strong().color(theme::TEXT_DIM));
+                }
+                ui.end_row();
+                for call in BEACONS.iter().filter(|c| heard.keys().any(|k| k.1 == **c)) {
+                    ui.label(RichText::new(*call).monospace());
+                    for band in 0..BANDS_HZ.len() {
+                        match heard.get(&(band, call.to_string())) {
+                            Some((step, _)) => ui.label(step.map_or("found".into(), |s| format!("{} W", STEPS_W[s]))),
+                            None => ui.label(RichText::new("·").color(theme::TEXT_DIM)),
+                        };
+                    }
+                    ui.end_row();
+                }
+            });
+        })
+        .header_response
+        .on_hover_text("Each beacon's callsign and its four dashes at 100, 10, 1 and 0.1 W: the weakest dash heard on each band, from the keying matched in its 10 s slot. Tune the skimmer's receiver to a beacon frequency (14.100, 18.110, 21.150, 24.930 or 28.200 MHz).");
+}
+
 pub(crate) fn unix_now() -> f64 {
     web_time::SystemTime::now()
         .duration_since(web_time::UNIX_EPOCH)
@@ -951,6 +979,9 @@ pub(crate) struct DecoderState {
     pub lora: Value,
     /// Last `vor` reading and when it came.
     pub vor: (f64, Value),
+    /// NCDXF beacons found by the CW skimmer: (band index, callsign) → the weakest power step heard
+    /// (0 = 100 W … 3 = 0.1 W; None when even 100 W was not clear) and when (UTC).
+    pub ncdxf: BTreeMap<(usize, String), (Option<usize>, f64)>,
     /// Plugin events heard by kind: how many, and the latest (a picture's first).
     pub kinds: BTreeMap<String, (usize, Value)>,
     /// ACARS log filter: registration, flight or ICAO address.
@@ -1660,7 +1691,7 @@ impl App {
             p["khz"] = json!(((dial + ch) / 1e3).round());
         }
         // A skimmer spot's frequency to 0.1 kHz.
-        if let (Some(f), Some(dial), "skimmer") = (p["freq_hz"].as_f64(), self.decoder_dial(), kind) {
+        if let (Some(f), Some(dial), "skimmer" | "ncdxf") = (p["freq_hz"].as_f64(), self.decoder_dial(), kind) {
             p["khz"] = json!(((dial + f) / 100.0).round() / 10.0);
         }
         if matches!(kind, "wmbus" | "zwave") {
@@ -2376,6 +2407,19 @@ impl App {
                     speed,
                     p["text"].as_str().unwrap_or("")
                 );
+                st.log.push_front((now, line, p));
+            }
+            "ncdxf" => {
+                let call = p["call"].as_str().unwrap_or("").to_string();
+                let heard: Vec<String> = sdr_dsp::ncdxf::STEPS_W.iter().zip(p["steps"].as_array().into_iter().flatten()).filter(|(_, on)| on.as_bool() == Some(true)).map(|(w, _)| format!("{w} W")).collect();
+                let line = format!("NCDXF {:>9}  {call:<8} heard at {}  (fit {:.2})", p["khz"].as_f64().map_or_else(|| format!("{:+.0} Hz", p["freq_hz"].as_f64().unwrap_or(0.0)), |k| format!("{k:.1} kHz")), if heard.is_empty() { "—".into() } else { heard.join(", ") }, p["score"].as_f64().unwrap_or(0.0));
+                // On a beacon frequency: the band's row of the chart keeps the weakest step heard.
+                if let Some(band) = p["khz"].as_f64().and_then(|k| sdr_dsp::ncdxf::band_of(k * 1e3)) {
+                    let weakest = p["weakest_w"].as_f64().and_then(|w| sdr_dsp::ncdxf::STEPS_W.iter().position(|s| *s == w));
+                    let e = st.ncdxf.entry((band, call)).or_insert((weakest, 0.0));
+                    e.0 = e.0.max(weakest);
+                    e.1 = p["slot_utc"].as_f64().unwrap_or(0.0);
+                }
                 st.log.push_front((now, line, p));
             }
             "eot" => {
@@ -3722,6 +3766,9 @@ impl App {
                 }
             });
             return;
+        }
+        if id == "skimmer" && !st.ncdxf.is_empty() {
+            ncdxf_chart(ui, &st.ncdxf);
         }
         // A JS8/FT8 line clicked: reply to that station.
         let mut picked: Option<Value> = None;

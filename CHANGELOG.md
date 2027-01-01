@@ -201,6 +201,11 @@ What changed for users, newest first. The git history has the detail.
   issued and the sending station, plus the end of message; the three copies of a burst show once.
 
 ### Decoders improved
+- NCDXF beacons checked by their keying: the CW skimmer compares each signal's level over every 10 s
+  UTC slot with each of the 18 beacons' callsign and dashes, names one only when its callsign fits
+  clearly and better than every other's, and says which of its 100, 10, 1 and 0.1 W dashes were
+  heard; a chart above the skimmer's list shows the weakest power step heard per beacon and band
+  (ported from Hesperos DX, GPL-3.0).
 - DAB: Journaline text news also from a packet-mode data component (a station's own or the
   ensemble's Journaline service), through the same decoder as X-PAD Journaline.
 - DAB: right-click a slideshow picture to block it (stations send adverts as art); blocked pictures

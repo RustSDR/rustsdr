@@ -187,19 +187,24 @@ fn decode(sym: &str) -> Option<&'static str> {
     })
 }
 
-/// Key-down per sample for `text` (letters, digits, spaces) at `wpm`, sample rate `rate`, with
-/// 10 dits of silence after it: for tests and the demo radio.
-pub fn keying(text: &str, wpm: f64, rate: f64) -> Vec<bool> {
+/// The Morse code of an upper-case letter or digit, as dots and dashes.
+pub fn code(c: char) -> Option<&'static str> {
     const ALL: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     const CODES: [&str; 36] = [
         ".-", "-...", "-.-.", "-..", ".", "..-.", "--.", "....", "..", ".---", "-.-", ".-..", "--", "-.", "---", ".--.", "--.-", ".-.", "...", "-", "..-", "...-",
         ".--", "-..-", "-.--", "--..", "-----", ".----", "..---", "...--", "....-", ".....", "-....", "--...", "---..", "----.",
     ];
+    ALL.find(c).map(|i| CODES[i])
+}
+
+/// Key-down per sample for `text` (letters, digits, spaces) at `wpm`, sample rate `rate`, with
+/// 10 dits of silence after it: for tests and the demo radio.
+pub fn keying(text: &str, wpm: f64, rate: f64) -> Vec<bool> {
     let unit = (1.2 / wpm * rate) as usize;
     let mut on = Vec::new();
     for word in text.split(' ') {
-        for c in word.chars().filter_map(|c| ALL.find(c)) {
-            for e in CODES[c].chars() {
+        for c in word.chars().filter_map(code) {
+            for e in c.chars() {
                 on.extend(std::iter::repeat_n(true, if e == '.' { unit } else { 3 * unit }));
                 on.extend(std::iter::repeat_n(false, unit));
             }
