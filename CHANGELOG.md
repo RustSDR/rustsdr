@@ -32,6 +32,9 @@ What changed for users, newest first. The git history has the detail.
   `rustsdr/tracker`. A small page at `GET /api/track` draws the path and the battery over time.
 
 ### Transmit
+- HackRF transmit without clicks: every signal fades in and out over 5 ms, the first 100 ms is made
+  before the transmitter turns on, Stop drains what is queued, samples are dithered before the 8-bit
+  DAC, and the Transmit tab's log counts each time the radio ran out of samples.
 - Frames in the ISM channel's own layouts for testing your own switches and sensors:
   `ism:newkaku,…`, `ism:alecto_v3,…` and `ism:conrad_pool,…` with `FIELD=VALUE` fields, read back by
   the ISM channel; car keys, rolling codes, gate and garage remotes, alarms, blinds and tyre sensors

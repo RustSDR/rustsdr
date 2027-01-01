@@ -628,7 +628,8 @@ mod desktop {
                 }
                 // The last one, so its end shows without leaving this tab.
                 if let Some((l, dry)) = rows.iter().max_by(|a, b| a.0.unix_s.total_cmp(&b.0.unix_s)) {
-                    ui.label(RichText::new(format!("Last: {}{} at {}, {:.2} s, {}", l.mode, if *dry { " (dry run)" } else { "" }, fmt_hz(l.freq_hz), l.seconds, end_text(&l.end))).small().color(theme::TEXT_DIM));
+                    ui.label(RichText::new(format!("Last: {}{} at {}, {:.2} s, {}, {} underflows", l.mode, if *dry { " (dry run)" } else { "" }, fmt_hz(l.freq_hz), l.seconds, end_text(&l.end), l.underflows)).small().color(theme::TEXT_DIM))
+                        .on_hover_text("Underflows: times the radio ran out of samples (its USB queue ran empty), each a short gap on air");
                 }
             });
         }
@@ -640,9 +641,9 @@ mod desktop {
         if rows.is_empty() {
             ui.label(RichText::new("Nothing sent yet: each transmission and dry run of this session is listed here.").color(theme::TEXT_DIM));
         }
-        egui::Grid::new("sdr_tx_log").num_columns(7).striped(true).show(ui, |ui| {
+        egui::Grid::new("sdr_tx_log").num_columns(8).striped(true).show(ui, |ui| {
             if !rows.is_empty() {
-                for h in ["Time", "Frequency", "Width", "Mode", "Gain", "Length", "End"] {
+                for h in ["Time", "Frequency", "Width", "Mode", "Gain", "Length", "End", "Underflows"] {
                     ui.label(RichText::new(h).strong());
                 }
                 ui.end_row();
@@ -656,6 +657,7 @@ mod desktop {
                 ui.label(format!("{} dB{}", l.gain_db, if l.amp { " + amp" } else { "" }));
                 ui.label(format!("{:.2} s", l.seconds));
                 ui.label(end_text(&l.end));
+                ui.label(l.underflows.to_string()).on_hover_text("Times the radio ran out of samples (its USB queue ran empty), each a short gap on air");
                 ui.end_row();
             }
         });

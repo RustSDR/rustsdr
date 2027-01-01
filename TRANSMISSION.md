@@ -68,6 +68,12 @@ sends today.
   on any error, on drop, and by the firmware's underrun limit after 0.5 s without samples). Half-duplex:
   a receiver on the same HackRF closes while it sends and reopens after at the same settings. Not in
   the browser build yet.
+- **Sample path (every signal):** the first 100 ms made before the transmitter turns on, a linear
+  5 ms fade in from zero to the first sample and out from the last one (added around the signal, so
+  none of it is lost), TPDF dither of under one step before the 8-bit DAC (exact zeros stay zero),
+  and on Stop a fade out and a drain of what is queued (at most four USB transfers); a timeout or an
+  error still turns it off at once. Each transmission logs how often the radio ran out of samples
+  (its USB queue ran empty), shown in the Transmit tab.
 - **Gate:** `sdr_session::transmit::Transmitter`, the one path to `open_tx`: the protected list
   (`config/transmit-protected.json`, every mode), the three modes with the table above per signal
   (`Plan::refused`: SRD refuses the amateur modes, wide FM and spectrum painting, amateur refuses

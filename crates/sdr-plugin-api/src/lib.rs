@@ -72,6 +72,10 @@ pub trait TxDevice: Send {
     fn write(&mut self, iq: &[Complex32]) -> Result<()>;
     /// Sends what is queued and turns the transmitter off.
     fn stop(&mut self) -> Result<()>;
+    /// Times the radio ran out of samples so far in this transmission (0 if it cannot tell).
+    fn underflows(&self) -> u64 {
+        0
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

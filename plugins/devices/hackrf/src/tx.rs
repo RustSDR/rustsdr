@@ -77,6 +77,10 @@ impl<U: Control + Send, W: BulkWrite> TxDevice for HackRfTx<U, W> {
         })
     }
 
+    fn underflows(&self) -> u64 {
+        self.out.underflows()
+    }
+
     /// Pads with zeros so the last samples leave the radio, then mode OFF.
     fn stop(&mut self) -> Result<()> {
         if !self.on {

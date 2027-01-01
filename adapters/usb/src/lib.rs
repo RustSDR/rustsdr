@@ -22,6 +22,10 @@ pub trait BulkWrite: Send {
     fn finish(&mut self) -> Result<(), String>;
     /// Drops what is queued and in flight, at once.
     fn cancel(&mut self);
+    /// Times a transfer was sent with none left in flight: the radio had run out of samples.
+    fn underflows(&self) -> u64 {
+        0
+    }
 }
 
 /// Run a driver future to completion on the calling thread (native drivers are synchronous ports).
@@ -121,7 +125,7 @@ mod native {
 
         pub fn bulk_out(&self, endpoint: u8, transfers: usize, transfer_len: usize) -> Result<BulkOut, String> {
             let ep = self.0.endpoint::<Bulk, Out>(endpoint).map_err(|e| e.to_string())?;
-            Ok(BulkOut { ep, transfers, transfer_len, buf: None })
+            Ok(BulkOut { ep, transfers, transfer_len, buf: None, sent: false, underflows: 0 })
         }
 
         /// Interrupt IN (HID-style input reports), one transfer in flight.
@@ -158,21 +162,36 @@ mod native {
         transfers: usize,
         transfer_len: usize,
         buf: Option<Buffer>,
+        sent: bool,
+        underflows: u64,
+    }
+
+    fn status(c: nusb::transfer::Completion) -> Result<(), String> {
+        c.status.map_err(|e| format!("the radio was unplugged or stopped taking samples ({e})"))
     }
 
     impl BulkOut {
         /// Waits for the oldest transfer in flight; a transfer that takes over 2 s fails the stream.
         fn reap(&mut self) -> Result<(), String> {
-            let c = self.ep.wait_next_complete(Duration::from_secs(2)).ok_or("the radio stopped taking samples")?;
-            c.status.map_err(|e| format!("the radio was unplugged or stopped taking samples ({e})"))
+            status(self.ep.wait_next_complete(Duration::from_secs(2)).ok_or("the radio stopped taking samples")?)
         }
 
         fn send(&mut self) -> Result<(), String> {
+            // Reap what has gone out: none left in flight means the radio ran dry before this one.
+            while self.ep.pending() > 0
+                && let Some(c) = self.ep.wait_next_complete(Duration::ZERO)
+            {
+                status(c)?;
+            }
+            if self.sent && self.ep.pending() == 0 {
+                self.underflows += 1;
+            }
             while self.ep.pending() >= self.transfers {
                 self.reap()?;
             }
             if let Some(b) = self.buf.take() {
                 self.ep.submit(b);
+                self.sent = true;
             }
             Ok(())
         }
@@ -217,6 +236,10 @@ mod native {
                     break;
                 }
             }
+        }
+
+        fn underflows(&self) -> u64 {
+            self.underflows
         }
     }
 

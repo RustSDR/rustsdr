@@ -230,9 +230,11 @@ mod tests {
         let stop = Arc::default();
         run(&a, &stop).unwrap();
         let bytes = std::fs::read(&out).unwrap();
-        assert_eq!(bytes.len(), 2 * 200_000);
-        // A tone at 0.7 of full scale: every sample's magnitude is about 0.7 · 127.
-        assert!(bytes.chunks(2).all(|c| ((c[0] as i8 as f32).hypot(c[1] as i8 as f32) - 88.9).abs() < 1.5));
+        // 0.1 s with the gate's 5 ms fade on each side.
+        assert_eq!(bytes.len(), 2 * 220_000);
+        // A tone at 0.7 of full scale: every sample's magnitude between the fades is about 0.7 · 127
+        // (rounding and the dither each move I and Q by under a step).
+        assert!(bytes[20_000..bytes.len() - 20_000].chunks(2).all(|c| ((c[0] as i8 as f32).hypot(c[1] as i8 as f32) - 88.9).abs() < 2.5));
         std::fs::remove_file(&out).unwrap();
         // Protected band, outside the SRD segment, over the timeout, no callsign: refused, no file.
         // A broadcast test signal over the air, in SRD or amateur mode: refused, conducted only.
@@ -247,7 +249,7 @@ mod tests {
         let e = run(&a, &stop).unwrap_err();
         assert!(e.contains("conducted mode"), "{e}");
         run(&args(&format!("--out {} --signal dab --rate 4M --mode conducted --seconds 0.1", out.display())), &stop).unwrap();
-        assert_eq!(std::fs::read(&out).unwrap().len(), 2 * 400_000);
+        assert_eq!(std::fs::read(&out).unwrap().len(), 2 * 440_000);
         std::fs::remove_file(&out).unwrap();
     }
 
@@ -259,7 +261,7 @@ mod tests {
         let g = r#"{"blocks": [{"id": "sig", "kind": "tx_signal", "params": {"signal": "tone:100000"}}, {"id": "tx", "kind": "radio_sink"}], "edges": [["sig", 0, "tx", 0]]}"#;
         std::fs::write(&graph, g).unwrap();
         run(&args(&format!("--out {} --signal flow:{}", out.display(), graph.display())), &Arc::default()).unwrap();
-        assert_eq!(std::fs::read(&out).unwrap().len(), 2 * 200_000);
+        assert_eq!(std::fs::read(&out).unwrap().len(), 2 * 220_000);
         assert!(run(&args("--signal flow:/nonexistent.json"), &Arc::default()).is_err());
         _ = std::fs::remove_file(graph);
         _ = std::fs::remove_file(out);
@@ -287,7 +289,8 @@ mod tests {
         a.seconds = None;
         run(&a, &Arc::default()).unwrap();
         let round = sdr_txmodes::parse("ook:pt2262,01F10FF0110F").unwrap().duration_s().unwrap() + 0.5;
-        let want = (5.0 / round).floor() * round * 2e6;
+        // Whole rounds, and the gate's two 5 ms fades.
+        let want = (5.0 / round).floor() * round * 2e6 + 20_000.0;
         let got = std::fs::read(&out).unwrap().len() as f64 / 2.0;
         std::fs::remove_file(&out).unwrap();
         assert!((got - want).abs() < 1.0, "{got} samples, {want} expected");

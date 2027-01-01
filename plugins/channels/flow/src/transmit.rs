@@ -290,11 +290,14 @@ mod tests {
         let g = TxGraph::new(tx("cw:TEST"), RATE).unwrap();
         let sig = sdr_txmodes::parse("cw:TEST").unwrap();
         assert_eq!((g.width_hz, g.seconds), (2.0 * sig.half_width_hz(RATE), sig.duration_s()));
+        // The gate adds a fade on each side and dithers every sample by under one 8-bit step.
+        let fade = (RATE * sdr_session::transmit::FADE_S).ceil() as usize;
         let got = send(tx("cw:TEST"), 435e6, Some(Mode::Amateur { callsign: "N0CALL".into() }), true).unwrap();
+        let got = &got[fade..got.len() - fade];
         let mut want = vec![Complex32::default(); (sig.duration_s().unwrap() * RATE).round() as usize];
         let n = Generator::new(sig, RATE, 0.7).unwrap().fill(&mut want);
         assert!(n + 100 >= want.len() && got.len() == want.len(), "{n} {} {}", got.len(), want.len());
-        assert_eq!(got[..n], want[..n]);
+        assert!(got[..n].iter().zip(&want[..n]).all(|(a, b)| (a - b).norm() < 1.5 / 127.0));
         // An endless graph through a modulator runs for the transmit length.
         let fm: Graph = serde_json::from_value(json!({
             "blocks": [
@@ -307,11 +310,12 @@ mod tests {
         }))
         .unwrap();
         let got = send(fm, 100e6, Some(Mode::Conducted), true).unwrap();
-        assert_eq!(got.len(), (0.05 * RATE) as usize);
-        assert!(got.iter().all(|s| (s.norm() - 0.7).abs() < 1e-3));
+        assert_eq!(got.len(), (0.05 * RATE) as usize + 2 * fade);
+        let got = &got[fade..got.len() - fade];
+        assert!(got.iter().all(|s| (s.norm() - 0.7).abs() < 1.5 / 127.0));
         // 5 kHz either way: a quarter-turn of phase every 50 µs.
         let turn = (got[100] * got[0].conj()).arg();
-        assert!((turn.abs() - std::f32::consts::FRAC_PI_2).abs() < 0.01, "{turn}");
+        assert!((turn.abs() - std::f32::consts::FRAC_PI_2).abs() < 0.05, "{turn}");
     }
 
     #[test]

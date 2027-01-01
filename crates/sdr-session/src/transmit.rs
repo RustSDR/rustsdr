@@ -108,13 +108,15 @@ pub struct TxLog {
     /// How long it was on air, s.
     pub seconds: f64,
     pub end: End,
+    /// Times the radio ran out of samples (its USB queue ran empty), as the radio counts them.
+    pub underflows: u64,
 }
 
 impl std::fmt::Display for TxLog {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{:.0} {} ±{} {} gain {} dB{} {:.2} s {:?}",
+            "{:.0} {} ±{} {} gain {} dB{} {:.2} s {:?} {} underflows",
             self.unix_s,
             sdr_core::format_hz(self.freq_hz),
             sdr_core::format_hz(self.width_hz / 2.0),
@@ -122,7 +124,8 @@ impl std::fmt::Display for TxLog {
             self.gain_db,
             if self.amp { " +amp" } else { "" },
             self.seconds,
-            self.end
+            self.end,
+            self.underflows
         )
     }
 }
@@ -330,13 +333,13 @@ impl Transmitter {
 
     /// Logs a transmission [`Sending::run`] ended and counts it against its segment's duty cycle.
     pub fn finish(&mut self, sent: Sent) -> Result<TxLog, String> {
-        let Sent { plan, segment, mode, t0, seconds, end } = sent;
+        let Sent { plan, segment, mode, t0, seconds, end, underflows } = sent;
         if let Some(s) = segment {
             self.on_air_by_segment.retain(|(_, t, len)| t + len > t0 - HOUR_S);
             self.on_air_by_segment.push((s, t0, seconds));
         }
         let unix_s = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0) - seconds;
-        let log = TxLog { unix_s, freq_hz: plan.freq_hz, width_hz: plan.width_hz, mode, gain_db: plan.gain_db, amp: plan.amp, seconds, end: end.clone() };
+        let log = TxLog { unix_s, freq_hz: plan.freq_hz, width_hz: plan.width_hz, mode, gain_db: plan.gain_db, amp: plan.amp, seconds, end: end.clone(), underflows };
         self.log.push(log.clone());
         match end {
             End::Done | End::Stopped => Ok(log),
@@ -367,6 +370,7 @@ pub struct Sent {
     t0: f64,
     seconds: f64,
     end: End,
+    underflows: u64,
 }
 
 impl Drop for Sending {
@@ -381,46 +385,108 @@ impl Sending {
     /// Sends what `source` gives until the plan's length, Stop or the timeout, and turns the radio off.
     pub fn run(mut self, source: &mut dyn FnMut(&mut [Complex32]) -> usize) -> Sent {
         let started = Instant::now();
-        let end = match self.dev.take() {
-            Some(mut dev) => self.send(&mut *dev, source, started),
-            None => End::Failed("no radio".into()),
+        let (end, underflows) = match self.dev.take() {
+            Some(mut dev) => (self.send(&mut *dev, source, started), dev.underflows()),
+            None => (End::Failed("no radio".into()), 0),
         };
         self.on_air.store(false, Ordering::Relaxed);
-        Sent { plan: self.plan.clone(), segment: self.segment.take(), mode: self.mode, t0: self.t0, seconds: started.elapsed().as_secs_f64(), end }
+        Sent { plan: self.plan.clone(), segment: self.segment.take(), mode: self.mode, t0: self.t0, seconds: started.elapsed().as_secs_f64(), end, underflows }
     }
 
+    /// Prebuffers the first [`PREBUFFER_S`] before the transmitter turns on, fades in from zero to
+    /// the first sample and out from the last one over [`FADE_S`] (added around the signal, which
+    /// stays whole), and dithers every sample for the 8-bit DAC. Stop fades out and drains what is
+    /// queued (at most the radio's few USB transfers); a timeout or an error turns it off at once.
     fn send(&self, dev: &mut dyn TxDevice, source: &mut dyn FnMut(&mut [Complex32]) -> usize, started: Instant) -> End {
         let plan = &self.plan;
+        let total = ((plan.seconds * plan.rate).round() as usize).max(1);
+        // 10 ms blocks, so Stop acts within one.
+        let block = (plan.rate / 100.0).ceil().max(1.0) as usize;
+        let fade_len = (plan.rate * FADE_S).ceil() as usize;
+        let mut buf = vec![Complex32::default(); ((plan.rate * PREBUFFER_S).ceil() as usize).clamp(block, total.max(block))];
+        let want = buf.len().min(total);
+        let mut n = source(&mut buf[..want]).min(want);
+        let mut dither = Dither::default();
         if let Err(e) = dev.start(&TxSettings { freq_hz: plan.freq_hz, rate: plan.rate, gain_db: plan.gain_db, amp: plan.amp }) {
             return End::Failed(e.to_string());
         }
-        let total = (plan.seconds * plan.rate).round() as usize;
-        // 10 ms blocks, so Stop acts within one.
-        let mut buf = vec![Complex32::default(); (plan.rate / 100.0).ceil().max(1.0) as usize];
-        let mut sent = 0;
-        while sent < total {
-            if self.stop.load(Ordering::Relaxed) {
-                return End::Stopped;
+        let mut first = fade(buf.first().copied().filter(|_| n > 0).unwrap_or_default(), fade_len, true);
+        first.extend_from_slice(&buf[..n]);
+        let (mut out, mut sent, mut last) = (first, n, Complex32::default());
+        let mut stopped = false;
+        while !out.is_empty() {
+            last = out.last().copied().unwrap_or_default();
+            dither.apply(&mut out);
+            if let Err(e) = dev.write(&out) {
+                return End::Failed(e.to_string());
             }
             if started.elapsed().as_secs_f64() > self.timeout_s {
                 return End::Timeout;
             }
-            let want = buf.len().min(total - sent);
-            let n = source(&mut buf[..want]).min(want);
-            if n == 0 {
+            if self.stop.load(Ordering::Relaxed) {
+                stopped = true;
                 break;
             }
-            if let Err(e) = dev.write(&buf[..n]) {
-                return End::Failed(e.to_string());
+            if sent >= total || n == 0 {
+                break;
             }
+            let want = block.min(total - sent);
+            n = source(&mut buf[..want]).min(want);
             sent += n;
+            out.clear();
+            out.extend_from_slice(&buf[..n]);
         }
-        if self.stop.load(Ordering::Relaxed) {
-            return End::Stopped;
+        let mut tail = fade(last, fade_len, false);
+        dither.apply(&mut tail);
+        if let Err(e) = dev.write(&tail) {
+            return End::Failed(e.to_string());
         }
         match dev.stop() {
+            Ok(()) if stopped => End::Stopped,
             Ok(()) => End::Done,
             Err(e) => End::Failed(e.to_string()),
+        }
+    }
+}
+
+/// The fade in at the start and out at the end, s: no click (a splatter of sidebands) when the
+/// carrier switches.
+pub const FADE_S: f64 = 0.005;
+/// Samples made before the transmitter turns on, s, so they flow from its first moment.
+pub const PREBUFFER_S: f64 = 0.1;
+
+/// A linear ramp of `n` samples from zero up to `to` (`up`), or from `to` down to zero.
+fn fade(to: Complex32, n: usize, up: bool) -> Vec<Complex32> {
+    (0..n).map(|i| to * if up { (i + 1) as f32 } else { (n - 1 - i) as f32 } / n as f32).collect()
+}
+
+/// TPDF dither for the 8-bit DAC (full scale 127 steps): the sum of two uniform ±½-step noises,
+/// so rounding leaves no distortion tied to the signal. Exact zeros stay zero (a keyed gap stays off).
+struct Dither(u32);
+
+impl Default for Dither {
+    fn default() -> Self {
+        Self(0x2545_F491)
+    }
+}
+
+impl Dither {
+    /// Uniform in [0, 1) (xorshift32).
+    fn uniform(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        (self.0 >> 8) as f32 / (1u32 << 24) as f32
+    }
+
+    /// Triangular in (−1, 1) step of 1/127.
+    fn tpdf(&mut self) -> f32 {
+        (self.uniform() - self.uniform()) / 127.0
+    }
+
+    fn apply(&mut self, iq: &mut [Complex32]) {
+        for s in iq.iter_mut().filter(|s| s.re != 0.0 || s.im != 0.0) {
+            *s += Complex32::new(self.tpdf(), self.tpdf());
         }
     }
 }
@@ -590,7 +656,8 @@ pub(crate) mod tests {
         let log = t.transmit(&p, || Ok(Box::new(mock(&calls))), &mut carrier).unwrap();
         let c = calls.lock().unwrap();
         assert_eq!(c.started, Some(TxSettings { freq_hz: 100e6, rate: 2e6, gain_db: 10, amp: false }));
-        assert_eq!(c.samples, 100_000);
+        // 50 ms at 2 MS/s, with a 5 ms fade on each side.
+        assert_eq!(c.samples, 120_000);
         assert!(c.stopped && c.dropped);
         assert_eq!((log.end, log.mode, log.gain_db), (End::Done, "conducted", 10));
         assert_eq!(t.log().len(), 1);
@@ -602,7 +669,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn stop_ends_at_once() {
+    fn stop_fades_out_and_drains() {
         let calls = Arc::default();
         let mut t = with(Mode::Conducted);
         let stop = t.stop_flag();
@@ -619,8 +686,8 @@ pub(crate) mod tests {
         let log = t.transmit(&Plan { seconds: 1.0, ..plan(100e6, 0.0) }, || Ok(Box::new(mock(&calls))), &mut src).unwrap();
         let c = calls.lock().unwrap();
         assert_eq!(log.end, End::Stopped);
-        // Three 10 ms blocks went out, then no flush: the drop turned it off.
-        assert_eq!((c.samples, c.stopped, c.dropped), (60_000, false, true));
+        // The fade in, the 100 ms prebuffer, two 10 ms blocks, the fade out, then the queue drained.
+        assert_eq!((c.samples, c.stopped, c.dropped), (260_000, true, true));
         assert!(!t.on_air().load(Ordering::Relaxed));
     }
 
@@ -628,19 +695,52 @@ pub(crate) mod tests {
     fn timeout_refuses_and_stops() {
         let mut t = with(Mode::Conducted);
         assert!(t.check(&Plan { seconds: 61.0, ..plan(100e6, 0.0) }).unwrap_err().contains("timeout"));
-        // A radio that takes 20 ms per 10 ms block runs past a 50 ms timeout.
+        // A radio that takes 60 ms per write runs past a 50 ms timeout.
         t.timeout_s = 0.05;
         let calls = Arc::default();
         let slow = || {
             let mut m = mock(&calls);
-            m.slow = std::time::Duration::from_millis(20);
+            m.slow = std::time::Duration::from_millis(60);
             Ok(Box::new(m) as Box<dyn TxDevice>)
         };
         let e = t.transmit(&Plan { seconds: 0.05, ..plan(100e6, 0.0) }, slow, &mut carrier).unwrap_err();
         assert!(e.contains("timeout"), "{e}");
         let c = calls.lock().unwrap();
-        assert!(c.dropped && !c.stopped && c.samples < 100_000);
+        // The fade in and the prebuffer went out; no fade out, no drain: the drop turned it off.
+        assert!(c.dropped && !c.stopped && c.samples == 110_000);
         assert_eq!(t.log()[0].end, End::Timeout);
+    }
+
+    #[test]
+    fn fades_are_linear_and_meet_the_signal() {
+        let to = Complex32::new(0.5, -0.25);
+        let up = fade(to, 4, true);
+        assert_eq!(up, [to * 0.25, to * 0.5, to * 0.75, to]);
+        let down = fade(to, 4, false);
+        assert_eq!(down, [to * 0.75, to * 0.5, to * 0.25, Complex32::default()]);
+    }
+
+    #[test]
+    fn dither_is_triangular_within_one_step_and_zero_mean() {
+        let mut d = Dither::default();
+        let lsb = 1.0 / 127.0;
+        let n = 200_000;
+        let xs: Vec<f32> = (0..n).map(|_| d.tpdf()).collect();
+        assert!(xs.iter().all(|x| x.abs() < lsb), "within ±1 LSB");
+        let mean = xs.iter().sum::<f32>() / n as f32;
+        assert!(mean.abs() < 0.01 * lsb, "mean {}", mean / lsb);
+        // Triangular: variance (1/6) LSB², and most values near zero.
+        let var = xs.iter().map(|x| x * x).sum::<f32>() / n as f32 / (lsb * lsb);
+        assert!((var - 1.0 / 6.0).abs() < 0.01, "variance {var}");
+        // A level between two steps comes out as the right mix of both: 0.3 LSB on average.
+        let mut iq = vec![Complex32::new(0.3 * lsb, 0.0); n];
+        d.apply(&mut iq);
+        let q: f32 = iq.iter().map(|s| (s.re * 127.0).round()).sum::<f32>() / n as f32;
+        assert!((q - 0.3).abs() < 0.01, "{q}");
+        // Silence stays silent.
+        let mut zero = [Complex32::default(); 8];
+        d.apply(&mut zero);
+        assert!(zero.iter().all(|s| *s == Complex32::default()));
     }
 
     /// A half-duplex radio: it refuses to transmit while it is open for receiving.
@@ -715,7 +815,7 @@ pub(crate) mod tests {
         assert!(e.session().is_running());
         e.transmitter().enable(Some(Mode::Conducted));
         e.transmit(&info, &plan(100e6, 0.0), &mut carrier).unwrap();
-        assert_eq!(radio.calls.lock().unwrap().samples, 100_000, "sent while the receiver was closed");
+        assert_eq!(radio.calls.lock().unwrap().samples, 120_000, "sent (with its fades) while the receiver was closed");
         assert_eq!(radio.rx_open.load(Ordering::Relaxed), 1, "reopened");
         assert!(e.session().is_running());
         assert_eq!(e.session_mut().take_device().unwrap().frequency(), 145e6, "at the frequency it had");
