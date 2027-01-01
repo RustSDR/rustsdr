@@ -437,6 +437,10 @@ fn run(args: Args) -> Result<(), String> {
             key_file.display()
         )
     })?;
+    // An empty or cut-short file (say the disk filled on the first start) would let anyone in.
+    if proto::normalize(&code).len() < 16 {
+        return Err(format!("the pairing code in {} is too short: delete the file and start again for a new one", key_file.display()));
+    }
     let id_file = key_file.with_file_name("id");
     let (node_id, _) = load_or_create(&id_file, || random_hex(8))
         .map_err(|e| format!("{}: {e}", id_file.display()))?;
