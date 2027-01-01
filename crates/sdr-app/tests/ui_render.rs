@@ -1952,6 +1952,8 @@ fn calibration_finds_the_demo_offset() {
         "no Calibrate button"
     );
     h.get_by_label("Calibrate…").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("A known station or carrier").is_some()), "window did not open");
+    h.get_by_label("A known station or carrier").click();
     assert!(
         wait_until(&mut h, |h| h.query_by_label("▶  Measure").is_some()),
         "window did not open"
@@ -4049,6 +4051,7 @@ fn tools_home_and_every_tool_page() {
         ("🕑 Schedule", "schedule"),
         ("📟 Packet BBS", "packet_bbs"),
         ("🔑 Keys", "keys"),
+        ("🎯 Calibrate", "calibrate"),
         ("📊 Level meter", "fox"),
         ("📉 Antenna analyser", "vna"),
         ("📐 Antenna", "antenna"),
@@ -4436,6 +4439,9 @@ fn calibration_on_fm_stations_needs_no_frequency() {
     assert!((seen - 10.0).abs() < 1.5 && spread < 1.0, "seen {seen:+.2} ppm ±{spread:.2}");
     assert!(wait_until(&mut h, |h| h.query_by_label("Save +0 ppm for this dongle").is_some()), "no Save button");
     // A phone mast, measured from here (the demo has a GSM cell on the first channel).
+    h.get_by_label("◀  Back").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("A mobile phone mast (most precise)").is_some()), "no step 1");
+    h.get_by_label("A mobile phone mast (most precise)").click();
     let mast = (0..2).any(|_| {
         if let Some(b) = h.query_by_label("Measure on a phone mast") {
             b.scroll_to_me();
@@ -4450,6 +4456,10 @@ fn calibration_on_fm_stations_needs_no_frequency() {
     h.state_mut().run_decoder(None);
     // GPS L1: the decoder starts from here and waits for a position (the demo sends no orbits).
     // Without a receiver the first press adds one, as on the Decode tab.
+    assert!(wait_until(&mut h, |h| h.query_by_label("◀  Back").is_some()), "no Back");
+    h.get_by_label("◀  Back").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("GPS satellites").is_some()), "no step 1");
+    h.get_by_label("GPS satellites").click();
     let waiting = (0..2).any(|_| {
         if let Some(b) = h.query_by_label("Start the GPS decoder") {
             b.scroll_to_me();

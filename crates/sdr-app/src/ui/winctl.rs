@@ -87,6 +87,7 @@ pub(crate) const TOOLS: &[(&str, &str, &str, &str)] = &[
     #[cfg(not(target_arch = "wasm32"))]
     ("packet_bbs", "📟 Packet BBS", "Packet BBS: packet radio callers reach a telnet BBS through your own rig; a KISS TNC", "RECORD AND FOLLOW"),
     ("keys", "🔑 Keys", "Decryption keys for your own meters and devices", "RECORD AND FOLLOW"),
+    ("calibrate", "🎯 Calibrate", "Calibrate: measure the radio's frequency error step by step (FM stations, a known carrier, a phone mast, GPS or by hand) and keep the correction per dongle, with every saved correction listed, named and exported", "MEASURE"),
     ("fox", "📊 Level meter", "Level meter and fox hunt: a large meter with peak hold and a tone, and a bug detector that steps through the GSM, LTE, ISM and 2.4 GHz bands", "MEASURE"),
     ("vna", "📉 Antenna analyser", "Antenna analyser: SWR, impedance, Smith chart and cable length with a NanoVNA, or your radio with a noise source and bridge", "MEASURE"),
     ("antenna", "📐 Antenna", "Antenna calculator: lengths for dipoles, verticals and more", "MEASURE"),
@@ -266,6 +267,7 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             "packet_bbs" => self.packet.open = true,
             "keys" => self.keys.show = true,
+            "calibrate" => self.rig.calibrate.open = true,
             "sdr_tx" => self.sdr_tx.open = true,
             _ => {}
         }

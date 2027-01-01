@@ -422,6 +422,11 @@ What changed for users, newest first. The git history has the detail.
   Jeep tyres already read on the Citroën sensor's alternate pressure (ported from rtl_433, GPL-2.0-or-later).
 
 ### Radios
+- Calibrate is a card on the Tools page and a step-by-step wizard: choose a reference (FM stations,
+  a known carrier from a short list or typed in, a phone mast, GPS, or by hand on a station), measure,
+  and save the new correction for the dongle. Every saved correction is listed with a name of your
+  own, can be edited, forgotten, applied to the open radio (a dongle whose serial changed), and
+  exported or imported as a JSON file; an import replaces an entry only for the same dongle.
 - Raspberry Pi nodes over UDP: type `udp://pi.local` to take the samples as datagrams beside the TCP
   connection; a lost datagram becomes silence of the same length, so timing holds, and the tab's
   status dot counts the samples lost. Desktop only.

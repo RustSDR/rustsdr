@@ -45,6 +45,7 @@ impl App {
         // What a tool has running while its page is closed, shown on its card.
         let running = |app: &App, key: &str| match key {
             "fox" => app.fox.hunt.is_some(),
+            "calibrate" => app.rig.calibrate.measuring(),
             "sid" => app.sid.recording,
             "fieldstrength" => app.fieldstrength.recording,
             "schedule" => app.schedule.active.is_some(),

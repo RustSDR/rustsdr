@@ -40,8 +40,8 @@ and each heading is a bar you can click to fold. A page opened from a job (a too
 ⬅ row back to it. Jobs that use the radio show a strip of the spectrum on top (drag its lower edge to
 resize it). What uses the radio is named in the top bar with ■ Stop, and switching jobs does not stop
 it. In Advanced mode, ⬈ *Open in a window* puts a page in
-its own window. Calibrating the radio (FM stations, a known signal, a phone mast or GPS) is under
-Radio settings › *Calibrate…*.
+its own window. Calibrating the radio (FM stations, a known signal, a phone mast, GPS or by hand) is
+Tools › 🎯 *Calibrate* (also Radio settings › *Calibrate…*).
 
 ### First start
 
@@ -268,10 +268,19 @@ change nothing else.
 
 ### Calibration in the app
 
-📡 Radio → Correction → *Calibrate…* measures the clock error against a
-steady signal whose frequency you know (a carrier or Morse beacon; an FM station to about ±2 ppm),
-or against a GSM/LTE mast, and keeps the correction for that one dongle (by driver and serial). It
-is applied every time that dongle is opened. `sdr-app rtlsdr[:ID]` opens a dongle at start.
+Tools › 🎯 *Calibrate* (or 📡 Radio → Correction → *Calibrate…*) is a wizard in three steps.
+Step 1 chooses the reference: FM stations across 88–108 MHz (automatic, recommended), a steady
+signal whose frequency you know (the receiver's station, a time-signal carrier from the list, or a
+frequency typed in; an FM station to about ±2 ppm), a GSM/LTE mast, GPS L1, or by hand (tune a
+station you know and nudge the correction until it sits on its frequency). Step 2 measures, and
+step 3 shows the clock error, its uncertainty and the new correction, with *Save for this dongle*,
+*Measure again* and *Back*. The correction is kept for that one dongle (by driver and serial) and
+applied every time it is opened. `sdr-app rtlsdr[:ID]` opens a dongle at start.
+
+*Saved corrections* lists every dongle's correction: give it a name, change the ppm, forget it, or
+*Apply to the open radio* (for a dongle whose serial changed). *Export…* saves them all as a JSON
+file and *Import…* adds a file's corrections: an entry replaces the one kept only for the same
+dongle, and the message says how many were added and replaced.
 
 ### Converters and LNBs
 

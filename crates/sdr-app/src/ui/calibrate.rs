@@ -9,6 +9,9 @@
 //!
 //! Automatic: the radio (borrowed) sweeps 88–108 MHz and every broadcast FM station is measured
 //! against its 50 kHz channel.
+//!
+//! The page is a wizard (choose a reference, measure, save) above the list of every dongle's
+//! saved correction, which can be named, edited, copied to the open radio, exported and imported.
 
 use super::decoders::unix_now;
 use super::theme;
@@ -31,7 +34,31 @@ pub(crate) struct Calibration {
     pub(crate) how: String,
     /// Unix seconds.
     pub(crate) when: u64,
+    /// A name of the user's own for the dongle; empty for none (and in older settings).
+    #[serde(default)]
+    pub(crate) name: String,
 }
+
+/// The references, step 1 of the wizard.
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Way {
+    #[default]
+    Auto,
+    Known,
+    Mast,
+    Gps,
+    Hand,
+}
+
+/// Steady references with a published frequency, for "A known station or carrier": (button, MHz, tip).
+const KNOWN: &[(&str, f64, &str)] = &[
+    ("WWV/WWVH 10 MHz", 10.0, "Time signal carrier on 10.000 MHz (also 5 and 15 MHz). Shortwave: needs direct sampling or an upconverter."),
+    ("CHU 7.85 MHz", 7.85, "Time signal carrier on 7.850 MHz (also 3.330 and 14.670 MHz). Shortwave: needs direct sampling or an upconverter."),
+];
+
+const MAST: &str = "GSM 900 and LTE masts are accurate to 0.05 ppm. The receiver goes to a GSM channel; if no mast is heard there, tune it to a strong, always-on 200 kHz carrier and start again. Needs a radio that reaches 935–960 MHz (GSM) or the LTE band.";
+const GPS: &str = "GPS L1 (1575.42 MHz): satellite clocks are atomic, and once the GPS decoder knows where you are it knows each satellite's Doppler: the rest is this radio's error, the same on every satellite. Needs an active GPS antenna (turn on Antenna power) with a view of the sky, and a radio that reaches 1575 MHz; the first position takes a minute or more.";
+const BACK: &str = "◀  Back";
 
 struct Run {
     f_true: f64,
@@ -76,6 +103,9 @@ pub(crate) struct Calibrate {
     auto: Option<usize>,
     /// (ppm seen, spread) of the last measurement, or why it failed.
     result: Option<Result<(f64, f64), String>>,
+    /// The reference chosen in step 1, and whether the wizard is past that step.
+    way: Way,
+    going: bool,
 }
 
 impl Calibrate {
@@ -253,21 +283,28 @@ pub(crate) fn dongle_key(app: &App) -> Option<String> {
 }
 
 impl App {
-    /// Set the radio's correction and keep it for this dongle.
-    pub(crate) fn keep_correction(&mut self, ppm: i64, how: String) {
+    /// Set the radio's correction (not kept).
+    fn set_ppm(&mut self, ppm: i64) {
         if self.rig.dev_settings["ppm"].as_i64() != Some(ppm) {
             self.rig.dev_settings["ppm"] = ppm.into();
             self.rig
                 .engine
                 .send(Command::SetDeviceSettings(self.rig.dev_settings.clone()));
         }
+    }
+
+    /// Set the radio's correction and keep it for this dongle (under the name it has).
+    pub(crate) fn keep_correction(&mut self, ppm: i64, how: String) {
+        self.set_ppm(ppm);
         if let Some(key) = dongle_key(self) {
+            let name = self.prefs.calibrations.get(&key).map(|c| c.name.clone()).unwrap_or_default();
             self.prefs.calibrations.insert(
                 key,
                 Calibration {
                     ppm,
                     how,
                     when: unix_now() as u64,
+                    name,
                 },
             );
         }
@@ -400,168 +437,318 @@ impl App {
         if !open {
             self.rig.calibrate.open = false;
             self.rig.calibrate.cancel();
+            self.rig.calibrate.going = false;
         }
     }
 
     fn calibrate_body(&mut self, ui: &mut egui::Ui) {
         theme::page(ui, "Calibrate this radio", "Measure how far off the radio's frequency is, and correct it for good.", "Cheap radios are a little off frequency, by a few parts per million (ppm). The correction measured here is kept for this dongle and applied every time it opens.");
-        let Some(key) = dongle_key(self) else {
-            ui.label(RichText::new("Open a radio first (the source button at the top): recordings need no calibration.").color(theme::TEXT_DIM));
-            return;
-        };
-        let Some(cur) = self.rig.dev_settings["ppm"].as_i64() else {
-            ui.label("This radio has no frequency correction setting.");
-            return;
-        };
-        let label = self
-            .rig
-            .device
-            .as_ref()
-            .map_or(String::new(), |d| d.label.clone());
-        ui.label(RichText::new(format!("{label}  ·  correction now {cur:+} ppm")).strong());
-        match self.prefs.calibrations.get(&key).cloned() {
-            Some(c) => {
-                ui.horizontal_wrapped(|ui| {
-                    let age = ((unix_now() as u64).saturating_sub(c.when)) / 86_400;
-                    let when = if age == 0 { "today".to_string() } else { format!("{age} days ago") };
-                    ui.label(RichText::new(format!("Kept for this dongle: {:+} ppm ({}, {when})", c.ppm, c.how)).color(theme::TEXT_DIM))
-                        .on_hover_text(format!("Applied every time {key} is opened. Crystals drift with temperature and age; measure again now and then."));
-                    if ui.small_button("Forget").on_hover_text("Stop applying a correction for this dongle").clicked() {
-                        self.prefs.calibrations.remove(&key);
-                    }
-                });
-            }
-            None => {
-                ui.label(RichText::new("Nothing kept for this dongle yet.").color(theme::TEXT_DIM));
-            }
+        match (dongle_key(self), self.rig.dev_settings["ppm"].as_i64()) {
+            (None, _) => _ = ui.label(RichText::new("Open a radio first (the source button at the top): recordings need no calibration.").color(theme::TEXT_DIM)),
+            (Some(_), None) => _ = ui.label("This radio has no frequency correction setting."),
+            (Some(key), Some(cur)) => self.calibrate_wizard(ui, &key, cur),
         }
-        ui.separator();
-
-        super::catalogue::summary_label(ui, "Automatic: steps across 88–108 MHz and measures every FM station it hears, in about a minute. Broadcast FM stations sit on a fixed channel grid, so each one shows how far off the radio is; the middle value is kept: about ±1 ppm (faster on wide radios), no frequency to type.");
-        match self.rig.calibrate.job.as_ref().map(|j| j.done) {
-            Some(done) => {
-                ui.horizontal(|ui| {
-                    ui.add(egui::ProgressBar::new(done).desired_width(200.0).text(format!("Sweeping the FM band… {:.0} %", done * 100.0)));
-                    if ui.button("Cancel").clicked() {
-                        self.rig.calibrate.cancel();
-                    }
-                });
-            }
-            None => {
-                if ui.add_enabled(self.rig.calibrate.run.is_none() && self.narrow().is_none(), theme::primary("⚡  Measure on FM stations", false)).on_disabled_hover_text(if self.narrow().is_some() { super::scan::NARROW_TIP } else { "A measurement is running" }).clicked() {
-                    self.start_auto();
-                }
-            }
-        }
-        if self.rig.calibrate.auto.is_some() {
-            self.calibration_saved(ui, cur);
-        }
-        ui.add_space(6.0);
-        theme::more(ui, "ways to measure", |ui| self.manual_calibration(ui, cur));
+        ui.add_space(8.0);
+        self.saved_corrections(ui);
     }
 
-    /// The other ways: a known signal, a phone mast, GPS satellites.
-    fn manual_calibration(&mut self, ui: &mut egui::Ui, cur: i64) {
+    fn calibrate_wizard(&mut self, ui: &mut egui::Ui, key: &str, cur: i64) {
+        let label = self.rig.device.as_ref().map_or(String::new(), |d| d.label.clone());
+        ui.label(RichText::new(format!("{label}  ·  correction now {cur:+} ppm")).strong());
+        match self.prefs.calibrations.get(key) {
+            Some(c) => _ = ui
+                .label(RichText::new(format!("Kept for this dongle: {:+} ppm ({}, {})", c.ppm, c.how, age(c.when))).color(theme::TEXT_DIM))
+                .on_hover_text(format!("Applied every time {key} is opened. Crystals drift with temperature and age; measure again now and then.")),
+            None => _ = ui.label(RichText::new("Nothing kept for this dongle yet.").color(theme::TEXT_DIM)),
+        }
         ui.separator();
-        ui.label(RichText::new("1. A signal whose exact frequency you know").strong());
+        let c = &self.rig.calibrate;
+        let way = c.way;
+        if !c.going {
+            ui.label(RichText::new("Step 1 of 3 · Choose a reference").strong());
+            self.calibrate_choose(ui);
+        } else if matches!(way, Way::Auto | Way::Known) && c.result.is_some() && !c.measuring() {
+            ui.label(RichText::new("Step 3 of 3 · Result").strong());
+            self.calibration_saved(ui, cur);
+        } else {
+            ui.label(RichText::new("Step 2 of 3 · Measure").strong());
+            match way {
+                Way::Auto | Way::Known => self.calibrate_progress(ui),
+                Way::Mast => {
+                    super::catalogue::summary_label(ui, MAST);
+                    if self.rig.dec.running == Some("cellscan") {
+                        self.calibration_line(ui);
+                        if ui.button("Stop").clicked() {
+                            self.stop_decoders();
+                        }
+                    } else if ui.button("Measure on a phone mast").clicked() {
+                        self.start_decoder("cellscan");
+                        // Stay here to watch the result; the cells it hears stay one click away (Decoded tab).
+                        self.rig.dec.show = false;
+                    }
+                }
+                Way::Gps => self.gps_calibration(ui, cur),
+                Way::Hand => self.hand_calibration(ui, cur),
+            }
+            if !self.rig.calibrate.measuring() && ui.button(BACK).on_hover_text("Choose another reference").clicked() {
+                self.rig.calibrate.going = false;
+            }
+        }
+    }
+
+    /// Step 1: the references, the chosen one's settings, and its start button.
+    fn calibrate_choose(&mut self, ui: &mut egui::Ui) {
+        let c = &mut self.rig.calibrate;
+        ui.radio_value(&mut c.way, Way::Auto, "Automatic: FM stations (recommended)");
+        ui.radio_value(&mut c.way, Way::Known, "A known station or carrier");
+        ui.radio_value(&mut c.way, Way::Mast, "A mobile phone mast (most precise)");
+        ui.radio_value(&mut c.way, Way::Gps, "GPS satellites");
+        ui.radio_value(&mut c.way, Way::Hand, "By hand, on a station you know");
+        ui.add_space(6.0);
+        let start = match self.rig.calibrate.way {
+            Way::Auto => {
+                super::catalogue::summary_label(ui, "Steps across 88–108 MHz and measures every FM station it hears, in about a minute. Broadcast FM stations sit on a fixed channel grid, so each one shows how far off the radio is; the middle value is kept: about ±1 ppm (faster on wide radios), no frequency to type.");
+                ui.add_enabled(self.rig.calibrate.run.is_none() && self.narrow().is_none(), theme::primary("⚡  Measure on FM stations", false))
+                    .on_disabled_hover_text(if self.narrow().is_some() { super::scan::NARROW_TIP } else { "A measurement is running" })
+                    .clicked()
+                    .then(|| self.start_auto())
+            }
+            Way::Known => {
+                self.known_reference(ui);
+                ui.button("▶  Measure")
+                    .on_hover_text(format!("Listens for {SECONDS} s ({SECONDS_FM} s for an FM station). The radio retunes if needed so the signal sits away from the centre spike."))
+                    .clicked()
+                    .then(|| self.start_measuring())
+            }
+            Way::Mast => {
+                super::catalogue::summary_label(ui, MAST);
+                ui.button("Measure on a phone mast").clicked().then(|| {
+                    self.start_decoder("cellscan");
+                    self.rig.dec.show = false;
+                })
+            }
+            Way::Gps => {
+                super::catalogue::summary_label(ui, GPS);
+                ui.button("Start the GPS decoder").clicked().then(|| {
+                    self.start_decoder("gnss");
+                    // Stay here to watch the result; its messages stay one click away (Decoded tab).
+                    self.rig.dec.show = false;
+                })
+            }
+            Way::Hand => {
+                super::catalogue::summary_label(ui, "Tune a receiver to a station whose exact frequency you know, then nudge the correction until the station sits on its frequency. Rougher than measuring, but needs nothing else.");
+                ui.button("Correct by hand").clicked().then_some(())
+            }
+        };
+        if start.is_some() {
+            self.rig.calibrate.going = true;
+        }
+    }
+
+    /// The known signal: a short list of references, or a frequency typed in.
+    fn known_reference(&mut self, ui: &mut egui::Ui) {
         super::catalogue::summary_label(ui, "Best: an unmodulated carrier or a Morse beacon whose frequency is published (narrow). An FM broadcast station works too, but only to about ±2 ppm. Avoid tone-modulated signals: the tone biases the centre. Works on every radio and band.");
-        let measuring = self.rig.calibrate.run.is_some();
-        ui.add_enabled_ui(!measuring, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Frequency");
-                let here = (self.rig.center_hz + self.selected_channel().map_or(0.0, |v| v.offset_hz)) / 1e6;
-                if self.rig.calibrate.freq_mhz == 0.0 {
-                    self.rig.calibrate.freq_mhz = here;
+        let here = (self.rig.center_hz + self.selected_channel().map_or(0.0, |v| v.offset_hz)) / 1e6;
+        let c = &mut self.rig.calibrate;
+        if c.freq_mhz == 0.0 {
+            c.freq_mhz = here;
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.small_button("The receiver's station").on_hover_text("Take the selected receiver's frequency").clicked() {
+                c.freq_mhz = here;
+            }
+            for &(name, mhz, tip) in KNOWN {
+                if ui.small_button(name).on_hover_text(tip).clicked() {
+                    (c.freq_mhz, c.wide) = (mhz, false);
                 }
-                ui.add(egui::DragValue::new(&mut self.rig.calibrate.freq_mhz).range(0.1..=6000.0).speed(0.001).max_decimals(6).suffix(" MHz"));
-                if ui.small_button("Use receiver").on_hover_text("Take the selected receiver's frequency").clicked() {
-                    self.rig.calibrate.freq_mhz = (self.rig.center_hz + self.selected_channel().map_or(0.0, |v| v.offset_hz)) / 1e6;
-                }
-            });
-            ui.horizontal(|ui| {
-                let c = &mut self.rig.calibrate;
-                ui.radio_value(&mut c.wide, false, "Narrow carrier").on_hover_text("A beacon, a pilot carrier or an unmodulated signal (±6 kHz)");
-                ui.radio_value(&mut c.wide, true, "FM broadcast").on_hover_text("A broadcast FM station: its centre is the average of its spectrum over 20 s (±100 kHz). Rougher (about ±2 ppm), because the centre wanders with the audio.");
-            });
+            }
         });
         ui.horizontal(|ui| {
-            if measuring {
-                let (n, want) = self.rig.calibrate.run.as_ref().map_or((0, 1), |r| (r.seen.len(), r.want));
-                ui.add(egui::ProgressBar::new(n as f32 / want as f32).desired_width(200.0).text(format!("Measuring… {n}/{want} s")));
-                if ui.button("Cancel").clicked() {
-                    self.rig.calibrate.run = None;
-                }
-            } else if ui.button("▶  Measure").on_hover_text(format!("Listens for {SECONDS} s ({SECONDS_FM} s for an FM station). The radio retunes if needed so the signal sits away from the centre spike.")).clicked() {
-                self.start_measuring();
-            }
+            ui.label("Frequency");
+            ui.add(egui::DragValue::new(&mut c.freq_mhz).range(0.1..=6000.0).speed(0.001).max_decimals(6).suffix(" MHz"));
         });
-        if self.rig.calibrate.auto.is_none() {
-            self.calibration_saved(ui, cur);
-        }
-        ui.separator();
-        ui.label(RichText::new("2. A mobile phone mast (most precise)").strong());
-        super::catalogue::summary_label(ui, "GSM 900 and LTE masts are accurate to 0.05 ppm. The receiver goes to a GSM channel; if no mast is heard there, tune it to a strong, always-on 200 kHz carrier and start again. Needs a radio that reaches 935–960 MHz (GSM) or the LTE band.");
-        if self.rig.dec.running == Some("cellscan") {
-            self.calibration_line(ui);
-            if ui.button("Stop").clicked() {
-                self.stop_decoders();
-            }
-        } else if ui.button("Measure on a phone mast").clicked() {
-            self.start_decoder("cellscan");
-            // Stay here to watch the result; the cells it hears stay one click away (Decoded tab).
-            self.rig.dec.show = false;
-        }
-        ui.separator();
-        self.gps_calibration(ui, cur);
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut c.wide, false, "Narrow carrier").on_hover_text("A beacon, a pilot carrier or an unmodulated signal (±6 kHz)");
+            ui.radio_value(&mut c.wide, true, "FM broadcast").on_hover_text("A broadcast FM station: its centre is the average of its spectrum over 20 s (±100 kHz). Rougher (about ±2 ppm), because the centre wanders with the audio.");
+        });
     }
 
-    /// The last measurement (FM sweep or a known signal) and its Save button.
+    /// Step 2 of a sweep or a known signal: how far it is, and Cancel.
+    fn calibrate_progress(&mut self, ui: &mut egui::Ui) {
+        let c = &self.rig.calibrate;
+        let (done, text) = match (&c.job, &c.run) {
+            (Some(j), _) => (j.done, format!("Sweeping the FM band… {:.0} %", j.done * 100.0)),
+            (_, Some(r)) => (r.seen.len() as f32 / r.want as f32, format!("Measuring… {}/{} s", r.seen.len(), r.want)),
+            _ => {
+                // Not started (no radio to borrow) or already handed back.
+                self.rig.calibrate.going = false;
+                return;
+            }
+        };
+        ui.horizontal(|ui| {
+            ui.add(egui::ProgressBar::new(done).desired_width(200.0).text(text));
+            if ui.button("Cancel").clicked() {
+                self.rig.calibrate.cancel();
+                self.rig.calibrate.going = false;
+            }
+        });
+    }
+
+    /// By hand: nudge the correction while watching a known station, then keep it.
+    fn hand_calibration(&mut self, ui: &mut egui::Ui, cur: i64) {
+        super::catalogue::summary_label(ui, "Click a station whose exact frequency you know on the spectrum (a beacon, a repeater or a broadcast station), then nudge the correction until the signal's centre sits on the receiver's line. Drag sideways or click to type.");
+        let mut ppm = cur;
+        ui.horizontal(|ui| {
+            ui.label("Correction");
+            if ui.add(egui::DragValue::new(&mut ppm).range(-200..=200).suffix(" ppm")).changed() {
+                self.set_ppm(ppm);
+            }
+            if ui.button(format!("Save {ppm:+} ppm for this dongle")).on_hover_text("Apply it whenever this dongle is opened").clicked() {
+                self.keep_correction(ppm, "set by hand".into());
+                self.rig.calibrate.going = false;
+                self.toast(format!("Correction {ppm:+} ppm kept for this dongle"), false);
+            }
+        });
+    }
+
+    /// Step 3: the last measurement (FM sweep or a known signal), Save, Measure again, Back.
     fn calibration_saved(&mut self, ui: &mut egui::Ui, cur: i64) {
         match self.rig.calibrate.result.clone() {
             Some(Ok((seen, spread))) => {
                 let new = cur - seen.round() as i64;
                 let f = self.rig.calibrate.freq_mhz;
-                ui.label(
-                    RichText::new(format!("Clock error: {:+.2} ppm (±{spread:.2})", -seen))
-                        .strong(),
-                )
-                .on_hover_text(match self.rig.calibrate.auto {
+                ui.label(RichText::new(format!("Clock error: {:+.2} ppm (±{spread:.2})", -seen)).strong()).on_hover_text(match self.rig.calibrate.auto {
                     Some(n) => format!("Middle value of {n} FM stations across 88–108 MHz, each against its channel"),
                     None => format!("The signal appears {:+.0} Hz from {f:.6} MHz", seen * f),
                 });
-                ui.horizontal(|ui| {
-                    let what = match self.rig.calibrate.auto {
-                        Some(n) => format!("{n} FM stations"),
-                        None if self.rig.calibrate.wide => "FM station".into(),
-                        None => "carrier".into(),
-                    };
-                    if ui
-                        .add_enabled(spread < 1.5, egui::Button::new(format!("Save {new:+} ppm for this dongle")))
-                        .on_hover_text("Set the correction and apply it whenever this dongle is opened. Measure again afterwards: it should read near 0.")
-                        .on_disabled_hover_text("Uncertain by more than 1.5 ppm: measure again, or use a steadier or stronger signal")
-                        .clicked()
-                    {
-                        let how = if self.rig.calibrate.auto.is_some() { format!("{what}, ±{spread:.1} ppm") } else { format!("{f:.3} MHz {what}, ±{spread:.1} ppm") };
-                        self.keep_correction(new, how);
-                        self.rig.calibrate.result = None;
-                        self.toast(format!("Correction {new:+} ppm kept for this dongle"), false);
-                    }
-                });
+                ui.label(format!("New correction: {new:+} ppm (now {cur:+} ppm)"));
+                let what = match self.rig.calibrate.auto {
+                    Some(n) => format!("{n} FM stations"),
+                    None if self.rig.calibrate.wide => "FM station".into(),
+                    None => "carrier".into(),
+                };
+                if ui
+                    .add_enabled(spread < 1.5, egui::Button::new(format!("Save {new:+} ppm for this dongle")))
+                    .on_hover_text("Set the correction and apply it whenever this dongle is opened. Measure again afterwards: it should read near 0.")
+                    .on_disabled_hover_text("Uncertain by more than 1.5 ppm: measure again, or use a steadier or stronger signal")
+                    .clicked()
+                {
+                    let how = if self.rig.calibrate.auto.is_some() { format!("{what}, ±{spread:.1} ppm") } else { format!("{f:.3} MHz {what}, ±{spread:.1} ppm") };
+                    self.keep_correction(new, how);
+                    (self.rig.calibrate.result, self.rig.calibrate.going) = (None, false);
+                    self.toast(format!("Correction {new:+} ppm kept for this dongle"), false);
+                }
             }
             Some(Err(e)) => {
                 ui.label(RichText::new(e).color(theme::BAD));
             }
             None => {}
         }
+        ui.horizontal(|ui| {
+            if ui.button("Measure again").clicked() {
+                match self.rig.calibrate.way {
+                    Way::Auto => self.start_auto(),
+                    _ => self.start_measuring(),
+                }
+            }
+            if ui.button(BACK).on_hover_text("Choose another reference").clicked() {
+                (self.rig.calibrate.result, self.rig.calibrate.going) = (None, false);
+            }
+        });
     }
+
+    /// Every correction kept, one per dongle: name, edit, copy to the open radio, forget, and
+    /// export or import them as a file.
+    fn saved_corrections(&mut self, ui: &mut egui::Ui) {
+        if !theme::fold(ui, "Saved corrections", "One per dongle (driver and serial), applied whenever that dongle opens. Name them, copy one to a dongle whose serial changed, or move them to another computer as a file.") {
+            return;
+        }
+        let open = dongle_key(self).filter(|_| self.rig.dev_settings["ppm"].is_i64());
+        let mut keys: Vec<String> = self.prefs.calibrations.keys().cloned().collect();
+        keys.sort();
+        if keys.is_empty() {
+            ui.label(RichText::new("None yet: measure a radio above, or import a file.").color(theme::TEXT_DIM));
+        }
+        let (mut edited, mut apply, mut forget) = (None, None, None);
+        egui::Grid::new("calibrations").num_columns(5).striped(true).show(ui, |ui| {
+            for key in &keys {
+                let Some(c) = self.prefs.calibrations.get_mut(key) else { continue };
+                ui.add_sized([160.0, 20.0], egui::TextEdit::singleline(&mut c.name).hint_text(key.as_str())).on_hover_text(format!("{key}: a name of your own for this dongle"));
+                if ui.add(egui::DragValue::new(&mut c.ppm).range(-200..=200).suffix(" ppm")).changed() {
+                    edited = Some((key.clone(), c.ppm));
+                }
+                ui.label(RichText::new(format!("{}, {}", c.how, age(c.when))).small().color(theme::TEXT_DIM)).on_hover_text(key.as_str());
+                if ui
+                    .add_enabled(open.as_ref().is_some_and(|k| k != key), egui::Button::new("Apply to the open radio").small())
+                    .on_hover_text("Use this correction on the radio that is open now and keep it for that dongle too (for a dongle whose serial changed)")
+                    .on_disabled_hover_text("Open another radio (this one is the open radio, or none is open)")
+                    .clicked()
+                {
+                    apply = Some(key.clone());
+                }
+                if ui.small_button("🗑").on_hover_text("Forget this correction").clicked() {
+                    forget = Some(key.clone());
+                }
+                ui.end_row();
+            }
+        });
+        if let Some((key, ppm)) = edited
+            && open.as_deref() == Some(key.as_str())
+        {
+            self.set_ppm(ppm);
+        }
+        if let Some(c) = apply.and_then(|k| self.prefs.calibrations.get(&k).cloned()) {
+            let from = if c.name.is_empty() { "another dongle".to_string() } else { c.name.clone() };
+            self.keep_correction(c.ppm, format!("copied from {from}"));
+            self.toast(format!("Correction {:+} ppm applied to the open radio and kept for it", c.ppm), false);
+        }
+        if let Some(k) = forget {
+            self.prefs.calibrations.remove(&k);
+        }
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!keys.is_empty(), egui::Button::new("Export…")).on_hover_text("Save every correction as a JSON file, for another computer or a backup").clicked() {
+                let sorted: std::collections::BTreeMap<_, _> = self.prefs.calibrations.iter().collect();
+                let json = serde_json::to_vec_pretty(&sorted).unwrap_or_default();
+                self.save_as("rustsdr-corrections.json", &json);
+            }
+            if ui.button("Import…").on_hover_text("Add corrections from a file saved with Export. An entry replaces the one kept here only for the same dongle.").clicked() {
+                self.choose_file("Frequency corrections", &["json"], |app, _, bytes| match merge_calibrations(&mut app.prefs.calibrations, &bytes) {
+                    Ok((added, replaced)) => app.toast(format!("Corrections imported: {added} added, {replaced} replaced"), false),
+                    Err(e) => app.error(format!("Not a corrections file: {e}")),
+                });
+            }
+        });
+    }
+}
+
+/// "today" or "N days ago".
+fn age(when: u64) -> String {
+    match (unix_now() as u64).saturating_sub(when) / 86_400 {
+        0 => "today".into(),
+        d => format!("{d} days ago"),
+    }
+}
+
+/// Adds the corrections in `json` (as Export writes them) to `into`: an entry replaces the one kept
+/// only for the same dongle key. (added, replaced); entries beyond ±200 ppm are left out.
+pub(crate) fn merge_calibrations(into: &mut std::collections::HashMap<String, Calibration>, json: &[u8]) -> Result<(usize, usize), String> {
+    let from: std::collections::HashMap<String, Calibration> = serde_json::from_slice(json).map_err(|e| e.to_string())?;
+    let (mut added, mut replaced) = (0, 0);
+    for (k, c) in from.into_iter().filter(|(_, c)| c.ppm.abs() <= 200) {
+        match into.insert(k, c.clone()) {
+            None => added += 1,
+            Some(old) if old != c => replaced += 1,
+            Some(_) => {}
+        }
+    }
+    Ok((added, replaced))
 }
 
 impl App {
     /// GPS L1: once the GPS decoder has a position fix, every satellite's Doppler is known, and
     /// what is left over is this radio's error.
     fn gps_calibration(&mut self, ui: &mut egui::Ui, cur: i64) {
-        ui.label(RichText::new("3. GPS satellites (L1, 1575.42 MHz)").strong());
-        super::catalogue::summary_label(ui, "Uses the satellites' atomic clocks; needs an active GPS antenna that sees the sky. Satellite clocks are atomic, and once the GPS decoder knows where you are it knows each satellite's Doppler: the rest is this radio's error, the same on every satellite. Needs an active GPS antenna (turn on Antenna power) with a view of the sky, and a radio that reaches 1575 MHz; the first position takes a minute or more.");
+        super::catalogue::summary_label(ui, GPS);
         if self.rig.dec.running != Some("gnss") {
             if ui.button("Start the GPS decoder").clicked() {
                 self.start_decoder("gnss");
@@ -613,6 +800,29 @@ mod tests {
         crate::engine::assert_crosses(&AutoMsg::Done(0.25));
         crate::engine::assert_crosses(&AutoMsg::Result(Ok((1.5, 0.25, 7))));
         crate::engine::assert_crosses(&AutoMsg::Result(Err("Stopped.".into())));
+    }
+
+    /// Settings written before corrections had names still load; an import adds new dongles and
+    /// replaces only the same dongle's entry, and says how many of each.
+    #[test]
+    fn corrections_load_old_settings_and_import_by_dongle() {
+        let old: Calibration = serde_json::from_str(r#"{"ppm":-3,"how":"set by hand","when":1}"#).unwrap();
+        assert_eq!((old.ppm, old.name.as_str()), (-3, ""));
+        let mut kept = std::collections::HashMap::from([
+            ("rtlsdr:A".to_string(), old.clone()),
+            ("rtlsdr:B".to_string(), Calibration { name: "Attic".into(), ..old.clone() }),
+        ]);
+        let file = r#"{"rtlsdr:A":{"ppm":2,"how":"GPS L1","when":5,"name":"Desk"},
+            "rtlsdr:B":{"ppm":-3,"how":"set by hand","when":1,"name":"Attic"},
+            "hackrf:C":{"ppm":7,"how":"phone mast","when":5},
+            "hackrf:D":{"ppm":9000,"how":"nonsense","when":5}}"#;
+        assert_eq!(merge_calibrations(&mut kept, file.as_bytes()), Ok((1, 1)));
+        assert_eq!((kept["rtlsdr:A"].ppm, kept["rtlsdr:A"].name.as_str()), (2, "Desk"));
+        assert_eq!(kept["rtlsdr:B"].name, "Attic");
+        assert_eq!(kept["hackrf:C"].ppm, 7);
+        assert!(!kept.contains_key("hackrf:D"));
+        assert!(merge_calibrations(&mut kept, b"[1,2]").is_err());
+        assert_eq!(kept.len(), 3);
     }
 
     #[test]
