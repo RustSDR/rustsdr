@@ -54,12 +54,19 @@ pub(crate) type Download = Pending<Result<Vec<u8>, String>>;
 /// Starts downloading `url`. In the browser the site must allow downloads from web pages (CORS);
 /// many do not, and then the error says so.
 pub(crate) fn download(ctx: &egui::Context, url: &str) -> Download {
+    download_with(ctx, url, &[])
+}
+
+/// [`download`] with extra request headers. An `Accept-Encoding: gzip` answer is unpacked (the
+/// browser does that itself, and sets that header on its own).
+pub(crate) fn download_with(ctx: &egui::Context, url: &str, headers: &[(&str, &str)]) -> Download {
     let (done, pending) = waking(ctx);
     let url = url.to_string();
+    let headers: Vec<(String, String)> = headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     #[cfg(not(target_arch = "wasm32"))]
-    std::thread::spawn(move || done(get(&url)));
+    std::thread::spawn(move || done(get_with(&url, &headers)));
     #[cfg(target_arch = "wasm32")]
-    wasm_bindgen_futures::spawn_local(async move { done(web::fetch(&url).await) });
+    wasm_bindgen_futures::spawn_local(async move { done(web::fetch(&url, &headers).await) });
     pending
 }
 
@@ -74,19 +81,27 @@ pub(crate) fn ask_ai(ctx: &egui::Context, cfg: sdr_ai::Config, freq_hz: f64, mea
     pending.0
 }
 
-/// Downloads `url` now (desktop: blocks the calling thread).
+/// Downloads `url` now with extra request headers (desktop: blocks the calling thread); a gzip'd
+/// answer is unpacked.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn get(url: &str) -> Result<Vec<u8>, String> {
-    reqwest::blocking::Client::builder()
+pub(crate) fn get_with(url: &str, headers: &[(String, String)]) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let r = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
         // Name and version only: some servers (OpenStreetMap's Overpass) refuse a bare name.
         .user_agent(concat!("RustSDR/", env!("CARGO_PKG_VERSION")))
         .build()
-        .and_then(|c| c.get(url).send())
+        .and_then(|c| headers.iter().fold(c.get(url), |q, (k, v)| q.header(k, v)).send())
         .and_then(|r| r.error_for_status())
-        .and_then(|r| r.bytes())
-        .map(|b| b.to_vec())
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let gzip = r.headers().get("content-encoding").is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"gzip"));
+    let b = r.bytes().map_err(|e| e.to_string())?;
+    if !gzip {
+        return Ok(b.to_vec());
+    }
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(&b[..]).read_to_end(&mut out).map_err(|e| format!("unreadable gzip answer: {e}"))?;
+    Ok(out)
 }
 
 /// Posts `json` to `url` off the UI thread. Best effort: an alert webhook that fails is not retried.
@@ -417,9 +432,17 @@ mod web {
         e.as_string().unwrap_or_else(|| format!("{e:?}"))
     }
 
-    pub(super) async fn fetch(url: &str) -> Result<Vec<u8>, String> {
+    pub(super) async fn fetch(url: &str, extra: &[(String, String)]) -> Result<Vec<u8>, String> {
         let w = web_sys::window().ok_or("no browser window")?;
-        let resp: web_sys::Response = JsFuture::from(w.fetch_with_str(url))
+        let headers = web_sys::Headers::new().map_err(text)?;
+        // The browser asks for compression itself and refuses to be told.
+        for (k, v) in extra.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("accept-encoding")) {
+            headers.set(k, v).map_err(text)?;
+        }
+        let init = web_sys::RequestInit::new();
+        init.set_headers(&headers);
+        let request = web_sys::Request::new_with_str_and_init(url, &init).map_err(text)?;
+        let resp: web_sys::Response = JsFuture::from(w.fetch_with_request(&request))
             .await
             .map_err(|_| format!("Could not download {url}: the site is offline, or it does not allow downloads from a web page (the desktop app has no such limit)"))?
             .dyn_into()

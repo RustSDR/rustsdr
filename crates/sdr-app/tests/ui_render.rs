@@ -5009,7 +5009,16 @@ fn map_layers_are_offered_not_fetched() {
     run_for(&mut h, 20);
     h.get_by_label("⚓  Ships").click();
     assert!(wait_until(&mut h, |h| h.query_by_label("⚓  Start ships").is_some()), "no ships journey");
-    assert!(h.query_by_label("Layers  ⏷").is_none(), "aircraft layers on the ships map");
+    // The ships map's own layer: the online ships source, offered and off.
+    h.get_by_label("Layers  ⏷").hover();
+    run_for(&mut h, 20);
+    h.get_by_label("Layers  ⏷").click();
+    let dt = "Digitraffic ships (Finnish and Baltic waters)";
+    assert!(wait_until(&mut h, |h| h.query_by_label(dt).is_some()), "no online ships layer");
+    assert_eq!(h.get_by_label(dt).accesskit_node().toggled(), Some(egui::accesskit::Toggled::False), "Digitraffic is on");
+    assert!(h.query_by_label("OpenSky aircraft").is_none(), "aircraft layers on the ships map");
+    h.get_by_label("Layers  ⏷").click();
+    run_for(&mut h, 20);
     save(&mut h, "map_ships_simple");
     h.state_mut().set_advanced(true);
     h.get_by_label("✈  Aircraft").hover();

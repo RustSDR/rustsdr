@@ -195,6 +195,47 @@ fn paint_layers(painter: &egui::Painter, pt: &dyn Fn(f64, f64) -> egui::Pos2, md
     }
 }
 
+/// Ships from the online source (hollow, faint hulls pointing along their heading or course) that
+/// are not already heard here (`local`: their MMSIs); the one under the pointer shows its name,
+/// MMSI, speed and course.
+fn paint_online_ships(painter: &egui::Painter, pt: &dyn Fn(f64, f64) -> egui::Pos2, md: &crate::ui::mapdata::MapData, hover: Option<egui::Pos2>, local: &[u32]) {
+    let col = Color32::from_rgb(40, 110, 200);
+    let mut near: Option<(&crate::ui::mapdata::OnlineShip, f32)> = None;
+    for sh in md.online_ships.iter().filter(|s| !local.contains(&s.mmsi)) {
+        let p = pt(sh.lat, sh.lon);
+        if !painter.clip_rect().contains(p) {
+            continue;
+        }
+        let (sn, cs) = (sh.heading_deg.or(sh.cog_deg).unwrap_or(0.0).to_radians() as f32).sin_cos();
+        let hull = [Vec2::new(0.0, -7.0), Vec2::new(4.0, 5.0), Vec2::new(-4.0, 5.0), Vec2::new(0.0, -7.0)].map(|v| egui::pos2(p.x + v.x * cs - v.y * sn, p.y + v.x * sn + v.y * cs)).to_vec();
+        painter.add(egui::Shape::line(hull, Stroke::new(1.5, col)));
+        let d = hover.map_or(f32::MAX, |h| h.distance(p));
+        if d < 10.0 && near.is_none_or(|n| d < n.1) {
+            near = Some((sh, d));
+        }
+    }
+    if let (Some((sh, _)), Some(h)) = (near, hover) {
+        let v = md.vessels.get(&sh.mmsi).cloned().unwrap_or_default();
+        let mut text = if v.name.is_empty() { format!("MMSI {:09}", sh.mmsi) } else { format!("{} · MMSI {:09}", v.name, sh.mmsi) };
+        if !v.callsign.is_empty() {
+            text.push_str(&format!(" · {}", v.callsign));
+        }
+        if let Some(t) = sdr_ch_ais::ship_type(v.ship_type) {
+            text.push_str(&format!("\n{t}"));
+        }
+        let fmt = |x: Option<f64>, unit: &str| x.map_or("?".into(), |x| format!("{x:.1}{unit}"));
+        text.push_str(&format!("\n{} kn · course {}", fmt(sh.sog_kn, ""), fmt(sh.cog_deg, "°")));
+        if let Some(n) = sdr_ch_ais::nav_status(sh.nav_stat) {
+            text.push_str(&format!(" · {n}"));
+        }
+        text.push_str("\nOnline (Digitraffic), not heard by your radio");
+        let g = painter.layout(text, egui::FontId::proportional(10.5), Color32::BLACK, 320.0);
+        let at = h + Vec2::new(12.0, 8.0);
+        painter.rect_filled(egui::Rect::from_min_size(at, g.size()).expand(3.0), 0.0, Color32::from_white_alpha(230));
+        painter.galley(at, g, Color32::BLACK);
+    }
+}
+
 /// POTA, SOTA and WWFF activation spots (downloaded on request), drawn on every map kind as small
 /// dots; the nearest to the pointer shows its callsign, frequency, mode and reference.
 fn paint_spots(painter: &egui::Painter, pt: &dyn Fn(f64, f64) -> egui::Pos2, spots: &[crate::ui::mapdata::ActivationSpot], hover: Option<egui::Pos2>) {
@@ -711,8 +752,8 @@ impl App {
         let overlay = if sat { self.sat_overlay() } else { None };
         // The aircraft map drives the shared map data; the Stations map (where AIS spoofing shows)
         // also runs it so a kept coastline loads and a new download finishes for the land check.
-        if kind == MapKind::Aircraft || kind == MapKind::Stations {
-            self.mapdata.frame(ui.ctx(), self.now);
+        if matches!(kind, MapKind::Aircraft | MapKind::Stations | MapKind::Ships) {
+            self.mapdata.frame(ui.ctx(), self.now, kind == MapKind::Ships);
         }
         let count = |k: MapKind| all.iter().filter(|s| s.4 == Some(k)).count();
         // This kind's stations on the map; your own GNSS fix on every map but the satellites'.
@@ -723,6 +764,8 @@ impl App {
             stations.iter().filter(|s| s.4 == Some(kind)).map(|s| (s.0, s.1, s.2.clone())).collect()
         };
         let heard_n = self.prefs.where_heard.len();
+        // Ships heard here, so the online source does not draw them twice.
+        let local_ships: Vec<u32> = if kind == MapKind::Ships { self.rig.dec.stations.keys().filter_map(|k| k.strip_prefix("ship ")?.parse().ok()).collect() } else { Vec::new() };
         let mut clear_heard = false;
         let mut clear_now = false;
         let mut tune_airport = None;
@@ -836,7 +879,7 @@ impl App {
             switch = Some(picked_kind);
         }
         // What is on this map, then on the right your location and the layers that fit it.
-        let has_layers = kind == MapKind::Aircraft || kind == MapKind::Stations;
+        let has_layers = matches!(kind, MapKind::Aircraft | MapKind::Stations | MapKind::Ships);
         let areas_kind = kind == MapKind::Aircraft || kind == MapKind::Drones;
         let what = match kind {
             MapKind::Aircraft if !planes.is_empty() => {
@@ -897,9 +940,16 @@ impl App {
                                     }
                                     md.coastline_panel(ui);
                                 }
+                                if kind == MapKind::Ships {
+                                    md.ships_panel(ui);
+                                }
                             })
                             .0
-                            .on_hover_text(if kind == MapKind::Aircraft { "Airports, aircraft types, airport weather, OpenSky and coverage on the map" } else { "Where fixed stations were heard strongest" });
+                            .on_hover_text(match kind {
+                                MapKind::Aircraft => "Airports, aircraft types, airport weather, OpenSky and coverage on the map",
+                                MapKind::Ships => "Ships from an online source beside the ones your radio hears",
+                                _ => "Where fixed stations were heard strongest",
+                            });
                     }
                     if areas_kind {
                         let n = self.prefs.watch_areas.len();
@@ -1281,6 +1331,11 @@ impl App {
                             let local: Vec<String> = located.iter().map(|p| p.a.icao.to_ascii_lowercase()).collect();
                             paint_layers(painter, &pt, md, _mem.zoom(), resp.hover_pos(), &local);
                         }
+                        if kind == MapKind::Ships {
+                            let (nw, se) = (at(resp.rect.left_top()), at(resp.rect.right_bottom()));
+                            md.bounds = Some((se.0, nw.1, nw.0, se.1));
+                            paint_online_ships(painter, &pt, md, resp.hover_pos(), &local_ships);
+                        }
                         // Lines that cross the date line are split so they do not streak across the map.
                         #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
                         let polyline = |pts: &[(f64, f64)], stroke: Stroke| {
@@ -1617,7 +1672,11 @@ impl App {
                         painter.text(
                             r.right_bottom() - Vec2::new(6.0, 4.0),
                             egui::Align2::RIGHT_BOTTOM,
-                            "© OpenStreetMap contributors",
+                            &if kind == MapKind::Ships && md.digitraffic {
+                                format!("© OpenStreetMap contributors · {}", crate::ui::mapdata::DIGITRAFFIC_CREDIT)
+                            } else {
+                                "© OpenStreetMap contributors".to_string()
+                            },
                             egui::FontId::proportional(11.0),
                             Color32::from_gray(40),
                         );

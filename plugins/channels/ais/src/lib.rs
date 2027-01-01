@@ -622,7 +622,8 @@ const AID_TYPES: [&str; 32] = [
     "Preferred channel starboard hand", "Isolated danger", "Safe water", "Special mark", "Light vessel, LANBY or rig",
 ];
 
-fn nav_status(v: u32) -> Option<String> {
+/// An AIS navigational status in words.
+pub fn nav_status(v: u32) -> Option<String> {
     Some(
         match v {
             0 => "Under way using engine",
@@ -643,7 +644,8 @@ fn nav_status(v: u32) -> Option<String> {
     )
 }
 
-fn ship_type(v: u32) -> Option<String> {
+/// An AIS ship and cargo type in words.
+pub fn ship_type(v: u32) -> Option<String> {
     let special = match v {
         30 => "Fishing",
         31 | 32 => "Towing",

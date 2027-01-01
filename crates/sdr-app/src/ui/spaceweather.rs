@@ -472,7 +472,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_feeds() {
-        let t: Vec<String> = FEEDS.iter().map(|f| String::from_utf8(crate::platform::get(&format!("{BASE}{f}")).unwrap()).unwrap()).collect();
+        let t: Vec<String> = FEEDS.iter().map(|f| String::from_utf8(crate::platform::get_with(&format!("{BASE}{f}"), &[]).unwrap()).unwrap()).collect();
         let r = report(&t, Some((51.5, -0.1)));
         assert!(r.kp.is_some() && r.scales.len() == 3 && r.xray.is_some(), "{r:?}");
         assert!(r.f107.is_some() && r.bz_bt.is_some() && r.wind_speed.is_some() && !r.kp_forecast.is_empty(), "{r:?}");

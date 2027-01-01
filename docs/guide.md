@@ -1221,6 +1221,13 @@ one for its callsign, output frequency, shift and tone. Many repeaters are not m
 In the browser these work only where the site allows it (airports and aircraft types do; METAR and
 OpenSky do not).
 
+The Ships map's *Layers* has *Digitraffic ships* (off by default): the ships Fintraffic's Digitraffic
+AIS service (keyless) reports around the map's view, once a minute while it is on. It covers Finnish
+waters and much of the Baltic Sea only. They are drawn as hollow, faint hulls beside the ships your
+own radio hears (a ship you hear is not drawn twice); pointing at one shows its name, MMSI, callsign,
+type, speed, course and status. They never go into your AIS log, MQTT or statistics. The data is
+© Fintraffic / digitraffic.fi under CC BY 4.0, credited on the map while the layer is on.
+
 In the USA small aircraft use UAT on 978 MHz instead: Decode › *UAT aircraft (978 MHz, USA)* puts
 them on the same map and list, together with the traffic ground stations relay (TIS-B, ADS-R).
 

@@ -6,7 +6,9 @@
 //! - OpenSky Network state vectors as a second aircraft source, off by default (anonymous use:
 //!   400 requests a day, so one a minute while on);
 //! - amateur repeaters in view from OpenStreetMap (ODbL) through the Overpass API, on a click,
-//!   kept for the session.
+//!   kept for the session;
+//! - ships from Fintraffic's Digitraffic AIS API (CC BY 4.0, Finnish and Baltic waters) as a second
+//!   ships source, off by default, once a minute while on; never mixed into the ships heard here.
 //!
 //! The two databases are kept in `<config>/mapdata/` on the desktop; in the browser they last the
 //! session. Everything read is untrusted: bad rows are skipped and fields are capped. The
@@ -43,6 +45,13 @@ const FILE_MAX: usize = 300 << 20;
 /// Seconds between refreshes while a live layer is on.
 const METAR_EVERY_S: f64 = 600.0;
 const OPENSKY_EVERY_S: f64 = 60.0;
+const DIGITRAFFIC_EVERY_S: f64 = 60.0;
+/// Fintraffic's AIS positions (asked for around the view) and vessel names; gzip is required.
+const DIGITRAFFIC_LOCATIONS: &str = "https://meri.digitraffic.fi/api/ais/v1/locations";
+const DIGITRAFFIC_VESSELS: &str = "https://meri.digitraffic.fi/api/ais/v1/vessels";
+const DIGITRAFFIC_HEADERS: [(&str, &str); 2] = [("Accept-Encoding", "gzip"), ("Digitraffic-User", "RustSDR")];
+/// The credit CC BY asks for, shown on the map while the layer is on.
+pub(crate) const DIGITRAFFIC_CREDIT: &str = "Ships: Fintraffic / digitraffic.fi, CC BY 4.0";
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Airport {
@@ -83,6 +92,27 @@ pub(crate) struct Traffic {
     pub lon: f64,
     pub altitude_ft: Option<f64>,
     pub track_deg: f64,
+}
+
+/// A ship reported by Digitraffic.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct OnlineShip {
+    pub mmsi: u32,
+    pub lat: f64,
+    pub lon: f64,
+    /// Knots and degrees; `None` where AIS says "not available".
+    pub sog_kn: Option<f64>,
+    pub cog_deg: Option<f64>,
+    pub heading_deg: Option<f64>,
+    pub nav_stat: u32,
+}
+
+/// What Digitraffic's vessel list says about one MMSI.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct OnlineVessel {
+    pub name: String,
+    pub callsign: String,
+    pub ship_type: u32,
 }
 
 /// One POTA, SOTA or WWFF activation spot: who is on, where, and the reference being activated.
@@ -322,6 +352,49 @@ pub(crate) fn parse_opensky(json: &str) -> Vec<Traffic> {
         .collect()
 }
 
+/// Ships from Digitraffic's `/api/ais/v1/locations` GeoJSON. AIS "not available" values (speed
+/// 102.3, course 360, heading 511) become `None`.
+pub(crate) fn parse_digitraffic(json: &str) -> Vec<OnlineShip> {
+    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    v["features"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| {
+            let (c, p) = (&f["geometry"]["coordinates"], &f["properties"]);
+            let (lon, lat) = (c[0].as_f64()?, c[1].as_f64()?);
+            let mmsi = u32::try_from(f["mmsi"].as_u64().or(p["mmsi"].as_u64())?).ok()?;
+            ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)).then_some(())?;
+            let within = |k: &str, max: f64| p[k].as_f64().filter(|x| (0.0..max).contains(x));
+            Some(OnlineShip { mmsi, lat, lon, sog_kn: within("sog", 102.3), cog_deg: within("cog", 360.0), heading_deg: within("heading", 360.0), nav_stat: p["navStat"].as_u64().unwrap_or(15) as u32 })
+        })
+        .collect()
+}
+
+/// Names, callsigns and ship types from Digitraffic's `/api/ais/v1/vessels` list.
+pub(crate) fn parse_digitraffic_vessels(json: &str) -> HashMap<u32, OnlineVessel> {
+    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| {
+            let mmsi = u32::try_from(x["mmsi"].as_u64()?).ok()?;
+            let s = |k: &str| x[k].as_str().map(cap).unwrap_or_default();
+            Some((mmsi, OnlineVessel { name: s("name"), callsign: s("callSign"), ship_type: x["shipType"].as_u64().unwrap_or(0) as u32 }))
+        })
+        .collect()
+}
+
+/// Digitraffic's positions within a circle around the view (its diagonal, at most 1000 km), from
+/// the last half hour (the API's default is a day).
+fn digitraffic_url((s, w, n, e): (f64, f64, f64, f64)) -> String {
+    let (lat, lon) = ((s + n) / 2.0, (w + e) / 2.0);
+    let km_x = (e - w) * 111.3 * lat.to_radians().cos();
+    let km = (((n - s) * 111.3).hypot(km_x) / 2.0).clamp(1.0, 1000.0);
+    let from_ms = (crate::ui::decoders::unix_now() - 1800.0).max(0.0) as u64 * 1000;
+    format!("{DIGITRAFFIC_LOCATIONS}?latitude={lat:.4}&longitude={lon:.4}&radius={km:.0}&from={from_ms}")
+}
+
 /// Zone polygons from a hamradio-zones-geojson FeatureCollection. `num_key` and `loc_key` name the
 /// zone-number and label-position properties (`cq_zone_number`/`cq_zone_name_loc`, or the ITU pair).
 /// GeoJSON coordinates are [lon, lat]; the dataset's `_loc` is [lat, lon].
@@ -370,6 +443,8 @@ enum Job {
     Aircraft,
     Metars,
     OpenSky,
+    Ships,
+    Vessels,
     CqZones,
     ItuZones,
     Coastline,
@@ -409,6 +484,10 @@ pub(crate) struct MapData {
     pub(crate) show_spots: bool,
     /// OpenSky as a second aircraft source; off until the user switches it on.
     pub(crate) opensky: bool,
+    /// Digitraffic as a second ships source; off until the user switches it on.
+    pub(crate) digitraffic: bool,
+    pub(crate) online_ships: Vec<OnlineShip>,
+    pub(crate) vessels: HashMap<u32, OnlineVessel>,
     /// The map's view as (south, west, north, east), set each frame the map draws.
     pub(crate) bounds: Option<(f64, f64, f64, f64)>,
     /// The kept databases, read and parsed off the UI thread (desktop).
@@ -420,6 +499,7 @@ pub(crate) struct MapData {
     /// App time of the last METAR and OpenSky request.
     metar_at: f64,
     opensky_at: f64,
+    ships_at: f64,
     pub(crate) status: Option<String>,
     /// The kind the Map is asked to open on (a "Show on the map"), taken on its next draw.
     pub(crate) want: Option<crate::ui::aircraft::MapKind>,
@@ -492,22 +572,35 @@ impl MapData {
     }
 
     /// Each frame the map is open: loads kept files, takes finished downloads in, and refreshes
-    /// the live layers when they are due. `now` is app time (s).
-    pub(crate) fn frame(&mut self, ctx: &egui::Context, now: f64) {
+    /// the live layers when they are due: the aircraft ones on the aircraft map, the ships one on
+    /// the ships map. `now` is app time (s).
+    pub(crate) fn frame(&mut self, ctx: &egui::Context, now: f64, ships_map: bool) {
         self.load(ctx);
         let bbox = self.bounds;
         if let Some((s, w, n, e)) = bbox {
-            if self.show_metars && now - self.metar_at > METAR_EVERY_S {
+            if self.show_metars && !ships_map && now - self.metar_at > METAR_EVERY_S {
                 self.metar_at = now;
                 self.start(ctx, Job::Metars, &format!("https://aviationweather.gov/api/data/metar?bbox={s:.2},{w:.2},{n:.2},{e:.2}&format=json"));
             }
-            if self.opensky && now - self.opensky_at > OPENSKY_EVERY_S {
+            if self.opensky && !ships_map && now - self.opensky_at > OPENSKY_EVERY_S {
                 self.opensky_at = now;
                 self.start(ctx, Job::OpenSky, &format!("https://opensky-network.org/api/states/all?lamin={s:.2}&lomin={w:.2}&lamax={n:.2}&lomax={e:.2}"));
+            }
+            if self.digitraffic && ships_map && now - self.ships_at > DIGITRAFFIC_EVERY_S {
+                self.ships_at = now;
+                if self.vessels.is_empty() {
+                    self.jobs.push((Job::Vessels, crate::platform::download_with(ctx, DIGITRAFFIC_VESSELS, &DIGITRAFFIC_HEADERS)));
+                }
+                if !self.busy(Job::Ships) {
+                    self.jobs.push((Job::Ships, crate::platform::download_with(ctx, &digitraffic_url((s, w, n, e)), &DIGITRAFFIC_HEADERS)));
+                }
             }
         }
         if !self.opensky {
             self.traffic.clear();
+        }
+        if !self.digitraffic {
+            self.online_ships.clear();
         }
         let mut i = 0;
         while i < self.jobs.len() {
@@ -567,6 +660,14 @@ impl MapData {
             Job::Metars => self.metars = parse_metars(&text),
             Job::OpenSky if self.opensky => self.traffic = parse_opensky(&text),
             Job::OpenSky => {}
+            // Kept to the view: the API is asked for a circle around it.
+            Job::Ships if self.digitraffic => {
+                let (s, w, n, e) = self.bounds.unwrap_or((-90.0, -180.0, 90.0, 180.0));
+                self.online_ships = parse_digitraffic(&text);
+                self.online_ships.retain(|x| (s..=n).contains(&x.lat) && (w..=e).contains(&x.lon));
+            }
+            Job::Ships => {}
+            Job::Vessels => self.vessels = parse_digitraffic_vessels(&text),
             Job::CqZones => {
                 self.cq_zones = parse_zones(&text, "cq_zone_number", "cq_zone_name_loc");
                 self.show_cq_zones = !self.cq_zones.is_empty();
@@ -632,6 +733,13 @@ impl MapData {
                 ui.label(RichText::new("Coastline loaded (AIS land check)").small().color(theme::TEXT_DIM));
             }
         });
+    }
+
+    /// The ships map's layer: Digitraffic as a second source.
+    pub(crate) fn ships_panel(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(&mut self.digitraffic, "Digitraffic ships (Finnish and Baltic waters)").on_hover_text(
+            "Ships in view from Fintraffic's Digitraffic AIS service, once a minute while on, drawn hollow beside the ships your own radio hears. Covers Finnish waters and much of the Baltic Sea only. Never added to your AIS log, MQTT or statistics. Data: Fintraffic / digitraffic.fi, CC BY 4.0.",
+        );
     }
 
     /// The layer switches and downloads, for the Map's side panel.
@@ -805,6 +913,26 @@ mod tests {
         assert!((t[0].altitude_ft.unwrap() - 20500.0).abs() < 1.0);
         assert!(parse_opensky(r#"{"time":1,"states":null}"#).is_empty());
         assert!(parse_opensky("").is_empty());
+    }
+
+    #[test]
+    fn digitraffic_ships_and_vessels() {
+        let json = r#"{"type":"FeatureCollection","features":[
+            {"mmsi":230994870,"type":"Feature","geometry":{"type":"Point","coordinates":[24.960213,60.169863]},
+             "properties":{"mmsi":230994870,"sog":0.0,"cog":248.0,"navStat":0,"rot":0,"posAcc":false,"raim":false,"heading":287,"timestamp":4,"timestampExternal":1798806604523}},
+            {"mmsi":230628000,"type":"Feature","geometry":{"type":"Point","coordinates":[24.91,60.14]},
+             "properties":{"mmsi":230628000,"sog":102.3,"cog":360.0,"navStat":15,"heading":511}},
+            {"mmsi":1,"type":"Feature","geometry":{"type":"Point","coordinates":[24.9]},"properties":{}}]}"#;
+        let s = parse_digitraffic(json);
+        assert_eq!(s.len(), 2, "{s:?}");
+        assert_eq!(s[0], OnlineShip { mmsi: 230994870, lat: 60.169863, lon: 24.960213, sog_kn: Some(0.0), cog_deg: Some(248.0), heading_deg: Some(287.0), nav_stat: 0 });
+        assert_eq!((s[1].sog_kn, s[1].cog_deg, s[1].heading_deg), (None, None, None));
+        assert!(parse_digitraffic("<html>busy</html>").is_empty());
+        let v = parse_digitraffic_vessels(r#"[{"callSign":"5LYR9","destination":"RU ULU","imo":9568201,"mmsi":636025693,"name":"XINGHAI","shipType":70},{"name":"no mmsi"}]"#);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[&636025693], OnlineVessel { name: "XINGHAI".into(), callsign: "5LYR9".into(), ship_type: 70 });
+        let url = digitraffic_url((59.0, 20.0, 61.0, 26.0));
+        assert!(url.starts_with("https://meri.digitraffic.fi/api/ais/v1/locations?latitude=60.0000&longitude=23.0000&radius=") && url.contains("&from="), "{url}");
     }
 
     #[test]
