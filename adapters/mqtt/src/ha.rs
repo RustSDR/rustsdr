@@ -482,6 +482,14 @@ pub fn band_open(prefix: &str, band: &str, mode: &str, stations: usize, quiet_h:
     Msg { topic: format!("{prefix}/band/open"), payload: m.to_string(), retain: false }
 }
 
+/// An attack-watch alert (Bluetooth popup spam and floods) as an event on `<prefix>/alert`
+/// (not retained): what fired (`rule`, e.g. `ble_apple_spam`), its level (info … critical) and
+/// the notice text. Devices appear only as session numbers, never by address.
+pub fn attack_alert(prefix: &str, rule: &str, level: &str, text: &str) -> Msg {
+    let m = json!({ "kind": "attack_alert", "rule": rule, "level": level, "text": text });
+    Msg { topic: format!("{prefix}/alert"), payload: m.to_string(), retain: false }
+}
+
 /// The bridge: what is kept between runs (prefix, station, sent, denied, re-linked devices) and,
 /// skipped when saving, what this session has seen.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -751,6 +759,14 @@ mod tests {
 
     fn bridge() -> Bridge {
         Bridge { station: "rustsdr_ab12".into(), ..Bridge::default() }
+    }
+
+    #[test]
+    fn attack_alert_message() {
+        let m = attack_alert("rustsdr", "ble_apple_spam", "high", "Apple AirDrop popups from 9 devices");
+        assert_eq!((m.topic.as_str(), m.retain), ("rustsdr/alert", false));
+        let v: Value = serde_json::from_str(&m.payload).unwrap();
+        assert_eq!(v, json!({ "kind": "attack_alert", "rule": "ble_apple_spam", "level": "high", "text": "Apple AirDrop popups from 9 devices" }));
     }
 
     fn weather() -> Value {

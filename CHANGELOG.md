@@ -441,6 +441,9 @@ What changed for users, newest first. The git history has the detail.
   WAV's auxi chunk or from kHz or MHz in an HDSDR file name.
 
 ### App
+- Attack-watch alerts: five levels from info to critical, each alert held back for a cooldown per
+  alert and level (info 300 s down to critical 15 s) unless it rises to a higher level, and
+  acknowledged without being deleted; sent as a notice and on MQTT (`<prefix>/alert`).
 - *Fit all receivers*: with several receivers on one radio, a centre at least 20 kHz from the DC
   spike with no receiver's mirror image within 25 kHz of another receiver; marked ⚠ when the
   current centre is bad for them.

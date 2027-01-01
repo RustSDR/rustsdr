@@ -2,6 +2,7 @@
 //! The session is synchronous; the frontend decides which thread (or web worker) drives `pump`.
 
 pub mod activity;
+pub mod alerts;
 pub mod classify;
 pub mod converter;
 mod engine;
