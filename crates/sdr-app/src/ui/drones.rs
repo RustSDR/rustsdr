@@ -91,6 +91,10 @@ pub(crate) struct Drones {
     salt: RandomState,
     /// Bluetooth LE devices this computer hears: id → (last `ble_device`, app time).
     pub(crate) ble: BTreeMap<String, (Value, f64)>,
+    /// Bluetooth popup spam and floods: the rolling windows, and the alerts raised.
+    #[cfg(not(target_arch = "wasm32"))]
+    spam: sdr_session::blespam::Watch,
+    pub(crate) alerts: sdr_session::alerts::Alerts,
     bt_status: String,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) bt: Option<sdr_bluetooth::Scanner>,
@@ -269,6 +273,7 @@ impl App {
             self.drones_event(&p);
         }
         let now = self.now;
+        let mut hits = Vec::new();
         for ev in events {
             let d = &mut self.drones;
             let id = || {
@@ -290,6 +295,7 @@ impl App {
                     let _stable = ev.payload.as_object_mut().and_then(|o| o.remove("stable_id"));
                     #[cfg(not(target_arch = "wasm32"))]
                     let sdr_core::Event::Plugin(ev) = self.mqtt_event(sdr_core::Event::Plugin(ev), _stable.as_ref().and_then(|s| s.as_str())) else { continue };
+                    hits.extend(self.drones.spam.add(&ev.payload, now));
                     self.drones.ble.insert(id, (ev.payload, now));
                 }
                 "wifi_hint" => _ = d.hints.insert(id(), (ev.payload, now)),
@@ -306,6 +312,20 @@ impl App {
         }
         // Devices gone for 10 minutes are forgotten (overnight the list would only grow).
         self.drones.ble.retain(|_, (_, t)| now - *t < 600.0);
+        for h in hits {
+            self.attack_alert(h.rule, &h.key, h.level, h.text);
+        }
+    }
+
+    /// An attack-watch alert: kept in the list and, unless its cooldown holds it back, a notice
+    /// (with the alert sound) and an MQTT message.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn attack_alert(&mut self, rule: &str, key: &str, level: sdr_session::alerts::Level, text: String) {
+        if !self.drones.alerts.raise(key, level, text.clone(), self.now) {
+            return;
+        }
+        self.toast(format!("\u{1F6A8}  Bluetooth ({}): {text}", level.name()), false);
+        self.mqtt_send(vec![sdr_mqtt::ha::attack_alert(&self.prefs.mqtt.ha.prefix, rule, level.name(), &text)]);
     }
 
     pub(crate) fn drones_map(&self) -> MapDrones {
@@ -468,6 +488,7 @@ impl App {
 
     fn drones_rows(&mut self, ui: &mut egui::Ui, goto: &mut Option<(f64, f64)>) {
         let (now, home) = (self.now, self.prefs.location);
+        let mut ack = false;
         ui.horizontal(|ui| {
             ui.label(RichText::new(RECEIVE_ONLY).small().color(theme::TEXT_DIM));
             if ui
@@ -531,6 +552,24 @@ impl App {
                     }
                 });
             }
+            if !d.alerts.list.is_empty() {
+                let unread = d.alerts.unacked();
+                egui::CollapsingHeader::new(format!("Bluetooth attack watch ({} alerts, {unread} unread)", d.alerts.list.len())).id_salt("ble_alerts").default_open(unread > 0).show(ui, |ui| {
+                    ui.label(RichText::new("Popup spam and floods seen in this computer's Bluetooth adverts. Devices are counted by hashed keys; no address is shown or kept.").small().color(theme::TEXT_DIM));
+                    if ui.small_button("Acknowledge all").on_hover_text("Mark them read; they stay listed").clicked() {
+                        ack = true;
+                    }
+                    for a in d.alerts.list.iter().rev().take(200) {
+                        let text = RichText::new(format!("{}  {:<8}  {}", crate::ui::decoders::clock(now, a.at), a.level.name(), a.text));
+                        let bad = a.level >= sdr_session::alerts::Level::High;
+                        ui.label(match (a.acked, bad) {
+                            (true, _) => text.color(theme::TEXT_DIM),
+                            (false, true) => text.strong().color(theme::BAD),
+                            (false, false) => text.strong(),
+                        });
+                    }
+                });
+            }
             for (title, map, what) in [
                 ("Wi-Fi FPV links", &d.fpv, "Injected broadcast video links (wfb-ng/OpenIPC-like): presence, channel, signal and packet rate only; the video is encrypted and not read."),
                 ("Wi-Fi drone and controller hints", &d.hints, "From maker prefixes and network names, which can be spoofed: hints, not proof."),
@@ -559,6 +598,9 @@ impl App {
                 });
             }
         });
+        if ack {
+            self.drones.alerts.ack_all();
+        }
     }
 }
 

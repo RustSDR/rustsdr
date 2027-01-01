@@ -8,6 +8,8 @@
 //!   without its address being kept; sensor readings (`model`, `values`) when the advert carries a
 //!   known format (the SDR decoder's `ble_sensors`); and, only when the app sends devices to Home
 //!   Assistant, `stable_id`: the same AES keyed hash under the install's salt as the SDR decoder's;
+//!   and for the popup-spam watch its families, a payload hash without the address, an iBeacon
+//!   identity and the Eddystone flag ([`spam`]);
 //! - `bluetooth_status`: `{state: "scanning" | "error", message}`.
 //!
 //! Device addresses are never sent: each becomes "BT #N", numbered per session (see
@@ -16,6 +18,7 @@
 //! `NSBluetoothAlwaysUsageDescription` in its Info.plist; see README).
 
 pub mod classify;
+pub mod spam;
 
 use sdr_core::PluginEvent;
 use serde_json::{Value, json};
@@ -260,6 +263,7 @@ mod native {
                 let sd: Vec<(u16, &[u8])> = advert.service_data.iter().map(|(u, d)| (*u, d.as_slice())).collect();
                 let mfg: Vec<(u16, &[u8])> = advert.manufacturer.iter().map(|(c, d)| (*c, d.as_slice())).collect();
                 sensor(&mut payload, &sd, &mfg, stable.map(|k| (k, platform_id.as_str())));
+                spam::annotate(&mut payload, &advert);
                 let _ = tx.try_send(event("ble_device", payload));
             }
         }

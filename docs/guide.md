@@ -1225,6 +1225,20 @@ circle over Copenhagen. Build notes: Linux needs `libdbus-1-dev` (Bluetooth) and
 (Wi-Fi); a macOS app bundle needs `NSBluetoothAlwaysUsageDescription` in its `Info.plist` (there
 is no bundle yet: `cargo run` from a terminal uses the terminal's Bluetooth permission).
 
+**Bluetooth attack watch** (desktop, whenever this computer's Bluetooth is listening): the adverts
+are watched for popup spam and floods, grouped by family (Apple proximity pairing, AirDrop, AirPlay,
+Handoff, Nearby Action and the other Apple types; Samsung; Microsoft Swift Pair; Google Fast Pair):
+a family burst from 3 or more devices (Swift Pair 6 or more, as Windows PCs send it often), one
+device sending popup adverts fast (medium at most: opening an earbuds case does it), the same
+payload from 3 or more devices (a hash of maker data, service data, services and name, never the
+address), addresses changing fast, one name from many devices, a cloned iBeacon, and iBeacon or
+Eddystone floods. Each alert goes to a notice with the alert sound and to MQTT
+(`<prefix>/alert`: `rule`, `level`, `text`), held back by a cooldown per alert and level (info
+300 s, low 120 s, medium 60 s, high 30 s, critical 15 s) unless it rises to a higher level. The
+alerts are listed under *Bluetooth attack watch* in the drone list; *Acknowledge all* marks them
+read without deleting them. Devices are counted by their hashed keys; no address is shown. The
+operating system may merge repeated adverts, so advert counts can be lower than what was sent.
+
 **Digital FPV from a ground station** (desktop): digital FPV links cannot be decoded off the air,
 but a ground station (wfb-ng, OpenIPC, a telemetry router) can forward what it receives. In the
 drone controls, *MAVLink telemetry from a ground station on UDP port* (default 14550) listens for

@@ -441,6 +441,10 @@ What changed for users, newest first. The git history has the detail.
   WAV's auxi chunk or from kHz or MHz in an HDSDR file name.
 
 ### App
+- Bluetooth attack watch: popup spam and floods in this computer's Bluetooth adverts (Apple,
+  Samsung, Swift Pair and Fast Pair families from many devices, one payload replayed from several,
+  address churn, one name from many devices, a cloned iBeacon, beacon floods), with Air Watch's
+  tuned thresholds, as notices and MQTT alerts; devices counted by hashed keys, never addresses.
 - Attack-watch alerts: five levels from info to critical, each alert held back for a cooldown per
   alert and level (info 300 s down to critical 15 s) unless it rises to a higher level, and
   acknowledged without being deleted; sent as a notice and on MQTT (`<prefix>/alert`).
