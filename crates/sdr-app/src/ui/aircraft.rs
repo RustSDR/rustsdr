@@ -190,8 +190,35 @@ fn paint_layers(painter: &egui::Painter, pt: &dyn Fn(f64, f64) -> egui::Pos2, md
         let (sn, cs) = (t.track_deg.to_radians() as f32).sin_cos();
         let shape = [Vec2::new(0.0, -8.0), Vec2::new(5.0, 6.0), Vec2::new(-5.0, 6.0)].map(|v| egui::pos2(p.x + v.x * cs - v.y * sn, p.y + v.x * sn + v.y * cs)).to_vec();
         painter.add(egui::Shape::convex_polygon(shape, Color32::from_rgb(70, 140, 255), Stroke::new(1.0, Color32::BLACK)));
+    }
+}
+
+/// OpenSky traffic labels, after your own aircraft's: each only where it overlaps no label drawn
+/// before (`taken`), so a busy sky stays readable; the one under the pointer always shows.
+fn paint_traffic_labels(painter: &egui::Painter, pt: &dyn Fn(f64, f64) -> egui::Pos2, md: &crate::ui::mapdata::MapData, hover: Option<egui::Pos2>, local: &[String], taken: &mut Vec<egui::Rect>) {
+    let Some((s, w, n, e)) = md.bounds else { return };
+    let font = egui::FontId::proportional(10.5);
+    let colour = Color32::from_rgb(20, 50, 120);
+    let mut near: Option<(egui::Pos2, String, f32)> = None;
+    for t in md.traffic.iter().filter(|t| (s..=n).contains(&t.lat) && (w..=e).contains(&t.lon) && !local.contains(&t.icao)) {
+        let p = pt(t.lat, t.lon);
         let label = format!("{}{}", t.callsign, t.altitude_ft.map(|a| format!(" {a:.0} ft")).unwrap_or_default());
-        painter.text(p + Vec2::new(8.0, 0.0), egui::Align2::LEFT_CENTER, label, font.clone(), Color32::from_rgb(20, 50, 120));
+        let d = hover.map_or(f32::MAX, |h| h.distance(p));
+        let galley = painter.layout_no_wrap(label.clone(), font.clone(), colour);
+        let at = egui::Rect::from_min_size(p + Vec2::new(8.0, -galley.size().y / 2.0), galley.size());
+        if !taken.iter().any(|r| r.intersects(at)) {
+            painter.galley(at.min, galley, colour);
+            taken.push(at);
+        }
+        if d < 10.0 && near.as_ref().is_none_or(|n| d < n.2) {
+            near = Some((p, label, d));
+        }
+    }
+    if let Some((p, label, _)) = near {
+        let galley = painter.layout_no_wrap(label, font, colour);
+        let at = p + Vec2::new(8.0, -galley.size().y / 2.0);
+        painter.rect_filled(egui::Rect::from_min_size(at, galley.size()).expand(2.0), 0.0, Color32::from_white_alpha(230));
+        painter.galley(at, galley, colour);
     }
 }
 
@@ -1541,7 +1568,13 @@ impl App {
                             crate::ui::sonde::paint_predictions(painter, &pt, &predictions);
                         }
                         crate::ui::position::paint(painter, &pt, &fixes);
-                        for p in &located {
+                        // Labels never overlap: the selected aircraft's is drawn first, so it always
+                        // shows; any other that would cover one already drawn is left out (click the
+                        // aircraft to see it).
+                        let mut taken: Vec<egui::Rect> = Vec::new();
+                        let mut order: Vec<_> = located.iter().collect();
+                        order.sort_by_key(|p| map.selected.as_deref() != Some(p.a.icao.as_str()));
+                        for p in order {
                             if map.selected.as_deref() == Some(p.a.icao.as_str()) {
                                 let c = projector.project(lat_lon(p.a.lat.unwrap(), p.a.lon.unwrap())).to_pos2();
                                 painter.circle_stroke(c, 16.0, Stroke::new(2.0, theme::ACCENT));
@@ -1602,12 +1635,16 @@ impl App {
                                 Color32::BLACK,
                             );
                             let at = pos + Vec2::new(10.0, -6.0);
-                            painter.rect_filled(
-                                egui::Rect::from_min_size(at, galley.size()).expand(3.0),
-                                0.0,
-                                Color32::from_white_alpha(215),
-                            );
-                            painter.galley(at, galley, Color32::BLACK);
+                            let rect = egui::Rect::from_min_size(at, galley.size()).expand(3.0);
+                            if !taken.iter().any(|r| r.intersects(rect)) {
+                                painter.rect_filled(rect, 0.0, Color32::from_white_alpha(215));
+                                painter.galley(at, galley, Color32::BLACK);
+                                taken.push(rect);
+                            }
+                        }
+                        if kind == MapKind::Aircraft {
+                            let local: Vec<String> = located.iter().map(|p| p.a.icao.to_ascii_lowercase()).collect();
+                            paint_traffic_labels(painter, &pt, md, resp.hover_pos(), &local, &mut taken);
                         }
                         if let Some((la, lo)) = new_loc.or(my_loc) {
                             crate::ui::location::paint_pin(painter, pt(la, lo));
