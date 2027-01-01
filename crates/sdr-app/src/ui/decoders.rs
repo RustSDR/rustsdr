@@ -925,8 +925,8 @@ pub(crate) struct DecoderState {
     pub video_fps: (f64, f64),
     /// DAB: last `ensemble`, `dls` and `status` events.
     pub dab: Value,
-    /// DAB slideshow: the playing station's last picture (station id, name, picture).
-    pub dab_slide: Option<(u64, String, egui::TextureHandle)>,
+    /// DAB slideshow: the playing station's last picture (station id, name, picture, content hash).
+    pub dab_slide: Option<(u64, String, egui::TextureHandle, String)>,
     /// DRM: last `station` and `status` events.
     pub drm: Value,
     /// FreeDV: the last `freedv` status, and Mondrian's displays (`mondrian_status`).
@@ -2054,18 +2054,19 @@ impl App {
                 return;
             }
             "dab_slide" => {
-                // A picture that does not decode is dropped (TS 101 499).
-                if let Some(img) = p["data_b64"]
-                    .as_str()
-                    .and_then(base64)
-                    .and_then(|b| image::load_from_memory(&b).ok())
-                {
+                // A picture that does not decode is dropped (TS 101 499), and so is a blocked one.
+                let bytes = p["data_b64"].as_str().and_then(base64);
+                let hash = bytes.as_deref().map(art_hash).unwrap_or_default();
+                if self.prefs.blocked_art.contains(&hash) {
+                    return;
+                }
+                if let Some(img) = bytes.and_then(|b| image::load_from_memory(&b).ok()) {
                     let rgba = img.to_rgba8();
                     let size = [rgba.width() as usize, rgba.height() as usize];
                     let img = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
                     let tex = self.ctx.load_texture("dab-slide", img, egui::TextureOptions::LINEAR);
                     let name = p["name"].as_str().unwrap_or("").to_string();
-                    st.dab_slide = Some((p["sid"].as_u64().unwrap_or(0), name, tex));
+                    st.dab_slide = Some((p["sid"].as_u64().unwrap_or(0), name, tex, hash));
                 }
                 return;
             }
@@ -3299,16 +3300,27 @@ impl App {
                     .on_hover_text(p["description"].as_str().filter(|s| !s.is_empty()).unwrap_or("From the station's programme guide (SPI)."));
             }
         }
-        if let Some((sid, name, tex)) = &self.rig.dec.dab_slide
+        let mut block = false;
+        if let Some((sid, name, tex, _)) = &self.rig.dec.dab_slide
             && Some(*sid) == playing
         {
             // Slides are 320 × 240; scale to the panel, never above twice their size.
             let s = tex.resolution_vec2();
             let k = (ui.available_width() / s.x).min(2.0);
-            ui.add(egui::Image::new(tex).fit_to_exact_size(s * k));
+            ui.add(egui::Image::new(tex).fit_to_exact_size(s * k).sense(egui::Sense::click()))
+                .on_hover_text("Right-click to block this picture (stations send adverts as art)")
+                .context_menu(|ui| {
+                    if ui.button("🚫  Block this picture").on_hover_text("Never show it again; Settings → Sound lists blocked pictures").clicked() {
+                        block = true;
+                        ui.close();
+                    }
+                });
             let caption = if name.is_empty() { "Slideshow".to_string() } else { format!("Slideshow: {name}") };
             ui.label(RichText::new(caption).small().color(theme::TEXT_DIM))
                 .on_hover_text("Pictures the station sends with the sound: album art, logos, news (MOT slideshow).");
+        }
+        if block && let Some((.., hash)) = self.rig.dec.dab_slide.take() {
+            self.prefs.blocked_art.push(hash);
         }
         if let (Some(sid), Some(id)) = (pick, self.rig.dec.channel) {
             self.rig.engine.send(Command::SetChannelSettings {
@@ -4589,6 +4601,12 @@ fn video_image(p: &Value) -> Option<egui::ColorImage> {
     }
 }
 
+/// A station picture's content hash, as kept in the blocked list: the first 16 bytes of its SHA-256.
+pub(crate) fn art_hash(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)[..16].iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Standard base64 (with or without padding); `None` on any invalid character.
 fn base64(s: &str) -> Option<Vec<u8>> {
     let val = |c: u8| match c {
@@ -5019,6 +5037,14 @@ mod tests {
             ["a", "b", "c"]
         );
         assert!(super::acars_for(log.iter(), "4CA7B5", Some("RYR42KD")).is_empty());
+    }
+
+    #[test]
+    fn blocked_art_matches_only_the_same_picture() {
+        let blocked = [super::art_hash(b"an advert")];
+        assert_eq!(blocked[0].len(), 32);
+        assert!(blocked.contains(&super::art_hash(b"an advert")));
+        assert!(!blocked.contains(&super::art_hash(b"an album cover")));
     }
 
     #[test]

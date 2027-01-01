@@ -4639,6 +4639,8 @@ pub(crate) struct Prefs {
     pub(crate) jog: crate::ui::jog::JogPrefs,
     /// The Monitor's band, range and signals that count, as last used.
     pub(crate) monitor: Option<crate::ui::sweep::Monitor>,
+    /// Station pictures (DAB slideshow) the user blocked, by content hash (`ui::decoders::art_hash`).
+    pub(crate) blocked_art: Vec<String>,
     /// ISM protocols switched off (names from `sdr_ch_ism::decoders::names`).
     pub(crate) ism_off: Vec<String>,
     /// The 433/868 MHz decoder leaves out the bursts that look like Z-Wave (its own decoder reads them).

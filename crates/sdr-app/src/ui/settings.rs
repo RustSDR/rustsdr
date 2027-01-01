@@ -646,6 +646,26 @@ impl App {
         );
         }
         self.recording_settings(ui);
+        if theme::fold(ui, "Blocked station pictures", "Pictures you blocked with a right-click on the DAB slideshow (stations send adverts as art). They stay hidden until unblocked here.") {
+            if self.prefs.blocked_art.is_empty() {
+                ui.label(RichText::new("None. Right-click a slideshow picture to block it.").small().color(theme::TEXT_DIM));
+            }
+            let mut unblock = None;
+            for (i, hash) in self.prefs.blocked_art.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.monospace(&hash[..hash.len().min(12)]).on_hover_text(hash.as_str());
+                    if ui.small_button("Unblock").clicked() {
+                        unblock = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = unblock {
+                self.prefs.blocked_art.remove(i);
+            }
+            if self.prefs.blocked_art.len() > 1 && ui.button("Clear the list").on_hover_text("Show every blocked picture again").clicked() {
+                self.prefs.blocked_art.clear();
+            }
+        }
         theme::more(ui, "sound settings", |ui| {
             if theme::fold(ui, "Notification sounds", "A short tone with the notice, through the sound output above or one of their own. All off by default.") {
             ui.horizontal_wrapped(|ui| {
