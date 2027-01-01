@@ -36,7 +36,7 @@ The bulk of the open work:
 - [§ 8 Quality](todo/08-quality.md), [§ 9 Open questions](todo/09-open-questions.md) — software; the only hardware part is the on-air or recording check at the end.
 - [§ 2 Decoders](todo/02-decoders.md), [§ 3 App](todo/03-app.md) and [§ 5 JS8Call](todo/05-js8call.md) hold only blocked items: each is a table of what blocks an item and when it was last tried.
 - Driver and network-source code in [§ 4](todo/04-devices-and-remote.md) — the device itself is only needed to verify.
-- In [§ 10](todo/10-knowledge-sources.md), the ports that run on generated signals, recordings or RustSDR's own decodes: qFT8 keyboard modes and the MUF/foF2 map, the two-papers presence/privacy work, airframes-mcp (ACARS positions, the MCP tools), Wavescribe transcription, BlueWatch triage and rollups, the Inmarsat-C pointing-aid maths, GNSS signal simulation (offline IQ), the OFDM-radar and passive-radar DSP, and the software TEMPEST items (FFT autocorrelation, auto resolution/refresh search, re-sync).
+- In [§ 10](todo/10-knowledge-sources.md) (tables per source; the "Not started: software" rows), the ports that run on generated signals, recordings or RustSDR's own decodes: qFT8 keyboard modes and the MUF/foF2 map, the two-papers presence/privacy work, airframes-mcp (ACARS positions, the MCP tools), Wavescribe transcription, BlueWatch triage and rollups, the Inmarsat-C pointing-aid maths, GNSS signal simulation (offline IQ), the OFDM-radar and passive-radar DSP, and the software TEMPEST items (FFT autocorrelation, auto resolution/refresh search, re-sync).
 
 ### RTL-SDR (you have one connected)
 Receive-side checks and features within the dongle's ~24–1766 MHz:
