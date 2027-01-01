@@ -4864,10 +4864,11 @@ impl App {
         }
         let json = serde_json::to_string_pretty(&self.prefs).unwrap_or_default();
         if json != self.saved_prefs {
-            if let Err(e) = Prefs::write(&json) {
-                self.error(e);
+            // Remembered only once written, so a failed save is tried again (and on exit).
+            match Prefs::write(&json) {
+                Ok(()) => self.saved_prefs = json,
+                Err(e) => self.error(e),
             }
-            self.saved_prefs = json;
         }
     }
 }
