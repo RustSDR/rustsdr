@@ -56,7 +56,7 @@ impl Default for WatchPrefs {
 
 /// A webhook URL worth posting to: http(s), with a host, no spaces.
 #[cfg(not(target_arch = "wasm32"))]
-fn webhook_ok(url: &str) -> bool {
+pub(crate) fn webhook_ok(url: &str) -> bool {
     let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
     rest.is_some_and(|r| !r.is_empty() && !r.starts_with('/') && !url.contains(char::is_whitespace))
 }

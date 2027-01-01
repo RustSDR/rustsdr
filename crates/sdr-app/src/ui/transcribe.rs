@@ -209,9 +209,16 @@ impl App {
         let mut errors = Vec::new();
         let prefs = &self.prefs.stt;
         let lines = &mut self.transcripts.lines;
+        let before = lines.len();
         for rig in std::iter::once(&mut self.rig).chain(self.rigs.iter_mut().flatten()) {
             poll_rig(rig, prefs, lines, &mut errors);
         }
+        // New lines go past the watch list's "words said" rules.
+        let said: Vec<serde_json::Value> = lines[before..].iter().map(|l| serde_json::json!({ "text": l.text, "khz": l.freq_hz / 1e3 })).collect();
+        for p in said {
+            self.decodewatch_check("transcript", &p);
+        }
+        let lines = &mut self.transcripts.lines;
         if lines.len() > MAX_LINES {
             lines.drain(..lines.len() - MAX_LINES);
         }

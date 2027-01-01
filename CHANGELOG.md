@@ -189,6 +189,9 @@ What changed for users, newest first. The git history has the detail.
 - Digital voice: talkgroup and radio names imported from CSV (dsd-fme's `group.csv`, trunk-recorder's
   talkgroup and unit tags files, RadioReference downloads) with their tag and category, and the
   directory exported as CSV.
+- Digital voice: alert rules on calls in the watch list on decodes: a talkgroup, a radio ID, a
+  talkgroup's tag or category, the emergency flag, or words in a transcribed receiver's speech, each
+  with its own sound, to a notice, MQTT, the phone push and a webhook.
 - Digital voice: with a squelch on its receiver, the decoder searches for frames only while the
   squelch is open, with 0.5 s before it opened searched first and 1.5 s after it closes, so quiet
   channels cost less CPU.

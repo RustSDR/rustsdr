@@ -60,6 +60,11 @@ impl App {
     /// The sound for `e`, when chosen in Settings › Sound.
     pub(crate) fn notify_sound(&mut self, e: Event) {
         let tones = e.tones(&self.prefs.sounds);
+        self.play_tones(tones);
+    }
+
+    /// Plays tones (Hz, s; 0 Hz is a pause) on the notification output, or the default one.
+    pub(crate) fn play_tones(&mut self, tones: &[(f32, f32)]) {
         let Some(name) = self.prefs.notify_output.clone().filter(|_| self.audio_enabled && !tones.is_empty()) else {
             for &(hz, secs) in tones {
                 self.sweep_beep(hz, secs);

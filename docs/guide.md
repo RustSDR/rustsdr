@@ -525,6 +525,14 @@ drag stops the scan on every channel and stays there. *Export heard list CSV…*
   a notice, the computer's speech reading the capcode and message, a JSON message (`capcode`,
   `protocol`, `function`, `text`, `freq_hz`, the rule) on an MQTT topic of its own, and the phone
   push set up below the rules. Like every watch rule it reports at most once per quiet time.
+- **Digital-voice rules** (same list, rule types *Talkgroup*, *Radio ID*, *Talkgroup tag*,
+  *Emergency call*, *Words said*): a DMR, P25, NXDN or dPMR talkgroup or radio (IDs and ranges,
+  `238, 9000-9099`), a talkgroup whose Directory tag or category matches (case ignored), any call or
+  control message with the emergency flag, or words and phrases (comma-separated) in a transcribed
+  receiver's speech (💬 on the receiver). Each rule plays its own sound (beep, double beep, rising,
+  siren or none) and reports like the others: a notice with the protocol, talkgroup and caller and
+  their names, an MQTT `watch_hit`, the phone push, and the *Webhook* below the rules if you typed
+  one (JSON `text`, `rule`, `line`, `freq_hz`, posted for every rule's report).
 - **🔌 Bench instruments (SCPI)** (☰ menu, desktop): talks to a signal generator, spectrum
   analyser or power meter on the network over SCPI (LXI raw socket, TCP port 5025; type `host` or
   `host:port`). Type a command and press Enter or *Send*: a command with `?` waits up to 3 s for its
