@@ -11,6 +11,7 @@ pub mod bandopen;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod decodewatch;
 pub mod antenna;
+pub mod areas;
 pub mod antenna_calc;
 pub mod bigfreq;
 pub mod location;

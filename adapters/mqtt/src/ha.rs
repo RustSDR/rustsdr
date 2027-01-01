@@ -490,6 +490,14 @@ pub fn attack_alert(prefix: &str, rule: &str, level: &str, text: &str) -> Msg {
     Msg { topic: format!("{prefix}/alert"), payload: m.to_string(), retain: false }
 }
 
+/// A drone or low aircraft entering a watch area drawn on the Map, as an event on
+/// `<prefix>/area/enter` (not retained): the area, `what` (drone or aircraft), its name, position
+/// and, for an aircraft, its altitude in feet.
+pub fn area_enter(prefix: &str, area: &str, what: &str, name: &str, pos: (f64, f64), alt_ft: Option<f64>) -> Msg {
+    let m = json!({ "kind": "area_enter", "area": area, "what": what, "name": name, "lat": pos.0, "lon": pos.1, "alt_ft": alt_ft });
+    Msg { topic: format!("{prefix}/area/enter"), payload: m.to_string(), retain: false }
+}
+
 /// The bridge: what is kept between runs (prefix, station, sent, denied, re-linked devices) and,
 /// skipped when saving, what this session has seen.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -767,6 +775,14 @@ mod tests {
         assert_eq!((m.topic.as_str(), m.retain), ("rustsdr/alert", false));
         let v: Value = serde_json::from_str(&m.payload).unwrap();
         assert_eq!(v, json!({ "kind": "attack_alert", "rule": "ble_apple_spam", "level": "high", "text": "Apple AirDrop popups from 9 devices" }));
+    }
+
+    #[test]
+    fn area_enter_message() {
+        let m = area_enter("rustsdr", "Field", "aircraft", "SAS123", (55.6, 12.6), Some(1500.0));
+        assert_eq!((m.topic.as_str(), m.retain), ("rustsdr/area/enter", false));
+        let v: Value = serde_json::from_str(&m.payload).unwrap();
+        assert_eq!(v, json!({ "kind": "area_enter", "area": "Field", "what": "aircraft", "name": "SAS123", "lat": 55.6, "lon": 12.6, "alt_ft": 1500.0 }));
     }
 
     fn weather() -> Value {

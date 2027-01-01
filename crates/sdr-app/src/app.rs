@@ -351,6 +351,8 @@ pub struct App {
     /// ICAO of the aircraft whose cockpit instrument view is open, if any.
     pub(crate) show_instruments: Option<String>,
     pub(crate) drones: crate::ui::drones::Drones,
+    /// Watch areas on the Map: who is inside, the cooldowns.
+    pub(crate) areas: crate::ui::areas::AreaWatch,
     /// Digital voice directory editing, and the RadioID.net lists.
     pub(crate) talk: crate::ui::talkgroups::Talk,
     pub(crate) radioid: crate::ui::talkgroups::Names,
@@ -668,6 +670,7 @@ impl App {
             galileo: Default::default(),
             show_instruments: None,
             drones: Default::default(),
+            areas: Default::default(),
             talk: Default::default(),
             radioid: crate::ui::talkgroups::Names::new(opts.audio, &cc.egui_ctx),
             watch: Default::default(),
@@ -4664,6 +4667,8 @@ pub(crate) struct Prefs {
     /// integrity category is at or below this; None means the default (4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) gnss_bad_nic: Option<u8>,
+    /// Watch areas drawn on the Map (circles, polygons, corridors).
+    pub(crate) watch_areas: Vec<sdr_session::areas::Area>,
     /// Mobile cells heard at your places over your own scans, with their estimated tower positions
     /// (`sdr_session::cell_towers`); kept on this computer, exported only when you ask.
     #[serde(default, skip_serializing_if = "sdr_session::cell_towers::Towers::is_empty")]
@@ -4914,6 +4919,7 @@ impl eframe::App for App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.drones_poll();
+        self.areas_check();
         #[cfg(not(target_arch = "wasm32"))]
         self.jog_poll(dt);
         #[cfg(not(target_arch = "wasm32"))]

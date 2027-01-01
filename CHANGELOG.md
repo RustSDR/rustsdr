@@ -444,6 +444,9 @@ What changed for users, newest first. The git history has the detail.
   WAV's auxi chunk or from kHz or MHz in an HDSDR file name.
 
 ### App
+- Map: watch areas (circle, polygon or corridor with a width) drawn on the Aircraft and Drones
+  maps and saved; a notice, an MQTT message and the watch list's webhook when a drone or an aircraft
+  below the area's altitude enters, once per entry.
 - Bluetooth attack watch: popup spam and floods in this computer's Bluetooth adverts (Apple,
   Samsung, Swift Pair and Fast Pair families from many devices, one payload replayed from several,
   address churn, one name from many devices, a cloned iBeacon, beacon floods), with Air Watch's

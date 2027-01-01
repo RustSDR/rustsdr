@@ -3,6 +3,7 @@
 
 pub mod activity;
 pub mod alerts;
+pub mod areas;
 pub mod blespam;
 pub mod classify;
 pub mod converter;

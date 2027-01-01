@@ -368,6 +368,8 @@ pub(crate) struct MapView {
     cluster: Option<Cluster>,
     /// A clicked airport: where its frequency list opens, its name, and the (label, MHz) to tune.
     airport: Option<AirportTune>,
+    /// A watch area being drawn: clicks on the map add its points.
+    draft: Option<crate::ui::areas::Draft>,
 }
 
 /// A clicked group's list: where it opens, its names, and where to zoom when they are spread out.
@@ -402,6 +404,7 @@ impl MapView {
             fisb: true,
             cluster: None,
             airport: None,
+            draft: None,
         }
     }
 }
@@ -834,6 +837,7 @@ impl App {
         }
         // What is on this map, then on the right your location and the layers that fit it.
         let has_layers = kind == MapKind::Aircraft || kind == MapKind::Stations;
+        let areas_kind = kind == MapKind::Aircraft || kind == MapKind::Drones;
         let what = match kind {
             MapKind::Aircraft if !planes.is_empty() => {
                 let gi = gnss.active().len();
@@ -851,7 +855,7 @@ impl App {
         };
         // Nothing to say and nothing to set: no row.
         let clearable = if kind == MapKind::Aircraft { !planes.is_empty() } else { !listed.is_empty() };
-        if !what.is_empty() || has_layers || clearable || (my_loc.is_some() && !map.placing) {
+        if !what.is_empty() || has_layers || areas_kind || clearable || (my_loc.is_some() && !map.placing) {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(what).small().color(theme::TEXT_DIM));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -897,6 +901,14 @@ impl App {
                             .0
                             .on_hover_text(if kind == MapKind::Aircraft { "Airports, aircraft types, airport weather, OpenSky and coverage on the map" } else { "Where fixed stations were heard strongest" });
                     }
+                    if areas_kind {
+                        let n = self.prefs.watch_areas.len();
+                        egui::containers::menu::MenuButton::new(if n > 0 { format!("Watch areas ({n})  ⏷") } else { "Watch areas  ⏷".into() })
+                            .config(egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
+                            .ui(ui, |ui| crate::ui::areas::menu(ui, &mut self.prefs.watch_areas, &mut map.draft))
+                            .0
+                            .on_hover_text("Circles, polygons and corridors you draw: a notice, MQTT and the webhook when a drone or a low aircraft enters");
+                    }
                     if clearable && ui.small_button("Clear").on_hover_text("Forget the detected markers on this map (they come back as they are heard again)").clicked() {
                         clear_now = true;
                     }
@@ -914,6 +926,11 @@ impl App {
             });
         }
         new_loc = new_loc.or(Self::location_bar(ui, map, my_loc));
+        if areas_kind {
+            crate::ui::areas::bar(ui, &mut self.prefs.watch_areas, &mut map.draft);
+        }
+        let watch_areas = &self.prefs.watch_areas;
+        let mut new_area = None;
         ui.add_space(4.0);
         // An empty kind: why, and the button that fills it (or what it is listening for).
         let mut empty = |ui: &mut egui::Ui| {
@@ -1167,9 +1184,23 @@ impl App {
                                 map.placing = false;
                             }
                         }
+                        let drawing = areas_kind && map.draft.is_some();
+                        if drawing {
+                            if resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                            }
+                            if resp.clicked()
+                                && let (Some(p), Some(d)) = (resp.interact_pointer_pos(), map.draft.as_mut())
+                                && let Some(s) = d.click(at(p))
+                            {
+                                new_area = Some(s);
+                                map.draft = None;
+                            }
+                        }
                         // A click on a plane picks it (its details show in the list), or on another
                         // kind's marker (ringed, and lit in the list).
                         if !map.placing
+                            && !drawing
                             && resp.clicked()
                             && let Some(at) = resp.interact_pointer_pos()
                         {
@@ -1445,6 +1476,9 @@ impl App {
                             }
                             crate::ui::drones::paint(painter, &pt, &drones);
                         }
+                        if areas_kind {
+                            crate::ui::areas::paint(painter, &pt, watch_areas, map.draft.as_ref());
+                        }
                         if kind == MapKind::Balloons {
                             crate::ui::sonde::paint_predictions(painter, &pt, &predictions);
                         }
@@ -1608,6 +1642,9 @@ impl App {
         }
         if let Some(j) = journey {
             self.map_journey(j);
+        }
+        if let Some(s) = new_area {
+            crate::ui::areas::add(&mut self.prefs.watch_areas, s);
         }
         if let Some((la, lo)) = new_loc {
             self.prefs.location = Some((la, lo));

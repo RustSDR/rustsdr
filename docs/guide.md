@@ -1239,6 +1239,14 @@ alerts are listed under *Bluetooth attack watch* in the drone list; *Acknowledge
 read without deleting them. Devices are counted by their hashed keys; no address is shown. The
 operating system may merge repeated adverts, so advert counts can be lower than what was sent.
 
+**Watch areas:** on the Map's Aircraft and Drones views, *Watch areas* draws a circle (click the
+centre, then the edge), a polygon (click each corner, then *Done*) or a corridor (click along a line,
+set its width, then *Done*). Areas are saved in the settings; each has a name and an altitude below
+which aircraft count (3000 ft at first); drones always count. When a drone or such an aircraft enters
+an area, once per entry, a notice shows, an MQTT message goes to `<prefix>/area/enter` (`area`,
+`what`, `name`, `lat`, `lon`, `alt_ft`; desktop) and the watch list's webhook, if set, gets the same
+as JSON. One that hovers on the edge is reported again at most once a minute.
+
 **Digital FPV from a ground station** (desktop): digital FPV links cannot be decoded off the air,
 but a ground station (wfb-ng, OpenIPC, a telemetry router) can forward what it receives. In the
 drone controls, *MAVLink telemetry from a ground station on UDP port* (default 14550) listens for
