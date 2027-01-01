@@ -480,6 +480,13 @@ What changed for users, newest first. The git history has the detail.
   WAV's auxi chunk or from kHz or MHz in an HDSDR file name.
 
 ### App
+- Assistants added with the app's one-click setup connect again: `rustsdr mcp --connect` reads
+  the token from the encrypted secrets file.
+- `rustsdr serve` listeners and `rustsdr mcp` assistants can no longer set where a decoder writes
+  files (DATV and DVB-T recordings, DMR and JS8 WAV folders, Falcon 9 video, a flowgraph's File sink).
+- `rustsdr-node` refuses to start with an empty or cut-short pairing-code file instead of letting
+  anyone connect.
+- A settings save that fails (a full disk) is tried again, and on exit, instead of being lost.
 - Map: the mouse wheel zooms instead of moving the map; aircraft labels no longer cover each
   other (the selected aircraft's always shows, your own radio's before OpenSky's, the rest on
   hover).
