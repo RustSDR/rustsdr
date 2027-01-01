@@ -186,6 +186,9 @@ What changed for users, newest first. The git history has the detail.
   issued and the sending station, plus the end of message; the three copies of a burst show once.
 
 ### Decoders improved
+- Drones: an emergency from Remote ID (status or Self-ID) listed first and drawn in red with its
+  path on the map, and test broadcasts (a description or ID that says test or simulation) listed
+  apart from real flights and drawn faint.
 - Digital voice: talkgroup and radio names imported from CSV (dsd-fme's `group.csv`, trunk-recorder's
   talkgroup and unit tags files, RadioReference downloads) with their tag and category, and the
   directory exported as CSV.

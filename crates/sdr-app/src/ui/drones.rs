@@ -75,6 +75,25 @@ impl Drone {
         let (la, lo) = (self.num(&format!("{k}_lat"))?, self.num(&format!("{k}_lon"))?);
         Some(if exact { (la, lo) } else { round_1km(la, lo) })
     }
+
+    /// Real flight, test broadcast or emergency.
+    pub fn flag(&self) -> Flag {
+        if sdr_remoteid::is_emergency(&self.f) {
+            Flag::Emergency
+        } else if sdr_remoteid::is_test(&self.f) {
+            Flag::Test
+        } else {
+            Flag::Real
+        }
+    }
+}
+
+/// How a drone is shown: a real flight, a test broadcast (kept apart) or an emergency (red).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) enum Flag {
+    Emergency,
+    Real,
+    Test,
 }
 
 pub(crate) use sdr_remoteid::round_1km;
@@ -235,8 +254,8 @@ fn fmt(v: Option<f64>, unit: &str, digits: usize) -> String {
     v.map_or("—".into(), |v| format!("{v:.digits$}{unit}"))
 }
 
-/// A drone on the map: position, trail, label, heard in the last 15 s.
-pub(crate) type MapDrone = ((f64, f64), Vec<(f64, f64)>, String, bool);
+/// A drone on the map: position, trail, label, heard in the last 15 s, test or emergency.
+pub(crate) type MapDrone = ((f64, f64), Vec<(f64, f64)>, String, bool, Flag);
 
 /// What the map draws for drones, and operator positions when shown.
 pub(crate) struct MapDrones {
@@ -339,8 +358,18 @@ impl App {
                     Some((
                         x.pos()?,
                         x.trail.clone(),
-                        format!("{}\n{}", x.name(), fmt(x.num("height_m"), " m", 0)),
+                        format!(
+                            "{}{}\n{}",
+                            match x.flag() {
+                                Flag::Emergency => "EMERGENCY · ",
+                                Flag::Test => "TEST · ",
+                                Flag::Real => "",
+                            },
+                            x.name(),
+                            fmt(x.num("height_m"), " m", 0)
+                        ),
                         now - x.seen < 15.0,
+                        x.flag(),
                     ))
                 })
                 .collect(),
@@ -511,8 +540,10 @@ impl App {
         if d.list.is_empty() {
             ui.label(RichText::new("No drone heard yet. Remote ID reaches a few hundred metres to a few kilometres.").color(theme::TEXT_DIM));
         }
+        // Emergencies first, test broadcasts last under their own heading.
         let mut rows: Vec<&Drone> = d.list.values().collect();
-        rows.sort_by(|a, b| b.seen.total_cmp(&a.seen));
+        rows.sort_by(|a, b| a.flag().cmp(&b.flag()).then(b.seen.total_cmp(&a.seen)));
+        let first_test = rows.iter().position(|x| x.flag() == Flag::Test);
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             if !rows.is_empty() {
                 egui::Grid::new("drones").striped(true).num_columns(10).spacing([12.0, 4.0]).show(ui, |ui| {
@@ -530,8 +561,19 @@ impl App {
                         ui.label(RichText::new(h).small().strong().color(theme::TEXT_DIM)).on_hover_text(tip);
                     }
                     ui.end_row();
-                    for x in rows {
-                        ui.label(RichText::new(x.name()).monospace().strong()).on_hover_text(details(x, d.show_operator));
+                    for (i, x) in rows.into_iter().enumerate() {
+                        if first_test == Some(i) {
+                            ui.label(RichText::new("Test broadcasts").small().strong().color(theme::TEXT_DIM))
+                                .on_hover_text("Drones whose description or ID says test or simulation: kept apart from real flights");
+                            ui.end_row();
+                        }
+                        let name = RichText::new(x.name()).monospace().strong();
+                        let name = match x.flag() {
+                            Flag::Emergency => name.color(theme::BAD),
+                            Flag::Test => name.color(theme::TEXT_DIM),
+                            Flag::Real => name,
+                        };
+                        ui.label(name).on_hover_text(details(x, d.show_operator));
                         let s = |k: &str| x.f.get(k).and_then(Value::as_str).unwrap_or("—").to_string();
                         // A long type ("helicopter or multirotor") is cut, whole on hover.
                         let kind = s("ua_type");
@@ -676,15 +718,19 @@ fn details(x: &Drone, exact: bool) -> String {
 /// Drones (magenta, with their track) and, when shown, operators on the map.
 pub(crate) fn paint(painter: &egui::Painter, pt: &dyn Fn(f64, f64) -> egui::Pos2, m: &MapDrones) {
     let col = Color32::from_rgb(220, 70, 220);
-    for (p, trail, label, fresh) in &m.drones {
+    let red = Color32::from_rgb(230, 30, 30);
+    for (p, trail, label, fresh, flag) in &m.drones {
+        // An emergency's path in red and wider; a test broadcast's faint.
+        let (trail_stroke, live) = match flag {
+            Flag::Emergency => (Stroke::new(3.0, red), red),
+            Flag::Test => (Stroke::new(1.0, Color32::from_gray(150)), Color32::from_rgb(150, 150, 200)),
+            Flag::Real => (Stroke::new(1.5, col.linear_multiply(0.6)), col),
+        };
         if trail.len() > 1 {
-            painter.add(egui::Shape::line(
-                trail.iter().map(|(la, lo)| pt(*la, *lo)).collect(),
-                Stroke::new(1.5, col.linear_multiply(0.6)),
-            ));
+            painter.add(egui::Shape::line(trail.iter().map(|(la, lo)| pt(*la, *lo)).collect(), trail_stroke));
         }
         let c = pt(p.0, p.1);
-        let fill = if *fresh { col } else { Color32::from_gray(150) };
+        let fill = if *fresh || *flag == Flag::Emergency { live } else { Color32::from_gray(150) };
         painter.add(egui::Shape::convex_polygon(
             [
                 Vec2::new(0.0, -7.0),

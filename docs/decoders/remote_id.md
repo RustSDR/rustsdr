@@ -23,7 +23,7 @@ RustSDR can listen in three ways, alone or together:
 
 ## What you will see in RustSDR
 
-Each drone appears in a list with its serial number, type, height, speed, heading and distance from you, and its track is drawn on the map. The Wi-Fi sensor adds hints such as known drone makers, drone network names, Wi-Fi FPV video links and channel use. The demo radio has a drone flying a circle over Copenhagen.
+Each drone appears in a list with its serial number, type, height, speed, heading and distance from you, and its track is drawn on the map. A drone that reports an emergency is listed first in red and drawn in red with its path on the map. Test broadcasts (a drone whose description or ID says test or simulation; the standards have no test flag) are listed apart under *Test broadcasts* and drawn faint on the map. The Wi-Fi sensor adds hints such as known drone makers, drone network names, Wi-Fi FPV video links and channel use. The demo radio has a drone flying a circle over Copenhagen.
 
 ## DJI DroneID (opt-in)
 

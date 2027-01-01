@@ -13,7 +13,12 @@
   (Bluetooth 5 extended only through the OS); the event; the Wi-Fi sensor extras.
 - **Not implemented:** Bluetooth 5 extended/coded adverts on the SDR path (Open question 2); authentication
   data is carried, not verified.
-- **Tests:** `crates/sdr-remoteid`: `location_bytes_by_hand`, `unknown_values_stay_unknown`,
+- **Test broadcasts and emergencies:** neither standard carries a test or simulation bit. `is_test` marks a
+  drone whose Self-ID description, UAS ID or operator ID has a word starting with "test" or "simul";
+  `is_emergency` marks operational status 3 or a Self-ID of description type 1 (emergency). The drone list
+  puts emergencies first in red and test broadcasts last under their own heading; the map draws an
+  emergency and its path in red.
+- **Tests:** `crates/sdr-remoteid`: `location_bytes_by_hand`, `unknown_values_stay_unknown`, `test_and_emergency_flags`,
   `every_type_round_trips_in_a_pack`, `framings`, `operator_position_leaves_rounded`; `ble.rs`:
   `remote_id_advert`; `adapters/wifi`: `remote_id_beacon_and_hints_without_addresses`, `remote_id_in_nan`,
   `fpv_link_and_occupancy`; `adapters/bluetooth`: `service_data_becomes_remote_id`.

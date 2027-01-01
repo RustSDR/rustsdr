@@ -450,6 +450,25 @@ fn auth_type_name(t: u8) -> &'static str {
     }
 }
 
+/// An emergency, in a drone's merged `remote_id` fields: operational status 3 (Location) or a
+/// Self-ID whose description type is "emergency".
+pub fn is_emergency(f: &Map<String, Value>) -> bool {
+    f.get("status").and_then(Value::as_str) == Some(status_name(3))
+        || f.get("self_id_type").and_then(Value::as_str) == Some("emergency")
+}
+
+/// A test or simulated broadcast, in a drone's merged `remote_id` fields. F3411 and EN 4709-002
+/// carry no test bit, so this is what a transmitter says about itself: a word in the Self-ID
+/// description, the UAS ID or the operator ID that starts with "test" or "simul".
+pub fn is_test(f: &Map<String, Value>) -> bool {
+    ["self_id", "id", "operator_id"]
+        .iter()
+        .filter_map(|k| f.get(*k).and_then(Value::as_str))
+        .flat_map(|s| s.split(|c: char| !c.is_ascii_alphanumeric()))
+        .map(str::to_ascii_lowercase)
+        .any(|w| w.starts_with("test") || w.starts_with("simul"))
+}
+
 /// Upper bound in metres of an accuracy code (horizontal, vertical) or m/s (speed).
 fn acc(code: u8, table: &[f64]) -> Option<f64> {
     table.get(code as usize).copied().filter(|v| *v > 0.0)
@@ -781,6 +800,27 @@ mod tests {
         assert_eq!(p["auth"]["page"], 1);
         assert_eq!(p["speed_mps"], 12.5);
         assert_eq!(p["messages"].as_array().unwrap().len(), 7);
+    }
+
+    #[test]
+    fn test_and_emergency_flags() {
+        let flags = |msgs: &[Message]| {
+            let p = to_json(msgs);
+            let f = p.as_object().unwrap();
+            (is_test(f), is_emergency(f))
+        };
+        let self_id = |desc_type, text: &str| Message::SelfId { desc_type, text: text.into() };
+        let basic = |id: &str| Message::BasicId { id_type: 1, ua_type: 2, id: id.into() };
+        assert_eq!(flags(&[Message::Location(loc()), basic("1596F1234567890ABCDE")]), (false, false));
+        assert_eq!(flags(&[Message::Location(Location { status: 3, ..loc() })]), (false, true));
+        assert_eq!(flags(&[self_id(1, "Lost link")]), (false, true));
+        assert_eq!(flags(&[self_id(0, "Range TEST flight")]), (true, false));
+        assert_eq!(flags(&[self_id(0, "simulated")]), (true, false));
+        assert_eq!(flags(&[basic("TEST-0001")]), (true, false));
+        // Only whole words count: "TEST" inside a serial number is not a test flag.
+        assert_eq!(flags(&[basic("1596FTEST567"), self_id(0, "Contest practice")]), (false, false));
+        // Status 4 is a Remote ID failure, not an emergency.
+        assert_eq!(flags(&[Message::Location(Location { status: 4, ..loc() })]), (false, false));
     }
 
     #[test]
