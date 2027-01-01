@@ -96,6 +96,27 @@ fn gmst(unix: f64) -> f64 {
     sgp4::iau_epoch_to_sidereal_time(sgp4::julian_years_since_j2000(&datetime(unix)))
 }
 
+/// Azimuth (degrees clockwise from north) and elevation of the ECEF direction `d` from `observer`.
+fn az_el(observer: Geo, d: [f64; 3]) -> (f64, f64) {
+    let range = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    let (la, lo) = (observer.lat.to_radians(), observer.lon.to_radians());
+    let east = -lo.sin() * d[0] + lo.cos() * d[1];
+    let north = -la.sin() * lo.cos() * d[0] - la.sin() * lo.sin() * d[1] + la.cos() * d[2];
+    let up = la.cos() * lo.cos() * d[0] + la.cos() * lo.sin() * d[1] + la.sin() * d[2];
+    (east.atan2(north).to_degrees().rem_euclid(360.0), (up / range).asin().to_degrees())
+}
+
+/// Radius of the geostationary orbit, km.
+pub const GEO_RADIUS_KM: f64 = 42_164.17;
+
+/// Azimuth and elevation (degrees) of a geostationary satellite at longitude `sat_lon` (east
+/// positive) from `observer`, for pointing a dish or patch at it; below 0° it is out of sight.
+pub fn geostationary_look(observer: Geo, sat_lon: f64) -> (f64, f64) {
+    let (s, c) = sat_lon.to_radians().sin_cos();
+    let o = ecef_of(observer);
+    az_el(observer, [GEO_RADIUS_KM * c - o[0], GEO_RADIUS_KM * s - o[1], -o[2]])
+}
+
 fn ecef_of(geo: Geo) -> [f64; 3] {
     sdr_dsp::geo::geodetic_to_ecef(geo.lat, geo.lon, geo.alt_km * 1e3).map(|v| v / 1e3)
 }
@@ -192,13 +213,10 @@ impl Satellite {
         let o = ecef_of(observer);
         let d = [r[0] - o[0], r[1] - o[1], r[2] - o[2]];
         let range = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-        let (la, lo) = (observer.lat.to_radians(), observer.lon.to_radians());
-        let east = -lo.sin() * d[0] + lo.cos() * d[1];
-        let north = -la.sin() * lo.cos() * d[0] - la.sin() * lo.sin() * d[1] + la.cos() * d[2];
-        let up = la.cos() * lo.cos() * d[0] + la.cos() * lo.sin() * d[1] + la.sin() * d[2];
+        let (azimuth, elevation) = az_el(observer, d);
         Some(Look {
-            azimuth: east.atan2(north).to_degrees().rem_euclid(360.0),
-            elevation: (up / range).asin().to_degrees(),
+            azimuth,
+            elevation,
             range_km: range,
             range_rate_km_s: (d[0] * v[0] + d[1] * v[1] + d[2] * v[2]) / range,
         })
@@ -273,6 +291,22 @@ pub fn footprint(geo: Geo, points: usize) -> Vec<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geostationary_pointing() {
+        let at = |lat: f64, lon: f64| Geo { lat, lon, alt_km: 0.0 };
+        // Straight up under the satellite.
+        assert!(geostationary_look(at(0.0, 25.0), 25.0).1 > 89.99);
+        // The textbook spherical-Earth formula, 52° N and 19.2° of longitude west of the satellite:
+        // elevation atan((cos G cos L − 0.1513) / √(1 − cos²G cos²L)) = 27.9°, azimuth
+        // 180° − atan(tan G / sin L) = 156.2°; the ellipsoid moves them by well under 0.3°.
+        let (az, el) = geostationary_look(at(52.0, 0.0), 19.2);
+        assert!((az - 156.2).abs() < 0.3 && (el - 27.9).abs() < 0.3, "{az} {el}");
+        // South of the equator the satellite is to the north; past about 81° of longitude away, out of sight.
+        let (az, el) = geostationary_look(at(-34.0, 151.0), 143.5);
+        assert!(az > 340.0 && el > 45.0, "{az} {el}");
+        assert!(geostationary_look(at(0.0, 0.0), 85.0).1 < 0.0);
+    }
 
     // The well-known ISS example element set (2008-09-20).
     const ISS: &str = "ISS (ZARYA)

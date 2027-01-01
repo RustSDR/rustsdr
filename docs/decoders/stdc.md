@@ -25,6 +25,7 @@ The satellites sit above the equator, so from Denmark they are low in the southe
 - **An L-band antenna.** A patch or helical antenna made for about 1.5 GHz, pointed at the satellite. A plain whip is not enough.
 - **An LNA (low-noise amplifier)** close to the antenna, powered through the bias tee. Turn the bias tee on in the device settings. The signal is weak.
 - **A clear view south**, with no buildings or trees in the way.
+- **To aim it,** *🎯 Pointing aid* on the status line opens the Level meter: the level with the highest held, a tone whose pitch follows it (off until you tick it), the ±25 kHz around the carrier, and each Inmarsat-C satellite's azimuth and elevation from your location (IOR/Alphasat 25° E on 1537.100 MHz, AOR-E 54° W and POR 143.5° E on 1541.450 MHz, AOR-W 98° W on 1537.700 MHz), with a button that tunes each. About 8 dB above the noise decodes well.
 - The buttons set USB with a 5 kHz filter.
 
 ## What you will see in RustSDR

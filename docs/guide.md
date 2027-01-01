@@ -362,7 +362,10 @@ drag stops the scan on every channel and stays there. *Export heard list CSV…*
   job fires once per local day, also across daylight-saving changes.
 - **📊 Level meter:** the selected receiver's level, large, with the highest level held (*Reset
   peak*) and an optional tone whose pitch rises with the level, for finding a transmitter with a
-  directional antenna (a fox hunt). Its *Bug detector* tab steps the radio through the bands hidden
+  directional antenna (a fox hunt). Below the meter: the spectrum ±25 kHz around the receiver, and
+  the azimuth and elevation of the Inmarsat-C satellites (with a button that tunes each carrier) and
+  of any other geostationary satellite by its longitude, from your location, for pointing a dish or
+  patch by the level; the STD-C page's *🎯 Pointing aid* opens it. Its *Bug detector* tab steps the radio through the bands hidden
   transmitters use (433 and 868 MHz ISM, the LTE 800, GSM 900 and GSM 1800 uplinks, 2.4 GHz; bands
   the radio does not reach are skipped), shows each band's strongest signal above the noise now and
   in the last round, and beeps when one is above that band's level. Receivers hear other

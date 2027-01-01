@@ -42,11 +42,26 @@ pub(crate) struct Fox {
     bugs: bool,
     /// Beep level per band (as [`BANDS`]), dB above the noise floor.
     levels: Vec<f32>,
+    /// The spectrum ±[`MINI_HZ`] around the selected receiver, dB.
+    mini: Vec<f32>,
+    /// Longitude (° E) of another geostationary satellite to point at.
+    sat_lon: f64,
 }
+
+/// Half the width of the mini spectrum around the receiver, Hz.
+const MINI_HZ: f64 = 25e3;
+
+/// Inmarsat-C carriers and their satellites' longitudes (° E): (name, Hz, longitude).
+const INMARSAT_C: [(&str, f64, f64); 4] = [
+    ("IOR (Alphasat)", 1537.100e6, 25.0),
+    ("AOR-E", 1541.450e6, -54.0),
+    ("POR", 1541.450e6, 143.5),
+    ("AOR-W", 1537.700e6, -98.0),
+];
 
 impl Default for Fox {
     fn default() -> Self {
-        Self { open: false, peak: None, tone: false, last_tone: 0.0, hunt: None, bugs: false, levels: vec![BEEP_DB; BANDS.len()] }
+        Self { open: false, peak: None, tone: false, last_tone: 0.0, hunt: None, bugs: false, levels: vec![BEEP_DB; BANDS.len()], mini: Vec::new(), sat_lon: 0.0 }
     }
 }
 
@@ -139,6 +154,13 @@ impl App {
 
     /// Every spectrum: the bug detector's level in the band it is on, and its beep.
     pub(crate) fn fox_feed(&mut self, center: f64, rate: f64, db: &[f32]) {
+        if self.fox.open && !self.fox.bugs && !db.is_empty()
+            && let Some(hz) = self.selected_channel().map(|c| center + c.offset_hz)
+        {
+            let n = db.len();
+            let bin = |f: f64| (((f - center) / rate + 0.5) * n as f64).clamp(0.0, n as f64) as usize;
+            self.fox.mini = db[bin(hz - MINI_HZ)..bin(hz + MINI_HZ)].to_vec();
+        }
         let Some(h) = &mut self.fox.hunt else { return };
         let (band, hz) = h.steps[h.at];
         // Spectra from before the retune, or while the radio settles, do not count (the radio may
@@ -153,6 +175,59 @@ impl App {
         if above >= self.fox.levels[band] && self.now - self.fox.last_tone >= 0.3 {
             self.fox.last_tone = self.now;
             self.sweep_beep(pitch(above / 60.0), 0.15);
+        }
+    }
+
+    /// Opens the Level meter on its pointing aid (from the STD-C card).
+    pub(crate) fn open_pointing(&mut self) {
+        self.fox.open = true;
+        self.fox.bugs = false;
+    }
+
+    /// The ±25 kHz around the receiver, and where the geostationary satellites are from here.
+    fn fox_pointing(&mut self, ui: &mut egui::Ui) {
+        let mini = &self.fox.mini;
+        if mini.len() > 1 {
+            ui.label(RichText::new("±25 kHz around the receiver").small().color(theme::TEXT_DIM));
+            let width = ui.available_width().min(680.0);
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 80.0), egui::Sense::hover());
+            let p = ui.painter_at(rect);
+            p.rect_filled(rect, 0.0, theme::BG);
+            let (lo, hi) = mini.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+            let span = (hi - lo).max(10.0);
+            let pts = mini.iter().enumerate().map(|(i, &v)| egui::pos2(rect.left() + rect.width() * i as f32 / (mini.len() - 1) as f32, rect.bottom() - rect.height() * (v - lo) / span)).collect();
+            p.add(egui::Shape::line(pts, Stroke::new(1.5, theme::GOOD)));
+            p.line_segment([rect.center_top(), rect.center_bottom()], Stroke::new(1.0, theme::ACCENT));
+        }
+        ui.add_space(6.0);
+        ui.label(RichText::new("Point at a geostationary satellite").strong())
+            .on_hover_text("Azimuth is degrees clockwise from true north (a compass shows magnetic north: correct for the local declination); elevation is degrees above the horizon. Turn the antenna for the highest level, by eye or by the tone.");
+        let Some((lat, lon)) = self.prefs.location else {
+            ui.label(RichText::new("Set your location (Map or Settings) to see where to point.").color(theme::TEXT_DIM));
+            return;
+        };
+        let look = |sat_lon: f64| {
+            let (az, el) = sdr_sat::geostationary_look(sdr_sat::Geo { lat, lon, alt_km: 0.0 }, sat_lon);
+            if el < 0.0 { "below the horizon".to_string() } else { format!("azimuth {az:.1}° · elevation {el:.1}°") }
+        };
+        let mut tune = None;
+        egui::Grid::new("fox_geo").num_columns(4).spacing([14.0, 4.0]).show(ui, |ui| {
+            for (name, hz, sat) in INMARSAT_C {
+                ui.label(format!("Inmarsat-C {name}"));
+                ui.label(format!("{:.3} MHz · {:.1}° {}", hz / 1e6, sat.abs(), if sat < 0.0 { "W" } else { "E" }));
+                ui.label(look(sat));
+                if ui.small_button("Tune").on_hover_text("Put the selected receiver on this carrier (about 8 dB above the noise decodes well)").clicked() {
+                    tune = Some(hz);
+                }
+                ui.end_row();
+            }
+            ui.label("Other satellite at");
+            ui.add(egui::DragValue::new(&mut self.fox.sat_lon).range(-180.0..=180.0).speed(0.1).suffix("° E"));
+            ui.label(look(self.fox.sat_lon));
+            ui.end_row();
+        });
+        if let Some(hz) = tune {
+            self.tune_to(hz);
         }
     }
 
@@ -222,6 +297,7 @@ impl App {
                 });
             }
         }
+        self.fox_pointing(ui);
     }
 
     /// The bug detector: Start, then each band's level against its beep level.

@@ -444,6 +444,9 @@ What changed for users, newest first. The git history has the detail.
   WAV's auxi chunk or from kHz or MHz in an HDSDR file name.
 
 ### App
+- Level meter: a pointing aid for any carrier, the spectrum ±25 kHz around the receiver and the
+  azimuth and elevation of the Inmarsat-C satellites (or any geostationary one) from your location,
+  opened from the STD-C page.
 - Radar tab: an HLK-LD2450 24 GHz radar sensor on a serial port, its three targets in a plan view
   with the coverage wedge, trails and a 90° turn, the last frame as JSON, and each frame to MQTT.
 - Map: watch areas (circle, polygon or corridor with a width) drawn on the Aircraft and Drones

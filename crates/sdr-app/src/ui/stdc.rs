@@ -56,6 +56,7 @@ impl App {
         let ago = |t: f64| crate::ui::decoders::clock(now, t);
 
         // Lock + C/N0 indicator.
+        let mut open_pointing = false;
         let st = &self.rig.dec.stdc.status;
         let (state, label) = match st["state"].as_str() {
             Some("frame") => (2, "Frame sync"),
@@ -77,7 +78,13 @@ impl App {
             if let Some(f) = st["frames_min"].as_f64().filter(|v| *v > 0.0) {
                 ui.label(RichText::new(format!("· {f:.1} frames/min")).color(theme::TEXT_DIM));
             }
+            if ui.small_button("🎯 Pointing aid").on_hover_text("The level with peak hold and a tone, ±25 kHz around the carrier, and where each Inmarsat-C satellite is from your location").clicked() {
+                open_pointing = true;
+            }
         });
+        if open_pointing {
+            self.open_pointing();
+        }
         ui.separator();
 
         if self.rig.dec.stdc.messages.is_empty() {
