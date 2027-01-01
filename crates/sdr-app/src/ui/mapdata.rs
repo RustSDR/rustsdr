@@ -160,7 +160,7 @@ pub(crate) fn parse_wwff(json: &str) -> Vec<ActivationSpot> {
 }
 
 /// The fields of one CSV line: commas split, double quotes group, `""` is a quote.
-fn csv_fields(line: &str) -> Vec<String> {
+pub(crate) fn csv_fields(line: &str) -> Vec<String> {
     let (mut out, mut cur, mut quoted) = (Vec::new(), String::new(), false);
     let mut chars = line.trim_end_matches('\r').chars().peekable();
     while let Some(c) = chars.next() {

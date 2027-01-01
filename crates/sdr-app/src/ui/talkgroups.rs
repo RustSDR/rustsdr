@@ -24,6 +24,10 @@ pub(crate) struct Entry {
     pub priority: u32,
     /// Its calls are never played.
     pub lockout: bool,
+    /// Service tag and category, as trunk-recorder and RadioReference lists carry them
+    /// ("Fire Dispatch", "Fire"); alert rules can match either.
+    pub tag: String,
+    pub category: String,
 }
 
 impl Entry {
@@ -31,9 +35,9 @@ impl Entry {
         (&self.protocol, self.network, self.group, self.id)
     }
 
-    /// Worth keeping: named, prioritised or locked out.
+    /// Worth keeping: named, tagged, prioritised or locked out.
     fn kept(&self) -> bool {
-        !self.alias.trim().is_empty() || self.priority > 0 || self.lockout
+        !(self.alias.trim().is_empty() && self.tag.trim().is_empty() && self.category.trim().is_empty()) || self.priority > 0 || self.lockout
     }
 
     fn describe(&self) -> String {
@@ -72,9 +76,15 @@ pub(crate) struct Talk {
     pub show: bool,
     edit: Option<Entry>,
     focused: bool,
+    /// The protocol a CSV import files rows under when the file does not say (`None`: DMR).
+    csv_protocol: Option<&'static str>,
 }
 
 impl Talk {
+    fn csv_protocol(&self) -> &'static str {
+        self.csv_protocol.unwrap_or("DMR")
+    }
+
     /// Opens the editor for `e`.
     pub(crate) fn show_edit(&mut self, e: Entry) {
         (self.edit, self.focused) = (Some(e), false);
@@ -231,13 +241,100 @@ pub(crate) fn parse_dsdplus(text: &str, radios: bool) -> Vec<Entry> {
             network: None,
             group: !radios,
             id,
-            alias: alias.chars().filter(|c| !c.is_control()).take(64).collect::<String>().trim().into(),
+            alias: clean(alias),
             priority: if over == "HIGH" { 1 } else if prio == 50 || prio <= 0 { 0 } else { prio.min(99) as u32 },
             lockout: over == "L/O" || prio < 0,
+            ..Default::default()
         };
         if e.kept() {
             out.push(e);
         }
+    }
+    out
+}
+
+/// A name from a file: no control characters, at most 64 characters, trimmed.
+fn clean(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).take(64).collect::<String>().trim().into()
+}
+
+/// The protocols the Directory names entries under.
+pub(crate) const PROTOCOLS: [&str; 5] = ["DMR", "dPMR", "NXDN48", "NXDN96", "P25"];
+
+/// The columns of our CSV export: trunk-recorder's talkgroup names (Decimal first, as it asks),
+/// then the protocol, system and kind, so a file read back lands where it came from.
+const CSV_HEADER: &str = "Decimal,Mode,Alpha Tag,Description,Tag,Category,Priority,Protocol,Network,Kind";
+
+/// Entries from a talkgroup or radio CSV, under `protocol` unless a row names its own:
+/// - with a header (columns in any order, names case-insensitive): trunk-recorder's talkgroup file
+///   and RadioReference's download (`Decimal`, `Alpha Tag`, `Description`, `Mode`, `Tag`,
+///   `Category`, `Priority`), dsd-fme's `group.csv` (`DEC`, `Mode` A allow / B block / DE
+///   encrypted, `Name of Group`, `Tag`), a unit list (`Unit ID`/`Radio ID`, `Unit Name`) and our
+///   own export ([`to_csv`]);
+/// - without one: trunk-recorder's unit tags (`id,name`, radios) or its old talkgroup order
+///   (`Decimal,Hex,Alpha Tag,Mode,Description,Tag,Category[,Priority]`).
+///
+/// The name is the alpha tag, else the description. Priority −1 (trunk-recorder's "never record")
+/// or mode B (dsd-fme's block) locks it out; 1–99 is the priority. Regex unit IDs are skipped.
+pub(crate) fn parse_csv(text: &str, protocol: &str) -> Vec<Entry> {
+    let mut lines = text.trim_start_matches('\u{feff}').lines().filter(|l| !l.trim().is_empty()).map(super::mapdata::csv_fields);
+    let Some(first) = lines.next() else { return Vec::new() };
+    // A header has no digits in its first name; a unit-tags regex (`1[1245]10…`) does.
+    let header = first.first().is_none_or(|f| !f.chars().any(|c| c.is_ascii_digit()));
+    let names: Vec<String> = if header {
+        first.iter().map(|h| h.trim().to_ascii_lowercase()).collect()
+    } else if first.len() == 2 {
+        ["unit id", "unit name"].map(String::from).to_vec()
+    } else {
+        ["decimal", "hex", "alpha tag", "mode", "description", "tag", "category", "priority"].map(String::from).to_vec()
+    };
+    let col = |keys: &[&str]| keys.iter().find_map(|k| names.iter().position(|n| n == k || n.starts_with(&format!("{k} ")) || n.starts_with(&format!("{k}("))));
+    let Some(id_at) = col(&["decimal", "dec", "tgid", "tg number", "talkgroup", "unit id", "radio id", "rid", "unit", "radio", "id"]) else {
+        return Vec::new();
+    };
+    let radio_file = ["unit", "radio", "rid"].iter().any(|k| names[id_at].starts_with(k));
+    let (alpha, desc, tag, cat) = (col(&["alpha tag", "name of group", "name", "alias", "unit name", "unit tag"]), col(&["description"]), col(&["tag"]), col(&["category"]));
+    let (mode, prio, proto, net, kind) = (col(&["mode"]), col(&["priority"]), col(&["protocol"]), col(&["network"]), col(&["kind"]));
+    let rows = (!header).then_some(first).into_iter().chain(lines);
+    rows.filter_map(|r| {
+        let get = |i: Option<usize>| i.and_then(|i| r.get(i)).map_or("", |s| s.trim());
+        let id = get(Some(id_at)).parse::<u32>().ok()?;
+        let protocol = match get(proto) {
+            "" => protocol,
+            p => PROTOCOLS.iter().copied().find(|k| k.eq_ignore_ascii_case(p)).or_else(|| self::protocol(p))?,
+        };
+        let p = get(prio).parse::<i64>().unwrap_or(0);
+        let e = Entry {
+            protocol: protocol.into(),
+            network: get(net).parse().ok(),
+            group: match get(kind).to_ascii_lowercase().as_str() {
+                "radio" | "unit" => false,
+                "talkgroup" | "group" => true,
+                _ => !radio_file,
+            },
+            id,
+            alias: clean(Some(get(alpha)).filter(|a| !a.is_empty()).unwrap_or(get(desc))),
+            priority: p.clamp(0, 99) as u32,
+            lockout: p < 0 || get(mode).eq_ignore_ascii_case("B"),
+            tag: clean(get(tag)),
+            category: clean(get(cat)),
+        };
+        e.kept().then_some(e)
+    })
+    .collect()
+}
+
+/// The directory as CSV ([`CSV_HEADER`]); [`parse_csv`] reads it back. A lockout is priority −1.
+pub(crate) fn to_csv(dir: &[Entry]) -> String {
+    use super::fieldstrength::cell;
+    let mut out = format!("{CSV_HEADER}\n");
+    for e in dir {
+        let prio = if e.lockout { "-1".into() } else if e.priority > 0 { e.priority.to_string() } else { String::new() };
+        let net = e.network.map_or(String::new(), |n| n.to_string());
+        let kind = if e.group { "talkgroup" } else { "radio" };
+        let row = [e.id.to_string(), "D".into(), cell(&e.alias), cell(&e.alias), cell(&e.tag), cell(&e.category), prio, e.protocol.clone(), net, kind.into()];
+        out.push_str(&row.join(","));
+        out.push('\n');
     }
     out
 }
@@ -310,6 +407,14 @@ impl App {
                         "1 = most important … 99; 0 = none. With DMR slot “Current call”, the most important call on air is the one played.",
                     );
                 });
+                ui.horizontal(|ui| {
+                    ui.label("Tag");
+                    ui.add(egui::TextEdit::singleline(&mut e.tag).hint_text("Fire Dispatch").desired_width(110.0).char_limit(64));
+                    ui.label("Category");
+                    ui.add(egui::TextEdit::singleline(&mut e.category).hint_text("Fire").desired_width(90.0).char_limit(64));
+                })
+                .response
+                .on_hover_text("Service tag and category, as trunk-recorder and RadioReference lists have them; an alert rule can watch for either");
                 ui.checkbox(&mut e.lockout, "Locked out: never played")
                     .on_hover_text("Its calls are muted and greyed in the list, so you can unlock it here.");
                 ui.add_space(4.0);
@@ -339,13 +444,37 @@ impl App {
                 .small()
                 .color(theme::TEXT_DIM),
         );
-        if ui
-            .button("Import DSD+ file…")
-            .on_hover_text("Names, priorities and lockouts from a DSD+ .groups or .radios file (records without any are skipped)")
-            .clicked()
-        {
-            self.choose_file("DSD+ groups or radios", &["groups", "radios"], Self::import_dsdplus);
-        }
+        ui.horizontal(|ui| {
+            if ui
+                .button("Import DSD+ file…")
+                .on_hover_text("Names, priorities and lockouts from a DSD+ .groups or .radios file (records without any are skipped)")
+                .clicked()
+            {
+                self.choose_file("DSD+ groups or radios", &["groups", "radios"], Self::import_dsdplus);
+            }
+            if ui
+                .button("Import CSV…")
+                .on_hover_text("Talkgroups or radios from a CSV: dsd-fme's group.csv, trunk-recorder's talkgroup or unit tags file, a RadioReference talkgroup download, or a file exported here. Rows without a protocol column are filed under the protocol chosen beside it.")
+                .clicked()
+            {
+                self.choose_file("Talkgroup or radio CSV", &["csv", "txt"], Self::import_csv);
+            }
+            egui::ComboBox::from_id_salt("csv_protocol").selected_text(self.talk.csv_protocol()).width(80.0).show_ui(ui, |ui| {
+                for p in PROTOCOLS {
+                    ui.selectable_value(&mut self.talk.csv_protocol, Some(p), p);
+                }
+            })
+            .response
+            .on_hover_text("The protocol a CSV without a protocol column is for");
+            if ui
+                .add_enabled(!self.prefs.talkgroups.is_empty(), egui::Button::new("Export CSV…"))
+                .on_hover_text("The whole directory as a CSV with trunk-recorder's column names, plus protocol, system and kind so it reads back here")
+                .clicked()
+            {
+                let csv = to_csv(&self.prefs.talkgroups);
+                self.save_as("talkgroups.csv", csv.as_bytes());
+            }
+        });
         let (mut edit, mut delete) = (None, None);
         egui::ScrollArea::vertical().max_height(260.0).id_salt("directory").show(ui, |ui| {
             egui::Grid::new("directory").striped(true).num_columns(5).spacing([12.0, 4.0]).show(ui, |ui| {
@@ -355,7 +484,11 @@ impl App {
                 ui.end_row();
                 for (i, e) in self.prefs.talkgroups.iter().enumerate() {
                     ui.label(RichText::new(e.describe()).monospace());
-                    ui.label(&e.alias);
+                    let tags = [e.tag.as_str(), e.category.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
+                    let name = ui.label(&e.alias);
+                    if !tags.is_empty() {
+                        name.on_hover_text(tags);
+                    }
                     ui.label(if e.priority > 0 { e.priority.to_string() } else { String::new() });
                     ui.label(if e.lockout { RichText::new("locked out").color(theme::BAD) } else { RichText::new("") });
                     ui.horizontal(|ui| {
@@ -383,8 +516,16 @@ impl App {
 
     fn import_dsdplus(&mut self, name: String, bytes: Vec<u8>) {
         let radios = name.to_ascii_lowercase().ends_with(".radios");
-        let text = String::from_utf8_lossy(&bytes);
-        let new = parse_dsdplus(&text, radios);
+        let new = parse_dsdplus(&String::from_utf8_lossy(&bytes), radios);
+        self.merge_import(&name, new);
+    }
+
+    fn import_csv(&mut self, name: String, bytes: Vec<u8>) {
+        let new = parse_csv(&String::from_utf8_lossy(&bytes), self.talk.csv_protocol());
+        self.merge_import(&name, new);
+    }
+
+    fn merge_import(&mut self, name: &str, new: Vec<Entry>) {
         let n = new.len();
         // One pass, not a scan of the directory per line: a later line for the same ID wins,
         // over an earlier one and over what was there.
@@ -435,6 +576,85 @@ DMR, 1, -1, 2620002, 50, Normal, 9, 2026/01/02 10:00, \"\"
 ";
         let r = parse_dsdplus(radios, true);
         assert_eq!(r.iter().map(row).collect::<Vec<_>>(), vec![("DMR".into(), 2620001, "OZ1ABC Lars".into(), 0, false, false)]);
+    }
+
+    /// An expected entry: protocol, talkgroup or radio, ID, name, then priority, lockout, tag, category.
+    type Want<'a> = (&'a str, bool, u32, &'a str, u32, bool, &'a str, &'a str);
+
+    fn want(rows: &[Want]) -> Vec<Entry> {
+        rows.iter()
+            .map(|&(p, group, id, alias, priority, lockout, tag, category)| Entry {
+                protocol: p.into(),
+                group,
+                id,
+                alias: alias.into(),
+                priority,
+                lockout,
+                tag: tag.into(),
+                category: category.into(),
+                network: None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dsdfme_group_csv() {
+        let text = "DEC,Mode(A- Allow; B - Block; DE - Digital Enc),Name of Group,Tag (do not delete this line or won't import properly)
+100,B,Example Name,Tag
+1449,A,Fire Dispatch,Fire
+22033,DE,Law Dispatch,Law
+";
+        assert_eq!(
+            parse_csv(text, "P25"),
+            want(&[
+                ("P25", true, 100, "Example Name", 0, true, "Tag", ""),
+                ("P25", true, 1449, "Fire Dispatch", 0, false, "Fire", ""),
+                ("P25", true, 22033, "Law Dispatch", 0, false, "Law", ""),
+            ])
+        );
+    }
+
+    #[test]
+    fn trunk_recorder_and_radioreference_csv() {
+        // trunk-recorder's documented header, any column order, quoted fields.
+        let text = "Decimal,Hex,Mode,Alpha Tag,Description,Tag,Category,Priority,Preferred NAC
+101,065,D,DCFD 01 Disp,01 Dispatch,Fire Dispatch,Fire,1,1000
+2227,8b3,D,,\"Streetcar Yard, north\",Transportation,Services,-1,1001
+";
+        assert_eq!(
+            parse_csv(text, "DMR"),
+            want(&[
+                ("DMR", true, 101, "DCFD 01 Disp", 1, false, "Fire Dispatch", "Fire"),
+                ("DMR", true, 2227, "Streetcar Yard, north", 0, true, "Transportation", "Services"),
+            ])
+        );
+        // RadioReference's download order, with a byte-order mark.
+        let rr = "\u{feff}\"Decimal\",\"Hex\",\"Alpha Tag\",\"Mode\",\"Description\",\"Tag\",\"Category\"\n\"3\",\"003\",\"PD Disp\",\"D\",\"Police Dispatch\",\"Law Dispatch\",\"City\"\n";
+        assert_eq!(parse_csv(rr, "P25"), want(&[("P25", true, 3, "PD Disp", 0, false, "Law Dispatch", "City")]));
+        // The old headerless trunk-recorder order.
+        assert_eq!(parse_csv("5,005,Ops,D,Operations,Public Works,Town\n", "P25"), want(&[("P25", true, 5, "Ops", 0, false, "Public Works", "Town")]));
+    }
+
+    #[test]
+    fn unit_tags_csv() {
+        let text = "911000,Dispatch\n1[1245]10([0-9]{2})[127],Engine $1\n2620001,\"Car 7\"\n";
+        assert_eq!(
+            parse_csv(text, "DMR"),
+            want(&[("DMR", false, 911000, "Dispatch", 0, false, "", ""), ("DMR", false, 2620001, "Car 7", 0, false, "", "")])
+        );
+        assert_eq!(parse_csv("Unit ID,Unit Name\n42,Chief\n", "P25"), want(&[("P25", false, 42, "Chief", 0, false, "", "")]));
+    }
+
+    #[test]
+    fn csv_export_reads_back() {
+        let dir = vec![
+            Entry { protocol: "P25".into(), network: Some(0x293), group: true, id: 101, alias: "Fire, north".into(), priority: 3, tag: "Fire Dispatch".into(), category: "Fire".into(), ..Default::default() },
+            Entry { protocol: "NXDN48".into(), group: false, id: 7, alias: "Base".into(), lockout: true, ..Default::default() },
+        ];
+        let csv = to_csv(&dir);
+        assert!(csv.starts_with("Decimal,"));
+        assert_eq!(parse_csv(&csv, "DMR"), dir);
+        assert!(parse_csv("", "DMR").is_empty() && parse_csv("Name,Other\nx,y\n", "DMR").is_empty());
     }
 
     #[test]

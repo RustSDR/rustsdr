@@ -64,7 +64,7 @@ struct Row {
 }
 
 /// One CSV cell, quoted per RFC 4180 when it holds a comma, quote or newline.
-fn cell(s: &str) -> String {
+pub(crate) fn cell(s: &str) -> String {
     if s.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {

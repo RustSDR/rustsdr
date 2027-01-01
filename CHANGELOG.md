@@ -186,6 +186,9 @@ What changed for users, newest first. The git history has the detail.
   issued and the sending station, plus the end of message; the three copies of a burst show once.
 
 ### Decoders improved
+- Digital voice: talkgroup and radio names imported from CSV (dsd-fme's `group.csv`, trunk-recorder's
+  talkgroup and unit tags files, RadioReference downloads) with their tag and category, and the
+  directory exported as CSV.
 - Digital voice: with a squelch on its receiver, the decoder searches for frames only while the
   squelch is open, with 0.5 s before it opened searched first and 1.5 s after it closes, so quiet
   channels cost less CPU.

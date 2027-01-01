@@ -983,6 +983,11 @@ slot "Current call", the most important call on air is the one played) or lock i
 greyed, still listed). Only entries you set are saved, in the settings file; IDs merely heard are
 forgotten when the app closes. Directory › Import reads DSD+ `.groups` / `.radios` files (DSD+
 priority 50 = none, override HIGH = 1, L/O or a negative priority = locked out). Directory ›
+Import CSV reads dsd-fme's `group.csv` (mode B = locked out), trunk-recorder's talkgroup file and
+unit tags (regex unit IDs are skipped), a RadioReference talkgroup download and the app's own export,
+with each talkgroup's tag and category; rows without a protocol column go under the protocol chosen
+beside the button. Export CSV writes the directory with trunk-recorder's column names plus protocol,
+system and kind (priority −1 = locked out). Directory ›
 Download fetches RadioID.net's amateur DMR and NXDN ID lists and DMR repeater list (~25 MB, only
 when pressed; Update asks for changed lists only) into `<config>/radioid/`: unnamed DMR/NXDN IDs
 then show a callsign and first name, Repeaters lists a country's repeaters (click one to listen on
