@@ -182,7 +182,7 @@ pub async fn serve(src: SourceArgs, radio: RadioArgs, interop: InteropArgs, args
     let tls = match (&args.tls_cert, &args.tls_key) {
         (Some(cert), Some(key)) => Some((crate::tls::server_config(cert, key)?, cert.clone())),
         _ if args.tls => {
-            let dir = sdr_mcp::net::config_dir().ok_or("no settings folder for the certificate: give --tls-cert and --tls-key")?.join("tls");
+            let dir = sdr_core::config_dir(None).ok_or("no settings folder for the certificate: give --tls-cert and --tls-key")?.join("tls");
             let (cert, key) = crate::tls::self_signed(&dir)?;
             Some((crate::tls::server_config(&cert, &key)?, cert))
         }
@@ -215,7 +215,7 @@ pub async fn serve(src: SourceArgs, radio: RadioArgs, interop: InteropArgs, args
         }
         None => None,
     };
-    let dir = sdr_mcp::net::config_dir().filter(|_| args.interference_days > 0).map(|d| d.join("serve-interference"));
+    let dir = sdr_core::config_dir(None).filter(|_| args.interference_days > 0).map(|d| d.join("serve-interference"));
     let interference = Arc::new(Mutex::new(crate::interference::Interference::new(dir, args.interference_days)));
     let (gi, gi_mqtt) = (interference.clone(), mqtt.clone());
     let reverse = match &args.reverse_api {

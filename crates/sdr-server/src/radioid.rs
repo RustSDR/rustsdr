@@ -11,7 +11,7 @@ pub struct RadioidArgs {
 }
 
 fn config() -> Result<PathBuf, String> {
-    sdr_mcp::net::config_dir().ok_or_else(|| "no home folder for the settings".to_string())
+    sdr_core::config_dir(None).ok_or_else(|| "no home folder for the settings".to_string())
 }
 
 pub fn run(a: &RadioidArgs) -> Result<(), String> {

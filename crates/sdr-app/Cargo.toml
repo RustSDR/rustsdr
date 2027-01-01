@@ -117,9 +117,10 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 # Presence counter: its daily salt, and UTC time that also works in the browser.
 getrandom = { version = "0.4.4", features = ["wasm_js"] }
 web-time = "1"
-aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
 sha2 = "0.11"
 base64 = "0.23"
+# secrets.json (sdr_mcp::secrets), in the browser too; the MCP server itself is desktop only.
+sdr-mcp = { path = "../sdr-mcp" }
 
 # PNG for saved pictures; JPEG and PNG for DAB slideshow pictures.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
@@ -148,7 +149,6 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 sdr-rig = { path = "../../adapters/rig" }
 sdr-limerfe = { path = "../../adapters/limerfe" }
 sdr-packet = { path = "../../adapters/packet" }
-sdr-mcp = { path = "../sdr-mcp" }
 sdr-bluetooth = { path = "../../adapters/bluetooth" }
 sdr-wifi = { path = "../../adapters/wifi" }
 sdr-beacondb = { path = "../../adapters/beacondb" }

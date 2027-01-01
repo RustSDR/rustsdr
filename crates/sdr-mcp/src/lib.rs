@@ -11,6 +11,7 @@ pub use jobs::recordings_dir;
 mod live;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod net;
+pub mod secrets;
 #[cfg(not(target_arch = "wasm32"))]
 mod session;
 mod tools;

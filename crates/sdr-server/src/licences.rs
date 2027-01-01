@@ -1,7 +1,6 @@
 //! `rustsdr licences`: download a country's licence register, or look up who holds a frequency.
 
 use crate::source::parse_hz;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(clap::Args)]
@@ -23,25 +22,12 @@ pub struct LicencesArgs {
     limit: usize,
 }
 
-/// The same folder the desktop app keeps its settings and downloads in.
-fn config_dir() -> Result<PathBuf, String> {
-    let home = std::env::home_dir().ok_or("no home folder")?;
-    let base = if cfg!(target_os = "macos") {
-        home.join("Library/Application Support")
-    } else if cfg!(windows) {
-        std::env::var_os("APPDATA").map(Into::into).unwrap_or(home)
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME").map(Into::into).unwrap_or(home.join(".config"))
-    };
-    Ok(base.join("rustsdr"))
-}
-
 fn countries() -> String {
     sdr_licences::SOURCES.iter().map(|s| format!("{} ({})", s.id, s.country)).collect::<Vec<_>>().join(", ")
 }
 
 pub fn run(a: &LicencesArgs, stop: &AtomicBool) -> Result<(), String> {
-    let cfg = config_dir()?;
+    let cfg = sdr_core::config_dir(None).ok_or("no home folder")?;
     if a.args[0] == "download" {
         let id = a.args.get(1).ok_or_else(|| format!("which country? {}", countries()))?;
         let src = sdr_licences::find(id).ok_or_else(|| format!("unknown country {id}; known: {}", countries()))?;

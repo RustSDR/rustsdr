@@ -20,7 +20,7 @@ pub fn weights() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("RUSTSDR_MONDRIAN_WEIGHTS") {
         return Some(PathBuf::from(p)).filter(|p| p.is_file());
     }
-    let dir = crate::dir(&crate::config_dir()?);
+    let dir = crate::dir(&sdr_core::config_dir(None)?);
     [FULL.0, LITE.0].into_iter().map(|f| dir.join(f)).find(|p| p.is_file())
 }
 

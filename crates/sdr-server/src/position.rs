@@ -127,7 +127,7 @@ fn fix_text(f: &sdr_position::Fix) -> String {
 }
 
 pub fn run(a: &PositionArgs, stop: &AtomicBool) -> Result<(), String> {
-    let dir = sdr_mcp::net::config_dir().map(|d| d.join("position"));
+    let dir = sdr_core::config_dir(None).map(|d| d.join("position"));
     let r = measure(a, dir.as_deref(), stop)?;
     if a.json {
         println!("{}", serde_json::to_string_pretty(&r).map_err(|e| e.to_string())?);

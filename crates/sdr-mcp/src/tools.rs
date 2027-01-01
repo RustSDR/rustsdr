@@ -1075,7 +1075,7 @@ fn radar_in(dir: &std::path::Path, a: &Value) -> Result<Value, String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn radioid_lookup(a: &Value) -> Result<Value, String> {
-    let cfg = crate::net::config_dir().ok_or("no settings folder")?;
+    let cfg = sdr_core::config_dir(None).ok_or("no settings folder")?;
     radioid_in(&cfg, a)
 }
 
@@ -1134,7 +1134,7 @@ fn licence_lookup(_a: &Value) -> Result<Value, String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn licence_lookup(a: &Value) -> Result<Value, String> {
-    let cfg = crate::net::config_dir().ok_or("no settings folder")?;
+    let cfg = sdr_core::config_dir(None).ok_or("no settings folder")?;
     licence_in(&cfg, a)
 }
 
@@ -1188,7 +1188,7 @@ fn signal_database(config: &std::path::Path) -> std::sync::Arc<Vec<sdr_sigid::Si
 fn identify_signal(a: &Value) -> Result<Value, String> {
     let hz = need(a, "frequency_hz")?;
     #[cfg(not(target_arch = "wasm32"))]
-    let all = crate::net::config_dir()
+    let all = sdr_core::config_dir(None)
         .map(|c| signal_database(&c))
         .unwrap_or_default();
     #[cfg(target_arch = "wasm32")]
@@ -1320,7 +1320,7 @@ pub(crate) fn call(
         // Installing a library and opening a serial port need a desktop; the browser build has neither.
         #[cfg(not(target_arch = "wasm32"))]
         "freedv_install" => (|| {
-            let config = sdr_freedv::config_dir().ok_or("no home folder for the settings")?;
+            let config = sdr_core::config_dir(None).ok_or("no home folder for the settings")?;
             if let Some(v) = sdr_freedv::install::installed(&config) {
                 return Ok(json!({ "installed": v, "library": sdr_freedv::library(), "already": true }));
             }

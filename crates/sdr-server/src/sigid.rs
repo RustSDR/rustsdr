@@ -24,7 +24,7 @@ pub struct SigidArgs {
 }
 
 pub fn run(a: &SigidArgs, stop: &AtomicBool) -> Result<(), String> {
-    let config = sdr_mcp::net::config_dir().ok_or("no home folder for the settings")?;
+    let config = sdr_core::config_dir(None).ok_or("no home folder for the settings")?;
     if a.what.as_deref() == Some("download") {
         let started = std::time::Instant::now();
         let tag = fetch::latest()?;

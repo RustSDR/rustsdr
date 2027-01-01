@@ -34,19 +34,6 @@ pub const LIB_FILE: &str = if cfg!(target_os = "macos") {
 pub const MODEM_RATE: f64 = 8_000.0;
 pub const SPEECH_RATE: f64 = 16_000.0;
 
-/// RustSDR's per-user settings folder (the same as `sdr_mcp::net::config_dir` and the app's).
-pub fn config_dir() -> Option<PathBuf> {
-    let home = std::env::home_dir()?;
-    let base = if cfg!(target_os = "macos") {
-        home.join("Library/Application Support")
-    } else if cfg!(windows) {
-        std::env::var_os("APPDATA").map(Into::into).unwrap_or(home)
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME").map(Into::into).unwrap_or(home.join(".config"))
-    };
-    Some(base.join("rustsdr"))
-}
-
 /// Where the library lives: `<settings>/freedv/`.
 pub fn dir(config: &Path) -> PathBuf {
     config.join("freedv")
@@ -57,7 +44,7 @@ pub fn library() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("RUSTSDR_RADE_LIB") {
         return Some(PathBuf::from(p)).filter(|p| p.is_file());
     }
-    Some(dir(&config_dir()?).join(LIB_FILE)).filter(|p| p.is_file())
+    Some(dir(&sdr_core::config_dir(None)?).join(LIB_FILE)).filter(|p| p.is_file())
 }
 
 /// What to tell someone who has no decoder yet.

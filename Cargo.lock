@@ -5464,7 +5464,6 @@ dependencies = [
 name = "sdr-app"
 version = "0.1.0"
 dependencies = [
- "aes-gcm",
  "base64 0.23.1",
  "block2 0.6.2",
  "chrono",
@@ -6460,7 +6459,9 @@ dependencies = [
 name = "sdr-mcp"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "axum",
+ "base64 0.23.1",
  "getrandom 0.4.4",
  "reqwest",
  "sdr-ch-analyser",
@@ -6480,6 +6481,7 @@ dependencies = [
  "sdr-sigid",
  "sdr-vna",
  "serde_json",
+ "sha2 0.11.3",
  "tokio",
 ]
 

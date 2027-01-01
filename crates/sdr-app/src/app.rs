@@ -4512,17 +4512,7 @@ pub fn instance_name_ok(name: &str) -> bool {
 
 /// Per-user config folder for RustSDR (settings, map tile cache); `rustsdr-NAME` for a named instance.
 pub(crate) fn config_dir() -> Option<std::path::PathBuf> {
-    let home = std::env::home_dir()?;
-    let base = if cfg!(target_os = "macos") {
-        home.join("Library/Application Support")
-    } else if cfg!(windows) {
-        std::env::var_os("APPDATA").map(Into::into).unwrap_or(home)
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(Into::into)
-            .unwrap_or(home.join(".config"))
-    };
-    Some(base.join(INSTANCE.get().map_or_else(|| "rustsdr".to_string(), |n| format!("rustsdr-{n}"))))
+    sdr_core::config_dir(INSTANCE.get().map(String::as_str))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -13,7 +13,7 @@ pub struct FreedvArgs {
 }
 
 pub fn run(a: &FreedvArgs, stop: &AtomicBool) -> Result<(), String> {
-    let config = sdr_freedv::config_dir().ok_or("no home folder for the settings")?;
+    let config = sdr_core::config_dir(None).ok_or("no home folder for the settings")?;
     match a.what.as_str() {
         "install" => {
             let started = std::time::Instant::now();

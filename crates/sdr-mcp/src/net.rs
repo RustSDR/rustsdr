@@ -1,7 +1,7 @@
 //! Transports: stdio (one JSON-RPC message per line), Streamable HTTP (POST /mcp answered with
 //! JSON; bearer token required) and the stdio↔HTTP bridge behind `rustsdr mcp --connect`.
 
-use crate::{Mcp, TOKEN_KEY};
+use crate::Mcp;
 use axum::Router;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, Uri, header};
@@ -10,30 +10,11 @@ use axum::routing::post;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::Arc;
-
-/// RustSDR's per-user config folder (the same as the desktop app's).
-pub fn config_dir() -> Option<PathBuf> {
-    let home = std::env::home_dir()?;
-    let base = if cfg!(target_os = "macos") {
-        home.join("Library/Application Support")
-    } else if cfg!(windows) {
-        std::env::var_os("APPDATA").map(Into::into).unwrap_or(home)
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(Into::into)
-            .unwrap_or(home.join(".config"))
-    };
-    Some(base.join("rustsdr"))
-}
 
 /// The app's MCP token from `secrets.json` (a 0600 file the app writes), if it made one.
 pub fn load_token() -> Option<String> {
-    let text = std::fs::read_to_string(config_dir()?.join("secrets.json")).ok()?;
-    serde_json::from_str::<Value>(&text).ok()?[TOKEN_KEY]
-        .as_str()
-        .map(str::to_string)
+    crate::secrets::token(&std::fs::read_to_string(sdr_core::config_dir(None)?.join("secrets.json")).ok()?)
 }
 
 /// 128 random bits as hex.

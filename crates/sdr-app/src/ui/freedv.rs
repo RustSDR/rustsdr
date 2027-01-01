@@ -74,7 +74,7 @@ mod install {
 
     /// Runs `work` (an install into the settings folder, reporting its steps) on a thread.
     pub fn start(ctx: egui::Context, work: impl FnOnce(&Path, &mut dyn FnMut(&str)) -> Result<PathBuf, String> + Send + 'static) {
-        let Some(config) = sdr_freedv::config_dir() else {
+        let Some(config) = sdr_core::config_dir(None) else {
             JOB.lock().unwrap().result = Some(Err("no home folder for the settings".into()));
             return;
         };

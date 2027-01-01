@@ -20,13 +20,20 @@ sdr-vna = { path = "../../adapters/vna" }
 sdr-sigid = { path = "../../adapters/sigid" }
 sdr-freedv = { path = "../../adapters/freedv" }
 serde_json.workspace = true
+# secrets.json (crate::secrets): AES-256-GCM, its key from SHA-256, base64 in the file.
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
+sha2 = "0.11"
+base64 = "0.23"
+getrandom = "0.4.4"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.4.4", features = ["wasm_js"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { version = "1.54.2", features = ["rt", "net", "sync"] }
 sdr-radar = { path = "../sdr-radar" }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
-getrandom = "0.4.4"
 sdr-radioid = { path = "../../adapters/radioid" }
 sdr-licences = { path = "../../adapters/licences" }
 

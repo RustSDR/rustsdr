@@ -99,6 +99,20 @@ pub trait Device: Send {
     }
 }
 
+/// RustSDR's per-user settings folder, the same for the app and the command line; `rustsdr-NAME` for
+/// a named app instance (`sdr-app --instance NAME`).
+pub fn config_dir(instance: Option<&str>) -> Option<std::path::PathBuf> {
+    let home = std::env::home_dir()?;
+    let base = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else if cfg!(windows) {
+        std::env::var_os("APPDATA").map(Into::into).unwrap_or(home)
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME").map(Into::into).unwrap_or(home.join(".config"))
+    };
+    Some(base.join(instance.map_or_else(|| "rustsdr".to_string(), |n| format!("rustsdr-{n}"))))
+}
+
 /// "4.625 MHz", "12.5 kHz", "300 Hz": as few digits as the value needs.
 pub fn format_hz(hz: f64) -> String {
     let (v, unit) = match hz.abs() {
