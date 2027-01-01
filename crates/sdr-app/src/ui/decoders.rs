@@ -1661,6 +1661,14 @@ impl App {
 
     /// A decoded event; `sid` is the device's stable ID the decoder sent with it (taken out of `p`).
     pub(crate) fn on_decoded(&mut self, kind: &str, mut p: Value, sid: Option<String>) {
+        // One ACARS/VDL2/HFDL message heard by several receivers is one row: a copy only adds where.
+        if matches!(kind, "acars" | "hfdl") {
+            let device = self.rig.device.as_ref().map_or("This radio", |d| d.label.as_str());
+            let by = format!("{device} {}", p["source"].as_str().unwrap_or(kind).to_uppercase());
+            if self.acars_copies.heard(&p, &by, unix_now()) {
+                return;
+            }
+        }
         // nRF24 channel k is 2400 + k MHz; the plugin does not know where it is tuned.
         if kind == "nrf24"
             && let Some(dial) = self.decoder_dial()
@@ -4225,6 +4233,7 @@ impl App {
                 }
                 let f = st.filter.trim().to_uppercase();
                 let hide_link = matches!(id, "acars" | "hfdl") && !st.show_link_level;
+                let copies = matches!(id, "acars" | "hfdl").then_some(&self.acars_copies);
                 // Pick out phone numbers in the message decoders the item names (pager, ACARS, and
                 // SMS over trunked radio); the ham text modes rarely carry them, so leave them be.
                 let phones = matches!(id, "pager" | "acars" | "hfdl" | "tetra" | "digital" | "stdc");
@@ -4258,6 +4267,10 @@ impl App {
                         if r.clicked() {
                             picked = Some(raw.clone());
                             st.tab = DecTab::Send;
+                        }
+                        if let Some(by) = copies.map(|c| c.heard_by(raw)).filter(|by| by.len() > 1) {
+                            ui.label(RichText::new(format!("heard by {}", by.join(", "))).small().color(theme::TEXT_DIM))
+                                .on_hover_text("The same message came from several of your receivers (radio tabs, a Pi node, or ACARS and VDL2) within a minute; it is listed once.");
                         }
                         if phones {
                             for ph in sdr_dsp::phone::scan(line) {

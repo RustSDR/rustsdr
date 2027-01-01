@@ -201,6 +201,9 @@ What changed for users, newest first. The git history has the detail.
   issued and the sending station, plus the end of message; the three copies of a burst show once.
 
 ### Decoders improved
+- ACARS, VDL2 and HFDL: one message heard by several of your receivers within a minute (radio
+  tabs, a Pi node, or ACARS and VDL2 carrying the same text) is one row, with "heard by" naming each
+  receiver, instead of a row per copy.
 - NCDXF beacons checked by their keying: the CW skimmer compares each signal's level over every 10 s
   UTC slot with each of the 18 beacons' callsign and dashes, names one only when its callsign fits
   clearly and better than every other's, and says which of its 100, 10, 1 and 0.1 W dashes were

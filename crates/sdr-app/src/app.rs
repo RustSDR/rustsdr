@@ -494,6 +494,8 @@ pub struct App {
     /// Aircraft, ships and this receiver counted per map cell per hour and day, with the share
     /// degraded; closed cells go to the interference folder; and the UTC day it was last pruned.
     pub(crate) gnss_cells: sdr_session::gnss_cells::Cells,
+    /// ACARS, VDL2 and HFDL messages heard across every receiver, so copies merge into one row.
+    pub(crate) acars_copies: sdr_ch_acars::message::Copies,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) gnss_cells_pruned: i64,
     pub(crate) schedule: crate::ui::schedule::Schedule,
@@ -783,6 +785,7 @@ impl App {
             fisb_map: Default::default(),
             gnss: Default::default(),
             gnss_cells: Default::default(),
+            acars_copies: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             gnss_cells_pruned: 0,
             flow: Default::default(),

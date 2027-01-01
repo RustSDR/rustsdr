@@ -196,9 +196,89 @@ pub fn is_link_level(label: &str) -> bool {
     LINK_LEVEL_LABELS.contains(&label)
 }
 
+/// A second copy of one message within this long (s) is the same message: several receivers, or
+/// ACARS and VDL2 carrying it, hear it within seconds.
+pub const COPY_WINDOW_S: f64 = 60.0;
+/// Messages remembered for merging copies and for their "heard by".
+const MAX_COPIES: usize = 5_000;
+
+/// The key that merges copies of a message event: who sent it (registration without its padding
+/// dots, else flight, else ICAO address), its label and a hash of its text (whitespace folded).
+/// `None` without a label or a sender.
+pub fn copy_key(p: &serde_json::Value) -> Option<String> {
+    use std::hash::{Hash, Hasher};
+    let s = |k: &str| p[k].as_str().map(|v| v.trim().trim_start_matches('.').to_ascii_uppercase()).filter(|v| !v.is_empty());
+    let who = s("reg").or_else(|| s("flight")).or_else(|| s("icao"))?;
+    let label = s("label")?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    p["text"].as_str().unwrap_or("").split_whitespace().for_each(|w| w.hash(&mut h));
+    Some(format!("{who}|{label}|{:016x}", h.finish()))
+}
+
+/// Copies of one message heard by several receivers (radio tabs, a Pi node, or ACARS and VDL2):
+/// the first is kept and the later ones only add where they were heard.
+#[derive(Default)]
+pub struct Copies {
+    /// Key → when first heard and where, first first.
+    seen: std::collections::HashMap<String, (f64, Vec<String>)>,
+}
+
+impl Copies {
+    /// Message `p` heard by `by` at `now` (seconds). Returns whether it is a copy of one heard within
+    /// [`COPY_WINDOW_S`], to be merged into that one's row rather than listed again.
+    pub fn heard(&mut self, p: &serde_json::Value, by: &str, now: f64) -> bool {
+        let Some(key) = copy_key(p) else { return false };
+        if let Some((t, by_list)) = self.seen.get_mut(&key)
+            && now - *t <= COPY_WINDOW_S
+        {
+            if !by_list.iter().any(|b| b == by) {
+                by_list.push(by.to_string());
+            }
+            return true;
+        }
+        if self.seen.len() >= MAX_COPIES {
+            let mut times: Vec<f64> = self.seen.values().map(|v| v.0).collect();
+            times.sort_by(f64::total_cmp);
+            let cut = times[times.len() / 2];
+            self.seen.retain(|_, v| v.0 > cut);
+        }
+        self.seen.insert(key, (now, vec![by.to_string()]));
+        false
+    }
+
+    /// Where message `p` was heard, first first (empty if not remembered).
+    pub fn heard_by(&self, p: &serde_json::Value) -> &[String] {
+        copy_key(p).and_then(|k| self.seen.get(&k)).map_or(&[], |v| &v.1)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copies_from_several_receivers_are_one_message() {
+        use serde_json::json;
+        let mut c = Copies::default();
+        let acars = json!({ "source": "acars", "reg": ".SE-ROA", "flight": "SK0123", "label": "H1", "text": "POS N55 E012\r\n" });
+        let vdl2 = json!({ "source": "vdl2", "reg": "SE-ROA", "flight": "SK0123", "label": "H1", "text": "POS N55  E012" });
+        assert!(!c.heard(&acars, "RTL-SDR ACARS", 100.0));
+        // The same message over VDL2 and from a second tab: merged, each place listed once.
+        assert!(c.heard(&vdl2, "Airspy VDL2", 102.0));
+        assert!(c.heard(&acars, "Pi node ACARS", 103.0));
+        assert!(c.heard(&acars, "Pi node ACARS", 104.0));
+        assert_eq!(c.heard_by(&acars), ["RTL-SDR ACARS", "Airspy VDL2", "Pi node ACARS"]);
+        // Another text, label or aircraft is its own message.
+        assert!(!c.heard(&json!({ "reg": "SE-ROA", "label": "H1", "text": "POS N56 E012" }), "RTL-SDR ACARS", 105.0));
+        assert!(!c.heard(&json!({ "reg": "SE-ROA", "label": "5Z", "text": "POS N55 E012" }), "RTL-SDR ACARS", 105.0));
+        assert!(!c.heard(&json!({ "reg": "SE-ROB", "label": "H1", "text": "POS N55 E012" }), "RTL-SDR ACARS", 105.0));
+        // The same text again after the window is a new message.
+        assert!(!c.heard(&acars, "RTL-SDR ACARS", 100.0 + COPY_WINDOW_S + 1.0));
+        assert_eq!(c.heard_by(&acars), ["RTL-SDR ACARS"]);
+        // Without a label or a sender there is nothing to merge on.
+        assert!(!c.heard(&json!({ "text": "squitter" }), "x", 200.0));
+        assert!(!c.heard(&json!({ "text": "squitter" }), "y", 200.0));
+    }
 
     #[test]
     fn parity_is_odd() {

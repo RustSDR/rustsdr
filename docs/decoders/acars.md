@@ -29,6 +29,8 @@ In Denmark you hear aircraft around Copenhagen Airport (Kastrup) and Billund, an
 
 Each message shows whether it came by ACARS, VDL2 or AERO (satellite), the aircraft registration, flight number, message label and the text. Messages that span several blocks are joined; damaged ones are marked. VDL2 and aero messages also carry the aircraft's ICAO address, and a filter box shows only messages for one registration, flight or address. If ADS-B runs in another tab, the aircraft list on the map shows the latest ACARS messages for each plane. An ADS-C position report (the automatic reports aircraft send over the oceans) puts the plane on the map, marked as relayed by its ground station. The satellite P-channel carries only ground-to-aircraft traffic, so ADS-C positions mostly come from VDL2 and ACARS.
 
+The same message heard by several of your receivers within a minute (ACARS in one radio tab and VDL2 in another, or a Pi node beside the desktop) is listed once, with "heard by" naming each receiver and mode. Copies are matched on the registration (else flight or address), the label and the text. HFDL messages are merged the same way.
+
 ## Scan
 
 *🔍 Scan bands* on the card listens 21 s on each band in its list (bands close together at once) and lists those where something was decoded; click one to start the decoder there. The radio is busy until it is done. Without a scan, pick 131.725 MHz for ACARS or 136.975 MHz for VDL2 to start.
