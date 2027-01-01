@@ -14,6 +14,7 @@ pub mod cell_track;
 pub mod followers;
 pub mod fpv;
 pub mod gnss;
+pub mod gnss_cells;
 pub mod gnss_health;
 pub mod history;
 pub mod landmask;

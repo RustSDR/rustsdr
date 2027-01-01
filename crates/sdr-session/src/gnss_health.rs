@@ -84,6 +84,11 @@ impl Health {
     pub fn clock_jumped(&self) -> bool {
         self.clock_jumped
     }
+
+    /// Any of the three signs now: jammed, a position teleport or a clock jump.
+    pub fn degraded(&self) -> bool {
+        self.jammed || self.teleported || self.clock_jumped
+    }
 }
 
 /// Great-circle distance in metres.

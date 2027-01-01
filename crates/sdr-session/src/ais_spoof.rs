@@ -114,13 +114,16 @@ fn nm_between(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
 }
 
 impl Spoof {
-    /// Feed one ship position report; flag the ship if it jumped impossibly far since its last one.
-    pub fn observe(&mut self, r: &Report) {
+    /// Feed one ship position report; flag the ship if it jumped impossibly far since its last one,
+    /// circles in place, piles up on one point or sits on land. Returns whether this report was flagged.
+    pub fn observe(&mut self, r: &Report) -> bool {
+        let mut bad = false;
         if let Some(&(plat, plon, pt)) = self.last.get(&r.mmsi) {
             let dt = r.now - pt;
             let nm = nm_between(plat, plon, r.lat, r.lon);
             if dt > 0.0 && nm > MIN_JUMP_NM && nm / (dt / 3600.0) > MAX_KN {
                 self.areas.flag(&r.mmsi.to_string(), r.lat, r.lon, r.now);
+                bad = true;
             }
             // The ship left its old fine cell.
             let old = fine_cell(plat, plon);
@@ -147,6 +150,7 @@ impl Spoof {
         }
         if circling(track) {
             self.areas.flag(&r.mmsi.to_string(), r.lat, r.lon, r.now);
+            bad = true;
         }
         // Pile-up: too many distinct ships on one exact point.
         let set = self.pile.entry(fine_cell(r.lat, r.lon)).or_default();
@@ -156,12 +160,15 @@ impl Spoof {
             for m in ids {
                 self.areas.flag(&m.to_string(), r.lat, r.lon, r.now);
             }
+            bad = true;
         }
         // Land-stranding: a ship reporting a position on land. The two-ship threshold suppresses a
         // lone near-shore false positive from the coarse coastline.
         if self.land.as_ref().is_some_and(|l| l.on_land(r.lat, r.lon)) {
             self.areas.flag(&r.mmsi.to_string(), r.lat, r.lon, r.now);
+            bad = true;
         }
+        bad
     }
 
     /// Give the land-stranding check a coastline (or take it away with `None`).

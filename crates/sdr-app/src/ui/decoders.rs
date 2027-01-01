@@ -1784,8 +1784,9 @@ impl App {
                 if let (Some(la), Some(lo)) = (p["lat"].as_f64(), p["lon"].as_f64()) {
                     (s.lat, s.lon) = (Some(la), Some(lo));
                     if let Ok(mmsi_n) = mmsi.parse::<u32>() {
-                        st.ais_spoof.observe(&sdr_session::ais_spoof::Report { mmsi: mmsi_n, lat: la, lon: lo, now });
+                        let bad = st.ais_spoof.observe(&sdr_session::ais_spoof::Report { mmsi: mmsi_n, lat: la, lon: lo, now });
                         st.ais_spoof.tick(now);
+                        self.gnss_cells.observe(sdr_session::gnss_cells::Kind::Ship, &mmsi, la, lo, bad, unix_now());
                     }
                 }
                 let mut what = Vec::new();
@@ -1853,6 +1854,7 @@ impl App {
                 st.gnss.on_event(p.clone(), now);
                 // The computed fix is the user's own position: drop a single marker on the map.
                 if let (Some(la), Some(lo)) = (p["fix"]["lat"].as_f64(), p["fix"]["lon"].as_f64()) {
+                    self.gnss_cells.observe(sdr_session::gnss_cells::Kind::Station, "this receiver", la, lo, st.gnss.health.degraded(), unix_now());
                     let s = st.stations.entry("gnss fix".into()).or_insert_with(|| Station::new("Your position (GNSS)".into(), "gnss", now));
                     (s.lat, s.lon, s.seen) = (Some(la), Some(lo), now);
                     s.count += 1;

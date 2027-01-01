@@ -126,6 +126,11 @@ What changed for users, newest first. The git history has the detail.
   Earth 1:50m, public domain), and two or more ships on land open an area. (ADS-B reads both integrity (NIC) and
   accuracy (NACp), and the GNSS-minus-barometric height difference from the velocity message, shown
   on each aircraft's details.)
+- GNSS interference cells: every aircraft, ship and this receiver's own GNSS fix is counted per map
+  cell (the coverage heat map's 5 km cells) for each hour and each day, with how many had a degraded
+  position and a level (none, some, much). Closed hours and days are kept on this computer for 30
+  days by default, set beside the NIC threshold in the aircraft Map's Layers menu, so a receiver left
+  running for months keeps a bounded history.
 - "What is this signal?" now recognises a swept-chirp jammer — a tone sweeping tens of MHz many
   times a second, the cheap kind sold to block GPS — and says how wide and how fast it sweeps, with
   a louder warning when it sits on a GNSS band (around 1575, 1227 or 1176 MHz). Point the analyser at

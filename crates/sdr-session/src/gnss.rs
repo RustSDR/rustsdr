@@ -154,11 +154,14 @@ impl Interference {
     }
 
     /// Feed one aircraft position-quality reading. Only degraded ones matter — a low integrity (NIC),
-    /// a low accuracy (NACp), or a large GNSS-minus-barometric height difference.
-    pub fn observe(&mut self, r: &Report) {
-        if r.nic <= self.bad_nic || r.nacp.is_some_and(|n| n <= self.bad_nic) || r.baro_gnss_ft.is_some_and(|d| d.abs() >= DRIFT_FT) {
+    /// a low accuracy (NACp), or a large GNSS-minus-barometric height difference. Returns whether this
+    /// reading was degraded.
+    pub fn observe(&mut self, r: &Report) -> bool {
+        let bad = r.nic <= self.bad_nic || r.nacp.is_some_and(|n| n <= self.bad_nic) || r.baro_gnss_ft.is_some_and(|d| d.abs() >= DRIFT_FT);
+        if bad {
             self.areas.flag(&r.icao, r.lat, r.lon, r.now);
         }
+        bad
     }
 
     pub fn tick(&mut self, now: f64) {

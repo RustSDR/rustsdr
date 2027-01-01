@@ -597,13 +597,31 @@ impl App {
             // A low integrity (NIC) or accuracy (NACp), or a large GNSS-vs-barometric height
             // difference, is a degraded GNSS fix: feed the interference map.
             self.gnss.set_threshold(self.prefs.gnss_bad_nic.unwrap_or(4));
-            if a.nic.is_some() || a.nac_p.is_some() || a.gnss_baro_ft.is_some() {
-                self.gnss.observe(&sdr_session::gnss::Report { icao: a.icao.clone(), lat, lon, nic: a.nic.unwrap_or(15), nacp: a.nac_p, baro_gnss_ft: a.gnss_baro_ft, now });
-            }
+            let bad = (a.nic.is_some() || a.nac_p.is_some() || a.gnss_baro_ft.is_some())
+                && self.gnss.observe(&sdr_session::gnss::Report { icao: a.icao.clone(), lat, lon, nic: a.nic.unwrap_or(15), nacp: a.nac_p, baro_gnss_ft: a.gnss_baro_ft, now });
             self.gnss.tick(now);
+            self.gnss_cells.observe(sdr_session::gnss_cells::Kind::Aircraft, &a.icao, lat, lon, bad, super::decoders::unix_now());
         }
         p.a = a;
         p.seen = now;
+    }
+
+    /// Writes the GNSS interference cells of each closed hour and day to the interference folder,
+    /// and once a day deletes the days past the number kept.
+    pub(crate) fn gnss_cells_store(&mut self) {
+        let now = super::decoders::unix_now();
+        let closed = self.gnss_cells.take_closed(now);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(dir) = crate::app::config_dir().map(|d| d.join("interference")) {
+            let _ = sdr_session::gnss_cells::disk::append(&dir, &closed);
+            let day = (now as i64).div_euclid(sdr_session::gnss_cells::DAY);
+            if day != self.gnss_cells_pruned {
+                self.gnss_cells_pruned = day;
+                let _ = sdr_session::gnss_cells::disk::prune(&dir, now, self.prefs.gnss_cells_days.unwrap_or(30));
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = closed;
     }
 
     /// An empty map's journey: on a radio it starts here; otherwise the demo radio opens and it
@@ -952,6 +970,14 @@ impl App {
                                         ui.label("GNSS interference below NIC").on_hover_text("An aircraft's position counts as degraded when its navigation integrity category (NIC) is at or below this. Higher flags more; the map marks an area in red where several aircraft are degraded at once. Red ⚠ is ongoing, faded has ended.");
                                         if ui.add(egui::DragValue::new(&mut nic).range(0..=10)).changed() {
                                             self.prefs.gnss_bad_nic = Some(nic);
+                                        }
+                                    });
+                                    #[cfg(not(target_arch = "wasm32"))]
+                                    ui.horizontal(|ui| {
+                                        let mut days = self.prefs.gnss_cells_days.unwrap_or(30);
+                                        ui.label("Keep interference cells").on_hover_text("Aircraft, ships and this receiver are counted per map cell for each hour and day, with how many had a degraded GNSS position. Closed hours and days are kept on this computer for this many days, then the oldest day is deleted.");
+                                        if ui.add(egui::DragValue::new(&mut days).range(1..=3650).suffix(" days")).changed() {
+                                            self.prefs.gnss_cells_days = Some(days);
                                         }
                                     });
                                 }

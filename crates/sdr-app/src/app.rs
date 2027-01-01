@@ -491,6 +491,11 @@ pub struct App {
     pub(crate) fisb_map: crate::ui::aircraft::FisbMap,
     /// Possible GNSS interference, from aircraft reporting a degraded position; shown on the Map.
     pub(crate) gnss: sdr_session::gnss::Interference,
+    /// Aircraft, ships and this receiver counted per map cell per hour and day, with the share
+    /// degraded; closed cells go to the interference folder; and the UTC day it was last pruned.
+    pub(crate) gnss_cells: sdr_session::gnss_cells::Cells,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) gnss_cells_pruned: i64,
     pub(crate) schedule: crate::ui::schedule::Schedule,
     pub(crate) flow: crate::ui::flow::FlowView,
     pub(crate) workbench: crate::ui::workbench::Workbench,
@@ -777,6 +782,9 @@ impl App {
             heat: Default::default(),
             fisb_map: Default::default(),
             gnss: Default::default(),
+            gnss_cells: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            gnss_cells_pruned: 0,
             flow: Default::default(),
             workbench: Default::default(),
             schedule: Default::default(),
@@ -4669,6 +4677,9 @@ pub(crate) struct Prefs {
     /// integrity category is at or below this; None means the default (4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) gnss_bad_nic: Option<u8>,
+    /// Days of GNSS interference cells kept on disk; None means the default (30).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) gnss_cells_days: Option<u32>,
     /// Watch areas drawn on the Map (circles, polygons, corridors).
     pub(crate) watch_areas: Vec<sdr_session::areas::Area>,
     /// Mobile cells heard at your places over your own scans, with their estimated tower positions
@@ -4900,6 +4911,7 @@ impl eframe::App for App {
         self.narrow_mode_sync();
         // Keep the AIS land-stranding check pointed at the downloaded coastline (cheap Arc clone).
         self.rig.dec.ais_spoof.set_land(self.mapdata.land.clone());
+        self.gnss_cells_store();
         self.sonde_freq_sync();
         for e in sdr_catalog::take_errors() {
             self.error(e);
