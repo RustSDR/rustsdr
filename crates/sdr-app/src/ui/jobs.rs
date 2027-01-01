@@ -73,37 +73,44 @@ impl App {
                 if !theme::fold(ui, group, "") {
                     continue;
                 }
-                // Top-aligned, so the cards of a row line up.
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP).with_main_wrap(true), |ui| {
-                    ui.spacing_mut().item_spacing = Vec2::splat(8.0);
-                    for &(key, label, tip, _) in super::winctl::TOOLS.iter().filter(|t| t.3 == group) {
-                        let what = tip.split_once(": ").map_or(tip, |t| t.1);
-                        let what = what[..1].to_uppercase() + &what[1..];
-                        let (icon, name) = label.split_once(' ').unwrap_or(("", label));
-                        let on = running(self, key);
-                        let frame = egui::Frame::new().fill(*theme::RAISED).inner_margin(12);
-                        let card = theme::clickable(ui, frame, true, label, |ui| {
-                            ui.set_width(280.0);
-                            ui.set_min_height(52.0);
-                            ui.horizontal(|ui| {
-                                ui.add_sized([34.0, 34.0], egui::Label::new(RichText::new(icon).size(24.0).color(*theme::ACCENT)).selectable(false));
-                                ui.vertical(|ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.add(egui::Label::new(RichText::new(name).size(15.0).strong()).selectable(false));
-                                        if on {
-                                            ui.label(RichText::new("• running").small().color(theme::GOOD));
-                                        }
+                // Rows counted by hand: egui cannot wrap a framed card, whose width it learns only
+                // after placing it, so the last card of a full row ran off the edge.
+                let cards: Vec<_> = super::winctl::TOOLS.iter().filter(|t| t.3 == group).collect();
+                let per_row = ((ui.available_width() + 8.0) / (280.0 + 24.0 + 8.0)).max(1.0) as usize;
+                for row in cards.chunks(per_row) {
+                    // Top-aligned, so the cards of a row line up.
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
+                        ui.spacing_mut().item_spacing = Vec2::splat(8.0);
+                        for &&(key, label, tip, _) in row {
+                            let what = tip.split_once(": ").map_or(tip, |t| t.1);
+                            let what = what[..1].to_uppercase() + &what[1..];
+                            let (icon, name) = label.split_once(' ').unwrap_or(("", label));
+                            let on = running(self, key);
+                            let frame = egui::Frame::new().fill(*theme::RAISED).inner_margin(12);
+                            let card = theme::clickable(ui, frame, true, label, |ui| {
+                                ui.set_width(280.0);
+                                ui.set_min_height(52.0);
+                                ui.horizontal(|ui| {
+                                    ui.add_sized([34.0, 34.0], egui::Label::new(RichText::new(icon).size(24.0).color(*theme::ACCENT)).selectable(false));
+                                    ui.vertical(|ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.add(egui::Label::new(RichText::new(name).size(15.0).strong()).selectable(false));
+                                            if on {
+                                                ui.label(RichText::new("• running").small().color(theme::GOOD));
+                                            }
+                                        });
+                                        // One line; all of it on hover.
+                                        ui.add(egui::Label::new(RichText::new(what).small().color(theme::TEXT_DIM)).truncate().selectable(false));
                                     });
-                                    // One line; all of it on hover.
-                                    ui.add(egui::Label::new(RichText::new(what).small().color(theme::TEXT_DIM)).truncate().selectable(false));
                                 });
                             });
-                        });
-                        if card.on_hover_text(tip).clicked() {
-                            self.go_to(key);
+                            if card.on_hover_text(tip).clicked() {
+                                self.go_to(key);
+                            }
                         }
-                    }
-                });
+                    });
+                    ui.add_space(8.0);
+                }
             }
         });
     }
