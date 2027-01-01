@@ -21,13 +21,14 @@
 //! - `dab_slide` {sid, name, mime, data_b64}: a slideshow picture (JPEG or PNG) from MOT ([`mot`]),
 //!   from X-PAD or the service's own packet-mode sub-channel, at its TriggerTime by the ensemble time.
 //! - `dab_journaline` {sid, id, kind, static, title, items: [{target, label}], text}: one Journaline
-//!   text object ([`journaline`], TS 102 979) from the playing service's X-PAD MOT; object id 0 is the
+//!   text object ([`journaline`], TS 102 979) from the playing service's X-PAD MOT, or from a
+//!   packet-mode Journaline component (the playing service's own, else the ensemble's); object id 0 is the
 //!   root menu, `items` are menu links to other object ids, `text` is a message body or list lines.
 //! - `dab_tii` {eid, main, sub, level_db, delay_us, delay_ok} per transmitter heard, every 1.5 s:
 //!   `delay_us` is its arrival after the earliest transmitter whose delay counts (`delay_ok`),
 //!   from the impulse response averaged over about 3 s ([`tii`]).
 //! - `dab_status` {sync, snr_db, fic_ok_ratio, freq_offset_hz, playing, audio, superframe_sync, error} 2×/s.
-// shortcut: packet-mode data is read for SPI and the playing service's slideshow only, and no
+// shortcut: packet-mode data is read for SPI, the playing service's slideshow and Journaline only, and no
 // reconfiguration handling beyond re-reading FIG 0/1.
 
 pub mod dabplus;
@@ -115,6 +116,9 @@ struct Player {
     slides: Option<(fic::PacketComponent, msc::Decoder, msc::Packets)>,
     /// Journaline decoded from the same X-PAD MOT data groups as the slideshow.
     jnl: journaline::Journaline,
+    /// A Journaline packet-mode component (FIG 0/13 user application 0x44A), whose data groups
+    /// join the X-PAD ones.
+    jnl_packets: Option<(fic::PacketComponent, msc::Decoder, msc::Packets)>,
     audio: String,
 }
 
@@ -341,21 +345,30 @@ impl Dab {
             mot: mot::Mot::default(),
             slides: None,
             jnl: journaline::Journaline::default(),
+            jnl_packets: None,
             audio,
         });
     }
 
-    /// Starts reading the playing service's slideshow sub-channel once FIG 0/3, 0/13 (and 0/8) name it.
+    /// Starts reading the playing service's slideshow sub-channel, and a Journaline one (the
+    /// service's own, else a Journaline data service of the ensemble), once FIG 0/3, 0/13 (and
+    /// 0/8) name them.
     fn select_slides(&mut self) {
         let Some(p) = &mut self.player else { return };
-        let Some((_, pc)) = self.ens.find_app(fic::UA_SLIDESHOW, Some(p.sid)) else { return };
-        if !pc.data_groups || p.slides.as_ref().is_some_and(|s| s.0 == pc) {
-            return;
+        let slides = self.ens.find_app(fic::UA_SLIDESHOW, Some(p.sid));
+        let jnl = self.ens.find_app(fic::UA_JOURNALINE, Some(p.sid)).or_else(|| self.ens.find_app(fic::UA_JOURNALINE, None));
+        // One component carrying both is read once, as the slideshow's.
+        let jnl = jnl.filter(|j| slides.is_none_or(|s| s.1 != j.1));
+        for (slot, found) in [(&mut p.slides, slides), (&mut p.jnl_packets, jnl)] {
+            let Some((_, pc)) = found else { continue };
+            if !pc.data_groups || slot.as_ref().is_some_and(|s| s.0 == pc) {
+                continue;
+            }
+            let Some(msc) = self.ens.subchannels.get(&pc.subch).and_then(|s| msc::Decoder::new(*s)) else {
+                continue;
+            };
+            *slot = Some((pc, msc, msc::Packets::new(pc.address)));
         }
-        let Some(msc) = self.ens.subchannels.get(&pc.subch).and_then(|s| msc::Decoder::new(*s)) else {
-            return;
-        };
-        p.slides = Some((pc, msc, msc::Packets::new(pc.address)));
     }
 
     /// UTC seconds by the ensemble's time, counted on from its last change.
@@ -368,10 +381,10 @@ impl Dab {
     fn cif(&mut self, soft: &[f32], out: &mut ChannelOutput) {
         let now = self.now();
         let Some(p) = &mut self.player else { return };
-        if let Some((_, m, packets)) = &mut p.slides
-            && let Some(lf) = m.cif(soft)
-        {
-            p.pad.mot_groups.extend(packets.frame(&lf));
+        for (_, m, packets) in p.slides.iter_mut().chain(&mut p.jnl_packets) {
+            if let Some(lf) = m.cif(soft) {
+                p.pad.mot_groups.extend(packets.frame(&lf));
+            }
         }
         let Some(lf) = p.msc.cif(soft) else { return };
         let mut dls = Vec::new();

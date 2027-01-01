@@ -480,7 +480,10 @@ by object ID, emitting `dab_journaline` once per change (an unchanged carousel r
 to the cache). The root menu (object 0) and the message objects its items link to are all decoded; `group_bytes`
 is the matching encoder for the round-trip test.
 
-- shortcut: `journaline.rs` decodes from the playing service's X-PAD only; a standalone/secondary **packet-mode**
-  Journaline component is not yet selected (the same decoder would serve it — wire a selector like `select_spi`).
+- **Packet mode.** A packet-mode component with user application type 0x44A (FIG 0/13) is read too: the playing
+  service's own (secondary) component, else the ensemble's Journaline data service. Its packets are joined into
+  data groups (EN 300 401 §5.3.2, `msc::Packets`) and go into the same `mot_groups` stream, so the same decoder
+  and the same `dab_journaline` events (with the playing service's SId) serve both. The test transmitter sends a
+  Journaline data service in the SPI sub-channel at packet address 0x102.
 - shortcut: management data (TOC, timeouts, favourites, text-to-speech and location data sections) is not used;
   JML objects render fully without it.

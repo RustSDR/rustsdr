@@ -1,6 +1,6 @@
 //! A DAB transmitter written from the same specifications, for tests and the demo radio: an
 //! ensemble of MPEG Layer II and DAB+ services carrying a tone and a dynamic label, and an SPI
-//! programme guide in a packet-mode sub-channel, as complex baseband at 2.048 MS/s.
+//! programme guide and Journaline news in a packet-mode sub-channel, as complex baseband at 2.048 MS/s.
 
 use crate::dabplus;
 use crate::fec::{Protection, conv_encode, prbs, unpack};
@@ -72,6 +72,19 @@ const SPI_SID: u16 = 0xD2E0;
 const SPI_SCID: u16 = 1;
 const SPI_ADDRESS: u16 = 0x101;
 const SPI_KBPS: u16 = 16;
+/// SId, SCId and packet address of the Journaline data service, in the SPI sub-channel.
+const JNL_SID: u16 = 0xD2E1;
+const JNL_SCID: u16 = 2;
+const JNL_ADDRESS: u16 = 0x102;
+
+/// The Journaline news the demo ensemble sends: a root menu and the message it links to.
+pub fn demo_journaline() -> Vec<crate::journaline::Object> {
+    use crate::journaline::{Kind, Link, Object};
+    vec![
+        Object { id: 0, kind: Kind::Menu, still: false, title: "RustSDR News".into(), items: vec![Link { target: 1, label: "Test".into() }], text: String::new() },
+        Object { id: 1, kind: Kind::PlainText, still: false, title: "Test".into(), items: vec![], text: "Journaline in packet mode.".into() },
+    ]
+}
 
 /// The SPI carousel: an MOT directory with one programme information object per service (a
 /// programme on now and the news after it), as packets, one logical frame per CIF.
@@ -92,6 +105,12 @@ fn spi_stream(services: &[Service], cifs: usize) -> Vec<u8> {
         .iter()
         .flat_map(|g| crate::msc::packets(SPI_ADDRESS, g, 24, &mut cont))
         .collect();
+    let mut cont = 0;
+    out.extend(
+        demo_journaline()
+            .iter()
+            .flat_map(|o| crate::msc::packets(JNL_ADDRESS, &crate::journaline::group_bytes(o), 24, &mut cont)),
+    );
     let lf = SPI_KBPS as usize * 3;
     assert!(out.len() <= cifs * lf, "SPI carousel too long for the period");
     while out.len() < cifs * lf {
@@ -145,6 +164,11 @@ pub fn ensemble(eid: u16, label: &str, services: &[Service], frames: usize) -> V
         build::user_app(SPI_SID, crate::fic::UA_SPI),
         build::time(DEMO_TIME),
     ]);
+    let jnl_figs = build::fib(&[
+        build::packet_service(JNL_SID, JNL_SCID),
+        build::packet_component(JNL_SCID, spi_sub.id, JNL_ADDRESS),
+        build::user_app(JNL_SID, crate::fic::UA_JOURNALINE),
+    ]);
     let mut encoders: Vec<Encoder> = subs.iter().map(Encoder::new).collect();
     let mut mp2: Vec<mp2::Encoder> = services
         .iter()
@@ -183,14 +207,15 @@ pub fn ensemble(eid: u16, label: &str, services: &[Service], frames: usize) -> V
         let mut msc = Vec::with_capacity(4 * CIF_BITS);
         for c in 0..4 {
             let cif = (4 * f + c) % cifs;
-            // FIC: ensemble and service organisation, and one service label or the data service per CIF.
-            let k = cif % (services.len() + 1);
+            // FIC: ensemble and service organisation, and one service label or data service per CIF.
+            let k = cif % (services.len() + 2);
             let fibs = [
                 info[0],
                 info[1],
                 match services.get(k) {
                     Some(s) => build::fib(&[build::label(1, s.sid, s.label)]),
-                    None => spi_figs,
+                    None if k == services.len() => spi_figs,
+                    None => jnl_figs,
                 },
             ];
             let mut bits = unpack(&fibs.concat());

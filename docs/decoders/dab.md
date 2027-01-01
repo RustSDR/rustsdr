@@ -28,6 +28,8 @@ Under **Ensemble data** you see more of what the ensemble sends:
 - **Data.** The data services a station has, such as the slideshow or the programme guide.
 - **Service following.** Where the same stations are on other ensembles or on FM, with their frequencies.
 
+Journaline text news (a menu and the messages it links to), from the station's X-PAD or a Journaline data service in packet mode, is decoded into `dab_journaline` events; the app has no page for it yet.
+
 Tick **🔬 Probes inside** on the card to see the DQPSK symbols before deinterleaving: four tight
 dots on the diagonals mean a clean signal.
 

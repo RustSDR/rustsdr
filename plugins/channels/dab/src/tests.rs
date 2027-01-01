@@ -104,6 +104,13 @@ fn mp2_service_through_noise_and_frequency_offset() {
     assert_eq!(epg["now"]["name"], "RustSDR Tone test programme");
     assert_eq!(epg["next"]["name"], "RustSDR News");
     assert_eq!(epg["next"]["start"], synth::DEMO_TIME - synth::DEMO_TIME % 3600 + 3600);
+    // Journaline from its own data service, in packets sharing the SPI sub-channel.
+    let jnl: Vec<&Value> = out.events.iter().filter(|e| e.kind == "dab_journaline").map(|e| &e.payload).collect();
+    let root = jnl.iter().find(|o| o["id"] == 0).expect("the Journaline root menu");
+    assert_eq!((&root["kind"], &root["title"], &root["items"][0]["target"]), (&json!("menu"), &json!("RustSDR News"), &json!(1)));
+    let msg = jnl.iter().find(|o| o["id"] == 1).expect("the message it links to");
+    assert_eq!(msg["text"], "Journaline in packet mode.");
+    assert_eq!(jnl.len(), 2, "a carousel repeat is not sent again");
     assert!(ens["services"][0]["apps"].as_array().unwrap().is_empty());
     use base64::Engine;
     let data = base64::engine::general_purpose::STANDARD.decode(slide["data_b64"].as_str().unwrap()).unwrap();

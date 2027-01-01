@@ -70,9 +70,10 @@ pub fn announcement_names(flags: u16) -> Vec<&'static str> {
         .collect()
 }
 
-/// User application types of the slideshow and SPI (TS 101 756 table 16).
+/// User application types of the slideshow, SPI and Journaline (TS 101 756 table 16).
 pub const UA_SLIDESHOW: u16 = 2;
 pub const UA_SPI: u16 = 7;
+pub const UA_JOURNALINE: u16 = 0x44A;
 
 /// A short name for a user application type (TS 101 756 table 16).
 pub fn app_name(ty: u16) -> String {
@@ -85,7 +86,7 @@ pub fn app_name(ty: u16) -> String {
         7 => "SPI (programme guide)".into(),
         8 => "DAB Java".into(),
         9 => "DMB".into(),
-        0x44A => "Journaline".into(),
+        UA_JOURNALINE => "Journaline".into(),
         t => format!("application 0x{t:03X}"),
     }
 }

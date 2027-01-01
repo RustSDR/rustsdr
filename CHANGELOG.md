@@ -189,6 +189,8 @@ What changed for users, newest first. The git history has the detail.
   issued and the sending station, plus the end of message; the three copies of a burst show once.
 
 ### Decoders improved
+- DAB: Journaline text news also from a packet-mode data component (a station's own or the
+  ensemble's Journaline service), through the same decoder as X-PAD Journaline.
 - DAB: right-click a slideshow picture to block it (stations send adverts as art); blocked pictures
   stay hidden, listed by content hash under Settings → Sound to unblock.
 - Drones: an emergency from Remote ID (status or Self-ID) listed first and drawn in red with its
