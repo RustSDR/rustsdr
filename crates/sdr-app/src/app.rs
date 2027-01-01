@@ -33,6 +33,8 @@ pub struct ChannelPicker {
     pub(crate) draft: Option<crate::ui::channel_lists::Draft>,
     /// A scan through the channels shown, while it runs.
     pub(crate) scan: Option<crate::ui::chanscan::ChanScan>,
+    /// Every stop of the channel scans, kept after a scan ends for the CSV export.
+    pub(crate) scan_heard: Vec<crate::ui::chanscan::Heard>,
     /// The channels the search shows, for (query, group); cleared when the lists load.
     pub(crate) shown: Option<(String, Option<String>, std::sync::Arc<[sdr_ch_radio::presets::Preset]>)>,
 }

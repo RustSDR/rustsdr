@@ -1,6 +1,8 @@
 //! Scanner for any decoder: visit a list of frequencies in turn, dwell briefly on each, and stay
 //! while the decoder reports a lock (a call, a sync), plus a hang time after it ends. Locked-out
 //! entries are skipped. Pure: the caller tunes and feeds it the decoder's events.
+//!
+//! [`ChannelNoise`] gives each entry its own threshold, learned from that entry's own noise.
 
 pub struct Scanner {
     /// Seconds on a quiet frequency before moving on.
@@ -69,6 +71,49 @@ impl Scanner {
     }
 }
 
+/// Where a level counts as a signal: a margin above each channel's own noise floor, which follows
+/// the noise, or one level the user dragged it to, which stays there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Threshold {
+    Follow { above_db: f32 },
+    Fixed { db: f32 },
+}
+
+/// How fast a channel's floor creeps up toward a higher noise, dB per second.
+const FLOOR_RISE_DB_S: f32 = 0.5;
+
+/// One channel's noise floor, learned only while the scanner is on it: it drops to any lower
+/// level at once and creeps up slowly, so it follows a changing noise without climbing onto a
+/// signal. On the first visit it only learns, so a channel noisy from the start sets its own high
+/// floor instead of stopping the scan.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ChannelNoise {
+    pub floor_db: Option<f32>,
+    armed: bool,
+}
+
+impl ChannelNoise {
+    /// The scanner has just tuned to this channel.
+    pub fn arrive(&mut self) {
+        self.armed = self.floor_db.is_some();
+    }
+
+    /// One level reading `dt_s` after the last: true when it is a signal.
+    pub fn reading(&mut self, db: f32, dt_s: f32, threshold: Threshold) -> bool {
+        let signal = match threshold {
+            Threshold::Follow { above_db } => self.armed && self.floor_db.is_some_and(|f| db > f + above_db),
+            Threshold::Fixed { db: limit } => db > limit,
+        };
+        if !signal {
+            self.floor_db = Some(match self.floor_db {
+                Some(f) if db >= f => (f + FLOOR_RISE_DB_S * dt_s).min(db),
+                _ => db,
+            });
+        }
+        signal
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,5 +145,35 @@ mod tests {
         assert_eq!(s.current(), Some(0));
         // Everything locked out: nothing to do.
         assert_eq!(Scanner::new(1.0, 1.0).tick(0.0, &[(1.0, true)]), None);
+    }
+
+    #[test]
+    fn each_channel_learns_its_own_noise() {
+        let follow = Threshold::Follow { above_db: 10.0 };
+        let (mut quiet, mut noisy) = (ChannelNoise::default(), ChannelNoise::default());
+        // First visit: only learning, even on a channel that is loud from the start.
+        quiet.arrive();
+        assert!(!quiet.reading(-100.0, 0.1, follow));
+        noisy.arrive();
+        assert!(!noisy.reading(-70.0, 0.1, follow), "noisy from the start does not stop");
+        // Next visit: a signal 20 dB over the quiet channel's own floor stops there ...
+        quiet.arrive();
+        assert!(quiet.reading(-80.0, 0.1, follow));
+        assert_eq!(quiet.floor_db, Some(-100.0), "the floor does not climb onto a signal");
+        // ... while the noisy channel's own, higher floor keeps the same level from stopping.
+        noisy.arrive();
+        assert!(!noisy.reading(-72.0, 0.1, follow));
+        assert!(noisy.reading(-55.0, 0.1, follow));
+        // The floor creeps up with a rising noise and drops at once to a lower one.
+        assert!(!quiet.reading(-95.0, 2.0, follow));
+        assert_eq!(quiet.floor_db, Some(-99.0));
+        assert!(!quiet.reading(-105.0, 0.1, follow));
+        assert_eq!(quiet.floor_db, Some(-105.0));
+        // A fixed threshold stays where it was dragged, whatever the floor.
+        let fixed = Threshold::Fixed { db: -90.0 };
+        let mut fresh = ChannelNoise::default();
+        fresh.arrive();
+        assert!(fresh.reading(-85.0, 0.1, fixed));
+        assert!(!quiet.reading(-92.0, 0.1, fixed));
     }
 }

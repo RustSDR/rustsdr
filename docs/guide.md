@@ -308,6 +308,13 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
 {"group":"PMR446","name":"PMR ch 1","mhz":446.00625,"hide":true}
 ```
 
+*📡 Scan these channels* steps the selected receiver through the channels shown. The first pass
+learns each channel's own noise, so a channel that is noisy from the start does not stop the scan;
+after that it stops where a signal is *stop above noise* dB over that channel's noise, stays while
+it lasts and *stay after* seconds more, then moves on. With *Follow the noise* off, one level you
+drag stops the scan on every channel and stays there. *Export heard list CSV…* saves every stop
+(time, frequency, channel, peak level, seconds).
+
 ### Recording, presets and the other tools
 
 - **⏺ Record** (status bar): the sound, or raw IQ as WAV, SigMF or `.sdriq`, to `~/RustSDR/Recordings`

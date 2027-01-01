@@ -432,6 +432,9 @@ What changed for users, newest first. The git history has the detail.
   WAV's auxi chunk or from kHz or MHz in an HDSDR file name.
 
 ### App
+- Channel scan: each channel stops the scan at its own threshold learned from its own noise, a
+  channel noisy from the start no longer stops it, the threshold follows the noise or stays where
+  you drag it, and every stop goes in a heard list saved as CSV.
 - Tropo forecast for VHF/UHF in ☰ › *Space weather…*: press *Fetch* and the next 24 hours show
   normal, bends strongly or ducting with the steepest refractivity gradient in the lowest 2 km, from
   Open-Meteo; only your grid square's centre is sent, at most every 3 hours.
