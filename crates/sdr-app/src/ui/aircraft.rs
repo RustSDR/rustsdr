@@ -295,6 +295,41 @@ fn paint_spots(painter: &egui::Painter, pt: &dyn Fn(f64, f64) -> egui::Pos2, spo
     }
 }
 
+/// GNSS interference cells coloured by level (green none, amber some, red much), with the counts of
+/// the one under the pointer.
+fn paint_gnss_cells(painter: &egui::Painter, pt: &dyn Fn(f64, f64) -> egui::Pos2, cells: &[sdr_session::gnss_cells::Cell], hover: Option<egui::Pos2>) {
+    use sdr_session::gnss_cells::Level;
+    let mut under = None;
+    for c in cells {
+        let (sw, ne) = c.corners();
+        let r = egui::Rect::from_two_pos(pt(sw.0, sw.1), pt(ne.0, ne.1));
+        if !painter.clip_rect().intersects(r) {
+            continue;
+        }
+        let col = match c.level() {
+            Level::None => Color32::from_rgb(60, 170, 90),
+            Level::Some => Color32::from_rgb(230, 170, 40),
+            Level::Much => Color32::from_rgb(225, 50, 40),
+        };
+        painter.rect_filled(r, 0.0, col.gamma_multiply(0.45));
+        if hover.is_some_and(|h| r.contains(h)) {
+            under = Some(c);
+        }
+    }
+    if let (Some(c), Some(h)) = (under, hover) {
+        let mut text = format!("GNSS interference: {} ({:.0} % degraded)", c.level().name(), c.share() * 100.0);
+        for (i, what) in ["aircraft", "ships", "stations"].iter().enumerate() {
+            if c.seen[i] > 0 {
+                text += &format!("\n{} {what}, {} degraded", c.seen[i], c.bad[i]);
+            }
+        }
+        let g = painter.layout(text, egui::FontId::proportional(10.5), Color32::BLACK, 320.0);
+        let at = h + Vec2::new(12.0, 8.0);
+        painter.rect_filled(egui::Rect::from_min_size(at, g.size()).expand(3.0), 0.0, Color32::from_white_alpha(230));
+        painter.galley(at, g, Color32::BLACK);
+    }
+}
+
 /// How long ago, in words: "12 s ago", "4 min ago", "2 h ago".
 pub(super) fn ago(s: f64) -> String {
     match s.max(0.0) {
@@ -427,6 +462,8 @@ pub(crate) struct MapView {
     picked: Option<String>,
     /// Shade where aircraft positions came from.
     heat: bool,
+    /// GNSS interference cells of the open hour or day (its length in seconds), or off.
+    interference: Option<i64>,
     /// Lay the weather picture being received on the satellite view.
     wx: bool,
     /// Draw FIS-B radar and TFR/airspace shapes.
@@ -468,6 +505,7 @@ impl MapView {
             picked: None,
             follow: None,
             heat: false,
+            interference: None,
             wx: true,
             fisb: true,
             cluster: None,
@@ -847,6 +885,7 @@ impl App {
         let heat = &self.heat;
         let fisb = &self.fisb_map;
         let gnss = &self.gnss;
+        let gcells: Vec<sdr_session::gnss_cells::Cell> = map.interference.map(|p| self.gnss_cells.current().into_iter().filter(|c| c.period == p).collect()).unwrap_or_default();
         // AIS spoof areas as owned marker data (lat, lon, peak, ongoing), to avoid holding a decoder
         // borrow into the map paint closure.
         let ais_marks: Vec<(f64, f64, usize, bool)> = {
@@ -971,6 +1010,13 @@ impl App {
                                         if ui.add(egui::DragValue::new(&mut nic).range(0..=10)).changed() {
                                             self.prefs.gnss_bad_nic = Some(nic);
                                         }
+                                    });
+                                    ui.horizontal(|ui| {
+                                        use sdr_session::gnss_cells::{DAY, HOUR};
+                                        ui.label("GNSS interference cells").on_hover_text("Each 5 km cell where aircraft, ships or this receiver's GNSS fix were heard, coloured by how many had a degraded position: green none, amber some, red much (at least two and half of all). Point at a cell for its counts.");
+                                        ui.selectable_value(&mut map.interference, None, "Off");
+                                        ui.selectable_value(&mut map.interference, Some(HOUR), "This hour");
+                                        ui.selectable_value(&mut map.interference, Some(DAY), "Today");
                                     });
                                     #[cfg(not(target_arch = "wasm32"))]
                                     ui.horizontal(|ui| {
@@ -1479,6 +1525,9 @@ impl App {
                                     painter.rect_filled(r, 0.0, theme::colormap(0.35 + 0.65 * w).gamma_multiply(0.5));
                                 }
                             }
+                        }
+                        if kind == MapKind::Aircraft {
+                            paint_gnss_cells(painter, &pt, &gcells, resp.hover_pos());
                         }
                         if kind == MapKind::Aircraft {
                             // Possible GNSS interference: areas where several aircraft reported a

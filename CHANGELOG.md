@@ -131,6 +131,9 @@ What changed for users, newest first. The git history has the detail.
   position and a level (none, some, much). Closed hours and days are kept on this computer for 30
   days by default, set beside the NIC threshold in the aircraft Map's Layers menu, so a receiver left
   running for months keeps a bounded history.
+- Map layer for those cells: the aircraft Map's Layers menu shows this hour's or today's cells
+  coloured by level (green none, amber some, red much); pointing at a cell shows its aircraft, ships
+  and stations and how many of each were degraded.
 - `rustsdr serve` runs the same GNSS interference detectors and cells on the ADS-B, AIS and GNSS it
   decodes, and serves them as GeoJSON at `GET /api/interference?from=&to=&bbox=` (behind the server
   token, listed in `/api/docs`), keeping `--interference-days` (30) on disk; with `--mqtt <broker>`
