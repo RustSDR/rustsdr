@@ -3220,7 +3220,7 @@ impl App {
             m.memory.center_at(walkers::lat_lon(p.0, p.1));
             m.framed = true;
         }
-        walkers::Map::new(Some(&mut m.tiles), &mut m.memory, walkers::lat_lon(home.0, home.1)).show(ui, |ui, _resp, projector, _mem| {
+        walkers::Map::new(Some(&mut m.tiles), &mut m.memory, walkers::lat_lon(home.0, home.1)).zoom_with_ctrl(false).show(ui, |ui, _resp, projector, _mem| {
             let painter = ui.painter();
             for (la, lo, name) in &pts {
                 let at = projector.project(walkers::lat_lon(*la, *lo)).to_pos2();

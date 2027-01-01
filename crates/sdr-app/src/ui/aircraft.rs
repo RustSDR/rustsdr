@@ -1156,7 +1156,10 @@ impl App {
                     .map(|p| lat_lon(p.a.lat.unwrap(), p.a.lon.unwrap()))
                     .unwrap_or(lat_lon(54.0, 10.0));
                 let mut zoom_to = None;
-                Map::new(Some(&mut map.tiles), &mut map.memory, center).show(
+                Map::new(Some(&mut map.tiles), &mut map.memory, center)
+                    // The wheel zooms, as on every web map; drag pans.
+                    .zoom_with_ctrl(false)
+                    .show(
                     ui,
                     |ui, resp, projector, _mem| {
                         // Stations close together on screen draw as one marker with a count;
