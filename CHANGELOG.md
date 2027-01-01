@@ -456,6 +456,10 @@ What changed for users, newest first. The git history has the detail.
   WAV's auxi chunk or from kHz or MHz in an HDSDR file name.
 
 ### App
+- Map: the mouse wheel zooms instead of moving the map; aircraft labels no longer cover each
+  other (the selected aircraft's always shows, your own radio's before OpenSky's, the rest on
+  hover).
+- Tools: the cards wrap onto the next row instead of running off the right edge.
 - Level meter: a pointing aid for any carrier, the spectrum ±25 kHz around the receiver and the
   azimuth and elevation of the Inmarsat-C satellites (or any geostationary one) from your location,
   opened from the STD-C page.
