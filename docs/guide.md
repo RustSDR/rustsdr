@@ -1640,8 +1640,8 @@ known channel, and press Listen to hear it live. It also has several receivers (
 sound and mute), step and filter width, gain and sample rate, decoded Morse, an aircraft list,
 the app's error explanations, an aircraft map, and a phone layout. Volume, step and brightness are kept in the
 browser. Everyone connected shares the same radio. `--read-only` lets people listen without
-tuning. Remote users can tune and change gain, but cannot open devices or files or switch
-antenna power. Without a token the server lets in only pages from this machine (a loopback `Host`
+tuning. Remote users can tune and change gain, but cannot open devices or files, choose where a
+decoder writes recordings, or switch antenna power. Without a token the server lets in only pages from this machine (a loopback `Host`
 and `Origin`), so another website cannot reach it through your browser. At most 8 receivers can be
 open at once.
 

@@ -539,6 +539,11 @@ fn allowed(app: &App, cmd: &Command) -> Result<(), &'static str> {
     if app.read_only {
         return Err("this receiver is listen-only");
     }
+    if let Command::AddChannel { settings, .. } | Command::SetChannelSettings { settings, .. } = cmd
+        && sdr_mcp::writes_files(settings)
+    {
+        return Err("files and folders to write are set by the operator");
+    }
     let snap = app.snapshot.lock().unwrap();
     match cmd {
         Command::SetFrequency { .. } | Command::SetSampleRate { .. } | Command::SetRunning(_) | Command::SetChannelOffset { .. } | Command::SetChannelSettings { .. } | Command::RemoveChannel { .. } => Ok(()),
@@ -975,6 +980,10 @@ mod tests {
         assert!(allowed(&a, &Command::SetDeviceSettings(json!({"bias_tee": true}))).is_err());
         assert!(allowed(&a, &Command::SetDeviceSettings(json!({"gain_db": 30}))).is_ok());
         assert!(allowed(&app(None, true), &Command::SetFrequency { hz: 1e8 }).is_err());
+        // Decoder settings that write files stay with the operator, at any depth.
+        assert!(allowed(&a, &Command::AddChannel { plugin: "datv".into(), offset_hz: 0.0, settings: json!({"record": "/home/pi/.bashrc"}) }).is_err());
+        assert!(allowed(&a, &Command::SetChannelSettings { id: 1, settings: json!({"graph": {"blocks": [{"params": {"path": "/tmp/x"}}]}}) }).is_err());
+        assert!(allowed(&a, &Command::SetChannelSettings { id: 1, settings: json!({"record": null, "isi": 0}) }).is_ok());
     }
 
     #[test]

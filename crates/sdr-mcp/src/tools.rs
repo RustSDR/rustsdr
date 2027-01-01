@@ -1397,12 +1397,11 @@ pub(crate) fn call(
         "start_decoder" => (|| {
             let id = text(a, "decoder").ok_or("decoder is required")?;
             let band = a.get("band").and_then(Value::as_u64).map(|b| b as usize);
-            let did = h.start_decoder(
-                id,
-                band,
-                num(a, "frequency_hz"),
-                a.get("settings").cloned().unwrap_or(json!({})),
-            )?;
+            let settings = a.get("settings").cloned().unwrap_or(json!({}));
+            if crate::writes_files(&settings) {
+                return Err("decoder settings may not name files or folders to write; the operator sets those".into());
+            }
+            let did = h.start_decoder(id, band, num(a, "frequency_hz"), settings)?;
             wait_for(h, 2.0, |l| l.channels.values().any(|c| c.plugin == id));
             let mut s = status(h);
             s["started"] = json!(did);

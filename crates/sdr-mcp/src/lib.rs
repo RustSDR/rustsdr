@@ -32,6 +32,17 @@ pub const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26
 /// Key of the bearer token in the user's `secrets.json` (shared with the app's API keys).
 pub const TOKEN_KEY: &str = "mcp_token";
 
+/// Decoder settings that name a file or folder to write (DATV and DVB-T `record`, DMR and JS8
+/// `wav_dir`, the Falcon 9 video's `ts_dir`, a flowgraph File sink's `path`), at any depth. Remote
+/// listeners and assistants may not send these: the operator chooses where files go.
+pub fn writes_files(settings: &Value) -> bool {
+    match settings {
+        Value::Object(m) => m.iter().any(|(k, v)| (matches!(k.as_str(), "record" | "wav_dir" | "ts_dir" | "path") && !v.is_null()) || writes_files(v)),
+        Value::Array(a) => a.iter().any(writes_files),
+        _ => false,
+    }
+}
+
 /// What the tools control. Methods without a default are the minimum a host provides; the rest
 /// default to driving the session with plain `Command`s.
 pub trait Host: Send + Sync + 'static {
