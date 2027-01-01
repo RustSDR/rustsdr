@@ -3310,7 +3310,7 @@ impl App {
             ui.add(egui::Image::new(tex).fit_to_exact_size(s * k).sense(egui::Sense::click()))
                 .on_hover_text("Right-click to block this picture (stations send adverts as art)")
                 .context_menu(|ui| {
-                    if ui.button("🚫  Block this picture").on_hover_text("Never show it again; Settings → Sound lists blocked pictures").clicked() {
+                    if ui.button("🚫  Block this picture").on_hover_text("Never show it again; Settings › Sound lists blocked pictures").clicked() {
                         block = true;
                         ui.close();
                     }
