@@ -5109,7 +5109,7 @@ fn transmit_tab_gate_dry_run_and_stop() {
     h.get_by_label("Transmit frequency").set_value_accesskit(100.0);
     assert!(wait_until(&mut h, |h| h.query_by_label_contains("Allowed: conducted").is_some()), "100 MHz conducted not allowed");
 
-    // A dry run of 1 s at 2 MS/s: 2 bytes a sample.
+    // A dry run of 1 s at 2 MS/s plus a 5 ms fade at each end: 2 bytes a sample.
     let out = std::env::temp_dir().join(format!("rustsdr_transmit_tab_{}.cs8", std::process::id()));
     let _ = std::fs::remove_file(&out);
     h.get_by_label("Write the IQ (cs8) to a file instead of sending").click();
@@ -5118,7 +5118,7 @@ fn transmit_tab_gate_dry_run_and_stop() {
     run_for(&mut h, 40);
     send(&mut h);
     assert!(wait_until(&mut h, |h| h.query_by_label_contains("(dry run)").is_some()), "no dry run in the log");
-    assert_eq!(std::fs::metadata(&out).map(|m| m.len()).ok(), Some(4_000_000));
+    assert_eq!(std::fs::metadata(&out).map(|m| m.len()).ok(), Some(2 * (2_000_000 + 2 * (2_000_000.0 * sdr_session::transmit::FADE_S).ceil() as u64)));
     assert!(h.query_by_label_contains("ON AIR").is_none(), "a dry run is not on air");
     std::fs::remove_file(&out).unwrap();
 
