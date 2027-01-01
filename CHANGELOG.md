@@ -432,6 +432,9 @@ What changed for users, newest first. The git history has the detail.
   WAV's auxi chunk or from kHz or MHz in an HDSDR file name.
 
 ### App
+- Right-click menu on the spectrum and waterfall: tune here, add a memory, what is this signal?,
+  copy the frequency, set or remove a marker, and the stations there from your channel lists and
+  the EiBi schedule.
 - Channel scan: each channel stops the scan at its own threshold learned from its own noise, a
   channel noisy from the start no longer stops it, the threshold follows the noise or stays where
   you drag it, and every stop goes in a heard list saved as CSV.

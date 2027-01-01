@@ -3406,8 +3406,9 @@ fn render_decoder_screens() {
     save(&mut h, "dec_list_running");
 }
 
-/// Peak hold and averaging sit under the waterfall; a right-click on the spectrum puts a marker
-/// whose frequency and level are listed there, and ✖ removes it.
+/// Peak hold and averaging sit under the waterfall; a right-click on the spectrum opens its menu
+/// (tune here, a memory, what is this signal, copy, stations here), whose marker entry puts a
+/// marker whose frequency and level are listed there, and ✖ removes it.
 #[test]
 fn spectrum_peak_hold_averaging_and_markers() {
     use egui::{Event, PointerButton, Pos2};
@@ -3425,6 +3426,11 @@ fn spectrum_peak_hold_averaging_and_markers() {
         h.event(Event::PointerButton { pos: p, button: PointerButton::Secondary, pressed, modifiers: Default::default() });
         h.step();
     }
+    assert!(wait_until(&mut h, |h| h.query_by_label("📍  Set a marker here").is_some()), "no right-click menu");
+    for entry in ["🎯  Tune here", "⭐  Add a memory…", "🔬  What is this signal?", "📋  Copy the frequency", "Stations here"] {
+        assert!(h.query_by_label(entry).is_some(), "no {entry} in the menu");
+    }
+    h.get_by_label("📍  Set a marker here").click();
     assert!(wait_until(&mut h, |h| h.query_by_label_contains("M1 ").is_some()), "no marker with a level");
     if std::env::var_os("RUSTSDR_SHOTS").is_some() {
         save(&mut h, "spectrum_markers");

@@ -176,6 +176,15 @@ impl App {
         }
     }
 
+    /// "Station · time, language, band" for each broadcast scheduled on `hz` now (the spectrum's
+    /// right-click menu).
+    pub(crate) fn eibi_on_air_at(&mut self, hz: f64) -> Vec<String> {
+        self.eibi_ensure_loaded();
+        let (utc_min, weekday) = utc_parts(unix_now());
+        let hits = sdr_eibi::on_air(&self.eibi.schedule, hz, sdr_eibi::DEFAULT_TOL_HZ, utc_min, weekday);
+        hits.iter().take(4).map(|e| format!("{} · {}", e.station, detail(e))).collect()
+    }
+
     /// Listen's "On air now" fold: the broadcasts scheduled on the tuned frequency right now.
     pub(crate) fn eibi_now_panel(&mut self, ui: &mut egui::Ui, tuned_hz: f64) {
         self.eibi_ensure_loaded();

@@ -661,17 +661,21 @@ impl App {
         }
         let centre = self.rig.center_hz;
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, format!("Spectrum and waterfall around {}", crate::app::fmt_hz(centre))));
-        // Right-click: a marker there, or remove the one under the pointer.
+        // Right-click: a menu for the frequency there (and the marker under the pointer, if any),
+        // kept while the menu stays open.
+        let menu_id = ui.scope_id().with("spectrum-menu");
         if resp.secondary_clicked()
             && let Some(p) = resp.interact_pointer_pos()
         {
             let c = self.rig.center_hz;
-            if let Some(i) = self.rig.markers.iter().position(|m| (x_of(m - c) - p.x).abs() < 6.0) {
-                self.rig.markers.remove(i);
-            } else if self.rig.markers.len() < MAX_MARKERS {
-                self.rig.markers.push(c + off_of(p.x));
-            }
+            let marker = self.rig.markers.iter().position(|m| (x_of(m - c) - p.x).abs() < 6.0);
+            ui.data_mut(|d| d.insert_temp(menu_id, (c + off_of(p.x), marker)));
         }
+        resp.context_menu(|ui| {
+            if let Some((hz, marker)) = ui.data(|d| d.get_temp::<(f64, Option<usize>)>(menu_id)) {
+                self.spectrum_menu(ui, hz, marker);
+            }
+        });
         let shift = ui.input(|i| i.modifiers.shift);
         // Holding Space turns a left drag into panning (like hand tools elsewhere); on the
         // frequency ruler it tunes the selected receiver instead.
@@ -957,6 +961,67 @@ impl App {
         data[b.saturating_sub(2)..(b + 3).min(n)].iter().copied().reduce(f32::max)
     }
 
+    /// The spectrum and waterfall's right-click menu for `hz`; `marker` is the one under the pointer.
+    fn spectrum_menu(&mut self, ui: &mut egui::Ui, hz: f64, marker: Option<usize>) {
+        ui.label(egui::RichText::new(fmt_hz(hz)).strong());
+        let rx = self.rig.selected.is_some();
+        let item = |ui: &mut egui::Ui, text: &str, tip: &str| {
+            ui.add_enabled(rx, egui::Button::new(text)).on_hover_text(tip).on_disabled_hover_text("Add a receiver first").clicked()
+        };
+        if item(ui, "🎯  Tune here", "Tune the selected receiver here") {
+            self.click_tune(hz, false, false);
+            ui.close();
+        }
+        if item(ui, "⭐  Add a memory…", "Tune here and save the receiver as a preset") {
+            self.click_tune(hz, false, false);
+            self.draft_from_receiver();
+            self.channels.open = true;
+            ui.close();
+        }
+        if item(ui, "🔬  What is this signal?", "Tune here and measure the signal in Identify") {
+            self.click_tune(hz, false, false);
+            self.start_analysis();
+            ui.close();
+        }
+        if ui.button("📋  Copy the frequency").on_hover_text("In hertz").clicked() {
+            ui.ctx().copy_text(format!("{hz:.0}"));
+            ui.close();
+        }
+        match marker {
+            Some(i) if ui.button("✖  Remove this marker").clicked() => {
+                self.rig.markers.remove(i);
+                ui.close();
+            }
+            None if ui.add_enabled(self.rig.markers.len() < MAX_MARKERS, egui::Button::new("📍  Set a marker here")).clicked() => {
+                self.rig.markers.push(hz);
+                ui.close();
+            }
+            _ => {}
+        }
+        ui.separator();
+        ui.label(egui::RichText::new("Stations here").small().color(theme::TEXT_DIM));
+        if self.channels.all.is_empty() {
+            self.reload_channels();
+        }
+        let near: Vec<_> = self.channels.all.iter().filter(|p| p.range.is_none() && (p.hz - hz).abs() <= (p.bandwidth_hz / 2.0).max(2_500.0)).take(6).cloned().collect();
+        #[cfg(not(target_arch = "wasm32"))]
+        let broadcasts = self.eibi_on_air_at(hz);
+        #[cfg(target_arch = "wasm32")]
+        let broadcasts: Vec<String> = Vec::new();
+        if near.is_empty() && broadcasts.is_empty() {
+            ui.label(egui::RichText::new("None in your channel lists or the broadcast schedule").small().color(theme::TEXT_FAINT));
+        }
+        for p in near {
+            if ui.button(format!("📻  {} · {}", p.name, p.group)).on_hover_text("Tune to this channel with its mode and filter").clicked() {
+                self.apply_preset(&p);
+                ui.close();
+            }
+        }
+        for b in broadcasts {
+            ui.label(egui::RichText::new(b).small());
+        }
+    }
+
     /// Peak hold, averaging and the marker list, for the strip under the waterfall.
     pub(crate) fn trace_controls(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(&mut self.prefs.peak_hold, "Peak hold").on_hover_text("A second, orange line keeps the highest level each frequency has reached, so a short burst (a remote control, a data packet) stays visible after it is gone. Starts again when you retune.");
@@ -974,7 +1039,7 @@ impl App {
         ui.add(egui::Slider::new(&mut self.prefs.averaging, 1..=30).text("averaging").suffix(" frames"))
             .on_hover_text("Averages this many spectrum frames into the line: the noise gets smoother, so a weak steady signal stands out of it. Short bursts get flattened; use peak hold for those. 1 = off. The waterfall is not averaged.");
         if self.rig.markers.is_empty() {
-            ui.label(egui::RichText::new("Right-click the spectrum to put a marker").small().color(theme::TEXT_DIM));
+            ui.label(egui::RichText::new("Right-click the spectrum for a marker").small().color(theme::TEXT_DIM));
         }
         let mut remove = None;
         for (i, &f) in self.rig.markers.iter().enumerate() {

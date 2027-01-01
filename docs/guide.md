@@ -166,7 +166,12 @@ chips only deliver decoded TV (e.g. the Elgato EyeTV Hybrid) cannot work as an S
 Click or drag on the spectrum/waterfall to tune the selected channel. Drag a receiver's coloured
 band to the left or right edge of the view to keep scrolling onto frequencies that are off-screen.
 Hold Space and drag the spectrum to pan; hold Space and drag the frequency ruler to tune the
-selected receiver so it follows the pointer. Starting an audio/data decoder (digital voice, DAB,
+selected receiver so it follows the pointer. Right-click the spectrum or waterfall for a menu on
+that frequency: *Tune here*, *Add a memory…* (tunes there and opens the preset editor), *What is
+this signal?* (tunes there and measures it in Identify), *Copy the frequency* (in hertz), *Set a
+marker here* (or remove the one under the pointer), and *Stations here*: channels from your lists
+at that frequency (click one to tune it) and, on the desktop, broadcasts the downloaded EiBi
+schedule has on air there now. Starting an audio/data decoder (digital voice, DAB,
 video, …) mutes that receiver's raw analog audio for as long as the decoder runs, and the top bar
 shows *Decoding* in place of the analog mode.
 
